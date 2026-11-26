@@ -1,0 +1,2 @@
+prebuilt/pdfium/**/*.a filter=lfs diff=lfs merge=lfs -text
+prebuilt/pdfium/**/*.lib filter=lfs diff=lfs merge=lfs -text
