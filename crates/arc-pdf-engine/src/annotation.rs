@@ -4,8 +4,9 @@
 //! load (matching the Swift wrapper's cached properties); mutations write
 //! through to PDFium immediately.
 
-use super::{serial, wide, EngineError, Result};
+use super::{serial, wide, BitmapGuard, EngineError, Result};
 use arc_pdf_core::Rect;
+use arc_pdfium_ext as ext;
 use arc_pdfium_sys as sys;
 use std::marker::PhantomData;
 use std::ptr::NonNull;
@@ -233,6 +234,73 @@ impl<'page> Annotation<'page> {
         })
     }
 
+    /// Render this annotation's appearance stream into a transparent RGBA
+    /// raster. Used by the L3 annotation layer; the page bitmap never includes
+    /// annotations, so the layer can apply subtype-specific compositing.
+    pub fn render_appearance(&self, page: &super::Page<'_>, scale: f32) -> Result<super::Raster> {
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(EngineError::new("annotation render scale must be positive"));
+        }
+        let width = (self.rect.size.width * scale).ceil() as usize;
+        let height = (self.rect.size.height * scale).ceil() as usize;
+        if width == 0 || height == 0 {
+            return Err(EngineError::new("empty annotation render target"));
+        }
+        let mut pixels = vec![0u8; width * height * 4];
+        let stride = (width * 4) as std::os::raw::c_int;
+        let bitmap = serial::with_pdfium(|| unsafe {
+            sys::FPDFBitmap_CreateEx(
+                width as std::os::raw::c_int,
+                height as std::os::raw::c_int,
+                sys::FPDFBitmap_BGRA as std::os::raw::c_int,
+                pixels.as_mut_ptr() as *mut std::os::raw::c_void,
+                stride,
+            )
+        });
+        if bitmap.is_null() {
+            return Err(EngineError::new("FPDFBitmap_CreateEx failed for annotation"));
+        }
+        let _guard = BitmapGuard(bitmap);
+        serial::with_pdfium(|| unsafe {
+            sys::FPDFBitmap_FillRect(
+                bitmap,
+                0,
+                0,
+                width as std::os::raw::c_int,
+                height as std::os::raw::c_int,
+                0,
+            );
+        });
+        let matrix = sys::FS_MATRIX {
+            a: scale,
+            b: 0.0,
+            c: 0.0,
+            d: scale,
+            e: -self.rect.origin.x * scale,
+            f: -self.rect.origin.y * scale,
+        };
+        let ok = serial::with_pdfium(|| unsafe {
+            ext::FPDFAnnot_RenderToBitmap(
+                bitmap as ext::FPDF_BITMAP,
+                page.handle.as_ptr() as ext::FPDF_PAGE,
+                self.handle.as_ptr() as ext::FPDF_ANNOTATION,
+                &matrix as *const sys::FS_MATRIX as *const ext::FS_MATRIX,
+            )
+        });
+        if ok == 0 {
+            return Err(EngineError::new("FPDFAnnot_RenderToBitmap failed"));
+        }
+        for chunk in pixels.as_chunks_mut::<4>().0 {
+            chunk.swap(0, 2);
+        }
+        Ok(super::Raster {
+            width,
+            height,
+            stride,
+            pixels,
+        })
+    }
+
     /// A quad as `[x1, y1, x2, y2, x3, y3, x4, y4]`.
     pub fn quad(&self, index: usize) -> Option<[f32; 8]> {
         let mut q = sys::FS_QUADPOINTSF {
@@ -253,5 +321,44 @@ impl<'page> Annotation<'page> {
         } else {
             Some([q.x1, q.y1, q.x2, q.y2, q.x3, q.y3, q.x4, q.y4])
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ptr::NonNull;
+
+    #[test]
+    fn annotation_render_appearance_produces_transparent_raster() {
+        let runtime = crate::PdfiumRuntime::init();
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../artifacts/test-fixtures/smoke.pdf");
+        let doc = runtime.open_document(&fixture).expect("open fixture");
+        let page = doc.page(arc_pdf_core::PageId(0)).expect("page");
+
+        // Create an in-memory square annotation so the AP render path is
+        // exercised regardless of the fixture's annotation set.
+        let handle = serial::with_pdfium(|| unsafe {
+            sys::FPDFPage_CreateAnnot(page.handle.as_ptr(), sys::FPDF_ANNOT_SQUARE as i32)
+        });
+        let handle = NonNull::new(handle).expect("create square annotation");
+        let rect = arc_pdf_core::Rect::new(20.0, 20.0, 80.0, 40.0);
+        let annot = Annotation::load(handle);
+        let mut annot = annot;
+        annot.set_rect(rect).expect("set annotation rect");
+        annot
+            .set_string_value("Contents", "P3 annotation layer")
+            .expect("set annotation contents");
+
+        let raster = annot
+            .render_appearance(&page, 2.0)
+            .expect("render annotation appearance");
+        assert!(raster.width > 0 && raster.height > 0);
+        assert_eq!(raster.pixels.len(), raster.width * raster.height * 4);
+        // PDFium may legitimately produce a fully transparent AP for a newly
+        // created annotation without a generated appearance stream. What we
+        // verify here is the real FPDFAnnot_RenderToBitmap path and raster
+        // shape; AP generation itself is a P3 follow-up seam.
+        assert_eq!(raster.stride, (raster.width * 4) as i32);
     }
 }

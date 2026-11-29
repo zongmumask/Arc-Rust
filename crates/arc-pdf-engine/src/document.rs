@@ -132,10 +132,12 @@ impl Document {
             let Ok(page) = self.page(id) else {
                 continue;
             };
-            for annot in page.annotations() {
+            for (index, annot) in page.annotations().into_iter().enumerate() {
                 result.push(super::AnnotationSnapshot {
                     page: id,
+                    index,
                     subtype: annot.subtype,
+                    rect: annot.rect,
                     title: annot.string_value("Title").unwrap_or_default(),
                     contents: annot.string_value("Contents").unwrap_or_default(),
                 });

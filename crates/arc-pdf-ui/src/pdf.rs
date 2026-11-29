@@ -12,7 +12,9 @@ const PDF_INSPECTOR_MIN: Pixels = px(250.);
 const PDF_INSPECTOR_MAX: Pixels = px(400.);
 const PDF_PANE_WIDTH: Pixels = px(250.);
 const PDF_CENTER_MIN: Pixels = px(400.);
-use arc_pdf_view::{NavigationPanelController, PdfView};
+use arc_pdf_view::{
+    AnnotationSelected, NavigationPanelController, PdfView, ToolKind, WorkMode,
+};
 use arc_pdf_viewer::PdfiumActor;
 use gpui::prelude::*;
 use gpui::*;
@@ -56,6 +58,7 @@ pub struct PdfWindow {
     navigation: Entity<NavigationPanelController>,
     focus: FocusHandle,
     save_status: SaveStatus,
+    selected_annotation: Option<arc_pdf_view::AnnotationSelection>,
 }
 
 impl PdfWindow {
@@ -63,6 +66,11 @@ impl PdfWindow {
         let actor = PdfiumActor::spawn(cx, cx.background_executor());
         let navigation = cx.new(|cx| NavigationPanelController::new(actor.clone(), cx));
         let reader = cx.new(|cx| PdfView::new(actor.clone(), cx));
+        cx.subscribe(&reader, |this, _, event: &AnnotationSelected, cx| {
+            this.selected_annotation = Some(event.0);
+            cx.notify();
+        })
+        .detach();
         reader.update(cx, |reader, cx| reader.observe_navigation(&navigation, cx));
         navigation.update(cx, |nav, cx| nav.observe_pdf_view(&reader, cx));
         let navigation_weak = navigation.downgrade();
@@ -94,6 +102,7 @@ impl PdfWindow {
             navigation,
             focus: cx.focus_handle(),
             save_status: SaveStatus::Idle,
+            selected_annotation: None,
         }
     }
 
@@ -134,9 +143,70 @@ impl PdfWindow {
     }
 
     fn on_save_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key.as_str() == "escape" {
+            let ended = self.reader.update(cx, |reader, _| reader.end_tool_session());
+            if let Some((id, _command)) = ended {
+                // ESC cancels: end the engine-side session slot without
+                // committing the draft, then switch the view back to read.
+                let actor = self.actor.clone();
+                cx.spawn(async move |_, _| {
+                    let _ = actor.end_session(id).await;
+                })
+                .detach();
+                self.switch_tool(WorkMode::Read, ToolKind::Read, window, cx);
+            }
+            return;
+        }
         if event.keystroke.modifiers.platform && event.keystroke.key.as_str() == "s" {
             self.save(&ClickEvent::default(), window, cx);
         }
+    }
+
+    /// Switch the active tool through the Swift tool-switch order: compute
+    /// the receipt on the view, commit any active session on the actor, then
+    /// activate the new tool and refresh the generation snapshot.
+    fn switch_tool(
+        &mut self,
+        mode: WorkMode,
+        tool: ToolKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let reader = self.reader.clone();
+        let (receipt, sessions) =
+            reader.update(cx, |reader, _| reader.switch_tool(mode, tool));
+        let _ = receipt; // alignment/panel/selection are UI-only in this slice.
+        let actor = self.actor.clone();
+        let reader_weak = reader.downgrade();
+        cx.spawn_in(window, async move |this, cx| {
+            for (id, command) in sessions {
+                let _ = actor.commit_session(id, command).await;
+            }
+            if let (Ok(Ok(snapshot)), Some(reader)) =
+                (actor.edit_snapshot().await, reader_weak.upgrade())
+            {
+                cx.update_entity(&reader, |view, cx| {
+                    view.set_content_generation(snapshot.content_generation, cx);
+                });
+            }
+            if let Some(this) = this.upgrade() {
+                cx.update_entity(&this, |_, cx| cx.notify());
+            }
+        })
+        .detach();
+    }
+
+    fn set_read_tool(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.switch_tool(WorkMode::Read, ToolKind::Read, window, cx);
+    }
+
+    fn set_watermark_tool(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.switch_tool(WorkMode::Edit, ToolKind::Watermark, window, cx);
     }
 
     /// Commit any still-active session without writing. Used before tool
@@ -175,6 +245,13 @@ impl PdfWindow {
     }
 
     fn pane(&self, drag: PaneDrag, label: &str, width: Pixels, open: bool) -> impl IntoElement {
+        let detail = if drag == PaneDrag::Inspector {
+            self.selected_annotation
+                .map(|selection| format!("Annotation p.{} #{}", selection.page.0 + 1, selection.index))
+                .unwrap_or_else(|| label.to_string())
+        } else {
+            label.to_string()
+        };
         let pane = div()
             .h_full()
             .w(width)
@@ -191,7 +268,7 @@ impl PdfWindow {
                     .p(px(12.))
                     .text_sm()
                     .text_color(rgb(0x99_999999))
-                    .child(label.to_string()),
+                    .child(detail),
             );
         if open {
             pane.into_any_element()
@@ -325,14 +402,13 @@ impl Render for PdfWindow {
                     .border_color(rgb(0x33_333333))
                     .child(action_button("pdf-sidebar-toggle", "Sidebar").on_click(cx.listener(Self::toggle_sidebar)))
                     .child(action_button("pdf-save", "Save").on_click(cx.listener(Self::save)))
+                    .child(action_button("pdf-tool-read", "Read").on_click(cx.listener(Self::set_read_tool)))
+                    .child(action_button("pdf-tool-watermark", "Watermark").on_click(cx.listener(Self::set_watermark_tool)))
                     .child(
                         div()
                             .text_xs()
                             .text_color(rgb(0x99_999999))
-                            .child(match self.reader.read(cx).work_mode() {
-                                "read" => "Read".to_string(),
-                                _ => "Edit".to_string(),
-                            }),
+                            .child(self.reader.read(cx).work_mode().label().to_string()),
                     )
                     .child(action_button("pdf-inspector-toggle", "Inspector").on_click(cx.listener(Self::toggle_inspector)))
                     .child(

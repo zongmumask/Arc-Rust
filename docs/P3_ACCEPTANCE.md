@@ -28,6 +28,22 @@ full Swift P3 surface (see Known boundaries).
 - **Commit-all hook**: `PdfWindow::commit_active_sessions` drains visible
   sessions and commits them on the actor without writing. Tool changes and
   page teardown can call this before the P2 write path.
+- **Annotation selection and representation**: annotation snapshots now carry a
+  stable `(page, index)` identity and rect. The navigation list emits typed
+  `SelectAnnotation { page, index, preserve_session }`; `PdfView` records the
+  selection as UI state and emits `AnnotationSelected`. `annotation_layer.rs`
+  selects bitmap vs vector representation by subtype and lifecycle (draft is
+  always vector) and provides an idempotent layer key. Actor
+  `RenderAnnotation` renders the AP through `FPDFAnnot_RenderToBitmap` with a
+  generation guard and returns only a send-safe raster.
+- **Tool/Session state machine**: `crates/arc-pdf-view/src/tool_state.rs`
+  models the six Swift `WorkMode` raw values, one active session, and the
+  `switch_tool` order (clear alignment → commit non-empty session → end empty
+  session → dismiss panel/clear selection → deactivate old tool → activate
+  new tool). `PdfWindow` exposes Read/Watermark toolbar buttons that commit
+  the active session on the actor before refreshing the view generation;
+  ESC cancels the active session on the actor via `EndSession` before
+  returning to read mode, so a draft is never persisted.
 - **Undo replay stays dirty**: `DocumentEditor::undo`/`redo` mark the document
   dirty so a later save persists the replayed state.
 
@@ -38,12 +54,25 @@ export PATH="$HOME/.cargo/bin:$PATH"
 scripts/check.sh
 cargo test -p arc-pdf-view page_view::tests::generation_mismatch_drops_stale_pixels --locked
 cargo test -p arc-pdf-viewer actor::tests::actor_boundary_snapshots_are_send --locked
+cargo test -p arc-pdf-view tool_state --locked
+cargo test -p arc-pdf-view annotation_layer --locked
+cargo test -p arc-pdf-engine annotation_render_appearance --locked
 ```
 
 - `page_view::tests::generation_mismatch_drops_stale_pixels` verifies that a
   generation change clears preview pixels, the in-flight flag and its guard.
 - `actor::tests::actor_boundary_snapshots_are_send` verifies that editor
   snapshots crossing the actor boundary are `Send`.
+- `annotation_layer::tests` verifies subtype-driven representation choice and
+  idempotent layer keys.
+- `annotation::tests::annotation_render_appearance_produces_transparent_raster`
+  exercises the real `FPDFAnnot_RenderToBitmap` path with a newly-created
+  annotation and checks the returned raster shape. AP generation for a fresh
+  annotation is still a follow-up seam.
+- `tool_state::tests` covers Swift-compatible raw `WorkMode` values,
+  commit-before-switch, empty-session cleanup without commit, and ESC ending
+  the session before clearing the mode. `actor::Request::EndSession` gives the
+  same cancel semantics on the engine side.
 - `scripts/check.sh` runs the P0/P1/P2 gates plus workspace check, test and
   clippy; `cargo clippy --workspace --all-targets --locked -- -D warnings`
   remains green.
@@ -52,13 +81,14 @@ cargo test -p arc-pdf-viewer actor::tests::actor_boundary_snapshots_are_send --l
 
 - The full P3 acceptance wording includes "scroll → zoom → select annotation
   → text edit → commit → save → reopen". This slice covers commit → save →
-  reopen and the generation-aware scroll/zoom render pipeline. Annotation
-  selection, dual AP/vector representations, Tool/Session UI, and text editing
-  are not yet implemented.
+  reopen, generation-aware scroll/zoom rendering, and the minimal
+  Read/Watermark tool/session loop, and annotation selection with AP raster
+  rendering. Text editing and a drawn vector layer are not yet implemented.
 - `Save` is wired through the toolbar button and the window key handler; a
   global GPUI action registration is still pending.
-- `commit_active_sessions` is available as an API but is not yet called by a
-  tool-switch action (no tool switch exists yet).
+- Tool switching currently exposes Read and Watermark buttons only; markup,
+  FillSign, redact, and prepare-form modes have enum values but no concrete
+  tools or sessions yet.
 - Two-stage resolution is a first-level implementation: preview cache lives on
   the document-scoped entity and tiles on page entities, but preview keys are
   still page-only; full `{page, scale bucket, theme, flags, generation}` keys

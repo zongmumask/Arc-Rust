@@ -283,6 +283,12 @@ impl DocumentEditor {
         Ok(did_commit)
     }
 
+    /// Remove a session slot without committing. Used by cancel/ESC and by
+    /// empty-session cleanup during a tool switch.
+    pub fn end_session(&mut self, id: u64) {
+        self.sessions.remove(&id);
+    }
+
     /// Cleanup phase for a session after commit.
     pub fn cleanup_session<S: PdfSession>(&mut self, id: u64, session: &mut S) {
         if let Some(active) = self.sessions.get_mut(&id) {

@@ -28,6 +28,9 @@ cargo test -p arc-pdf-engine --locked \
 # P3 reader gate: generation-aware cache invalidation and send-safe actor
 # snapshots, named explicitly so regressions are visible in CI logs.
 cargo test -p arc-pdf-view --locked generation_mismatch_drops_stale_pixels
+cargo test -p arc-pdf-view tool_state --locked
+cargo test -p arc-pdf-view annotation_layer --locked
+cargo test -p arc-pdf-engine --locked annotation_render_appearance -- --test-threads=1
 cargo test -p arc-pdf-viewer --locked actor_boundary_snapshots_are_send
 
 # P1: every implemented extension entry point must survive into the ABI

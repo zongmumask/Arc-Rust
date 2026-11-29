@@ -24,16 +24,22 @@ impl super::NavigationPanelController {
         let mut rows = Vec::new();
         for item in &self.annotations {
             let page = item.page.0 as usize;
+            let index = item.index;
             let label = format!("p.{} {:?}: {}", page + 1, item.subtype, item.contents);
             rows.push(
                 div()
-                    .id(("annotation-row", page))
+                    .id(format!("annotation-row-{page}-{index}"))
                     .py(px(4.))
                     .px(px(8.))
                     .text_sm()
                     .cursor_pointer()
                     .child(label)
-                    .on_click(cx.listener(move |_, _, _, cx| {
+                    .on_click(cx.listener(move |_, event: &gpui::ClickEvent, _, cx| {
+                        cx.emit(NavigationEvent::SelectAnnotation {
+                            page,
+                            index,
+                            preserve_session: event.modifiers().platform,
+                        });
                         cx.emit(NavigationEvent::SelectPage(page));
                     })),
             );

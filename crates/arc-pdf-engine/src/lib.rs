@@ -97,7 +97,11 @@ pub struct UserBookmark {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnnotationSnapshot {
     pub page: PageId,
+    /// Index in the page annotation array; used as a stable identity with the
+    /// page id for selection and layer caching.
+    pub index: usize,
     pub subtype: AnnotationSubtype,
+    pub rect: arc_pdf_core::Rect,
     pub title: String,
     pub contents: String,
 }

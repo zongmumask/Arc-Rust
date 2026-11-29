@@ -22,6 +22,9 @@
 - `crates/arc-pdf-view/src/`：明确的 GPUI 视图类型：
   - `pdf_view.rs`：`PdfView`（对应 Swift `PDFView + DocumentView`），滚动容器、页面几何、viewport、可见页生命周期。
   - `page_view.rs`：`PageView`（对应 Swift `PageView`），单页 preview、tiles、guards 与绘制状态。
+  - `tool_state.rs`：P3 Tool/Session 纯状态机（六个 Swift work mode、单一活动 session、
+    `switch_tool` 顺序与 ESC 语义）。
+  - `annotation_layer.rs`：批注稳定身份、subtype+生命周期表示选择与幂等 layer key。
 - `crates/arc-pdf-viewer/src/`：阅读管线，按职责拆分：
   - `actor.rs` + `actor/{guard,message,types,worker}.rs`：专用线程 PDFium actor、请求消息、可见性守卫。
   - `actor/{edit,session}.rs`：send-safe 编辑快照与四阶段提交会话；
@@ -59,7 +62,8 @@ Swift `PDFSidebarPanelController` / `PDFNavigationPanelController` 的子面板�
 - `Outline`：PDF outline 树（send-safe `OutlineNode`），缩进展示，点击按 destination y 跳转到页面。
 - `Bookmark`：读取 "My Bookmarks" 分组（`UserBookmark`），点击跳转页面；编辑/重排未迁移。
 - `Layers`：OCG layer 名称、可见状态与 active 标记；点击眼睛切换可见性（通过 actor 调用 PDFium）。
-- `Annotations`：全文档批注快照（页码、类型、Contents），点击跳转页面；批注编辑未迁移。
+- `Annotations`：全文档批注快照（页码、索引、类型、rect、Contents），点击选中并跳转到页面；
+  `NavigationEvent::SelectAnnotation` 携带稳定身份，批注编辑仍未迁移。
 - `Search`：逐页文本搜索（`TextPage::find`），显示页码与命中片段；点击跳转到命中 rect；输入采用键盘事件追加/退格，未做中文输入法/组合编辑。
 
 Rust 对应：`crates/arc-pdf-view/src/navigation/{mod,panel}.rs`。`PdfWindow` 左栏展开时挂载 `NavigationPanelController` entity，并在文档打开后同步页数与当前页。
