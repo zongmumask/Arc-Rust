@@ -12,3 +12,6 @@ arc-pdfium-ext = { path = "../../ffi/arc-pdfium-ext" }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

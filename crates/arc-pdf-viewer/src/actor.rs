@@ -1,8 +1,10 @@
 //! PDFium actor: client handle plus its internal message/worker modules.
 
+pub(crate) mod edit;
 mod guard;
-mod message;
-mod types;
+pub(crate) mod message;
+pub(crate) mod session;
+pub(crate) mod types;
 mod worker;
 
 pub use guard::RenderGuard;
@@ -44,6 +46,61 @@ impl PdfiumActor {
         receiver
     }
 
+    pub fn outline(
+        &self,
+    ) -> oneshot::Receiver<Result<Vec<arc_pdf_engine::OutlineNode>, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::Outline(reply));
+        receiver
+    }
+
+    pub fn user_bookmarks(
+        &self,
+    ) -> oneshot::Receiver<Result<Vec<arc_pdf_engine::UserBookmark>, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::UserBookmarks(reply));
+        receiver
+    }
+
+    pub fn layers(
+        &self,
+    ) -> oneshot::Receiver<Result<Vec<message::LayerSnapshot>, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::Layers(reply));
+        receiver
+    }
+
+    pub fn set_layer_visible(
+        &self,
+        index: usize,
+        visible: bool,
+    ) -> oneshot::Receiver<Result<(), ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::SetLayerVisible {
+            index,
+            visible,
+            reply,
+        });
+        receiver
+    }
+
+    pub fn annotations(
+        &self,
+    ) -> oneshot::Receiver<Result<Vec<arc_pdf_engine::AnnotationSnapshot>, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::Annotations(reply));
+        receiver
+    }
+
+    pub fn search(
+        &self,
+        query: String,
+    ) -> oneshot::Receiver<Result<Vec<arc_pdf_engine::TextSearchHit>, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::Search { query, reply });
+        receiver
+    }
+
     pub fn metadata(&self) -> oneshot::Receiver<Result<DocumentInfo, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self.sender.unbounded_send(Request::Metadata(reply));
@@ -82,5 +139,78 @@ impl PdfiumActor {
             reply,
         });
         receiver
+    }
+
+    /// Register an active session and return its slot id.
+    pub fn begin_session(
+        &self,
+        command: edit::EditCommand,
+    ) -> oneshot::Receiver<Result<u64, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::BeginSession { command, reply });
+        receiver
+    }
+
+    /// Commit one session through the four-phase protocol.
+    pub fn commit_session(
+        &self,
+        id: u64,
+        command: edit::EditCommand,
+    ) -> oneshot::Receiver<Result<bool, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::CommitSession { id, command, reply });
+        receiver
+    }
+
+    /// Single write entry: capture, commit, flush, atomic save.
+    pub fn save(
+        &self,
+        path: impl AsRef<Path>,
+        sessions: Vec<(u64, edit::EditCommand)>,
+    ) -> oneshot::Receiver<Result<types::SaveReport, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::Save {
+            path: path.as_ref().to_path_buf(),
+            sessions,
+            reply,
+        });
+        receiver
+    }
+
+    pub fn undo(&self) -> oneshot::Receiver<Result<types::UndoStatus, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::Undo(reply));
+        receiver
+    }
+
+    pub fn redo(&self) -> oneshot::Receiver<Result<types::UndoStatus, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::Redo(reply));
+        receiver
+    }
+
+    pub fn edit_snapshot(
+        &self,
+    ) -> oneshot::Receiver<Result<edit::EditSnapshot, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::EditSnapshot(reply));
+        receiver
+    }
+}
+
+
+
+
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn actor_boundary_snapshots_are_send() {
+        // Compile-time proof that only snapshot values can cross the actor
+        // boundary; the raw PDFium document stays pinned to the worker.
+        fn assert_send<T: Send>() {}
+        assert_send::<crate::actor::edit::EditCommand>();
+        assert_send::<crate::actor::edit::EditSnapshot>();
+        assert_send::<crate::actor::session::WatermarkSession>();
     }
 }

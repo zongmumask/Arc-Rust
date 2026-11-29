@@ -207,8 +207,8 @@ impl PdfViewController {
                 .collect(),
             tiles: self
                 .pages
-                .iter()
-                .flat_map(|(_, state)| {
+                .values()
+                .flat_map(|state| {
                     state
                         .tiles
                         .iter()

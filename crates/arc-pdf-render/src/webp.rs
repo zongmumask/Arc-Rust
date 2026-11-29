@@ -22,7 +22,7 @@ pub fn encode_rgba(pixels: &[u8], width: u32, height: u32) -> Result<Vec<u8>, St
 
 /// Decode WebP bytes back to RGBA.
 pub fn decode_rgba(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
-    let mut decoder = WebPDecoder::new(std::io::Cursor::new(data)).map_err(|e| e.to_string())?;
+    let decoder = WebPDecoder::new(std::io::Cursor::new(data)).map_err(|e| e.to_string())?;
     let image = image::DynamicImage::from_decoder(decoder)
         .map_err(|e| e.to_string())?
         .to_rgba8();

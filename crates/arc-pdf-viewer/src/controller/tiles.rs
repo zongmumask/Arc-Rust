@@ -73,6 +73,6 @@ pub(super) fn request_tiles<T>(
                 });
             }
         });
-        window.spawn(&cx, async move |_| future.await).detach();
+        window.spawn(cx, async move |_| future.await).detach();
     }
 }

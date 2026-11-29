@@ -12,7 +12,7 @@ const PDF_INSPECTOR_MIN: Pixels = px(250.);
 const PDF_INSPECTOR_MAX: Pixels = px(400.);
 const PDF_PANE_WIDTH: Pixels = px(250.);
 const PDF_CENTER_MIN: Pixels = px(400.);
-use arc_pdf_view::PdfView;
+use arc_pdf_view::{NavigationPanelController, PdfView};
 use arc_pdf_viewer::PdfiumActor;
 use gpui::prelude::*;
 use gpui::*;
@@ -34,6 +34,16 @@ impl PaneDrag {
     }
 }
 
+/// Save status surfaced in the toolbar. `Saved` carries the number of sessions
+/// committed as part of the atomic write.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SaveStatus {
+    Idle,
+    Saving,
+    Saved(usize),
+    Failed(String),
+}
+
 pub struct PdfWindow {
     path: PathBuf,
     sidebar_open: bool,
@@ -43,13 +53,19 @@ pub struct PdfWindow {
     sidebar_drag: Option<PaneDrag>,
     actor: PdfiumActor,
     reader: Entity<PdfView>,
+    navigation: Entity<NavigationPanelController>,
     focus: FocusHandle,
+    save_status: SaveStatus,
 }
 
 impl PdfWindow {
     pub fn new(path: PathBuf, cx: &mut Context<Self>) -> Self {
-        let actor = PdfiumActor::spawn(cx, &cx.background_executor());
+        let actor = PdfiumActor::spawn(cx, cx.background_executor());
+        let navigation = cx.new(|cx| NavigationPanelController::new(actor.clone(), cx));
         let reader = cx.new(|cx| PdfView::new(actor.clone(), cx));
+        reader.update(cx, |reader, cx| reader.observe_navigation(&navigation, cx));
+        navigation.update(cx, |nav, cx| nav.observe_pdf_view(&reader, cx));
+        let navigation_weak = navigation.downgrade();
         let actor_for_open = actor.clone();
         let open_path = path.clone();
         let reader_weak = reader.downgrade();
@@ -57,6 +73,11 @@ impl PdfWindow {
             if let Ok(Ok(info)) = actor_for_open.open(open_path).await {
                 if let Some(reader) = reader_weak.upgrade() {
                     cx.update_entity(&reader, |view, cx| view.set_document(info.page_sizes, cx));
+                    if let Some(nav) = navigation_weak.upgrade() {
+                        cx.update_entity(&nav, |nav, cx| {
+                            nav.observe_pdf_view(&reader, cx);
+                        });
+                    }
                 }
             }
         })
@@ -70,8 +91,67 @@ impl PdfWindow {
             sidebar_drag: None,
             actor,
             reader,
+            navigation,
             focus: cx.focus_handle(),
+            save_status: SaveStatus::Idle,
         }
+    }
+
+    /// Single save action: capture the visible-page sessions on the UI side,
+    /// then commit and write once on the PDFium actor. The returned snapshot
+    /// carries the new content generation back into the view.
+    pub fn save(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.save_status == SaveStatus::Saving {
+            return;
+        }
+        let actor = self.actor.clone();
+        let path = self.path.clone();
+        let sessions = self.reader.read(cx).commit_data();
+        let reader = self.reader.downgrade();
+        self.save_status = SaveStatus::Saving;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = actor.save(&path, sessions).await;
+            if let Some(this) = this.upgrade() {
+                cx.update_entity(&this, |window: &mut Self, cx| {
+                    window.save_status = match &result {
+                        Ok(Ok(report)) => {
+                            if let Some(reader) = reader.upgrade() {
+                                cx.update_entity(&reader, |view, cx| {
+                                    view.set_content_generation(report.snapshot.content_generation, cx);
+                                });
+                            }
+                            SaveStatus::Saved(report.outcome.committed_sessions)
+                        }
+                        Ok(Err(error)) => SaveStatus::Failed(error.to_string()),
+                        Err(_) => SaveStatus::Failed("pdfium actor closed".to_string()),
+                    };
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn on_save_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.platform && event.keystroke.key.as_str() == "s" {
+            self.save(&ClickEvent::default(), window, cx);
+        }
+    }
+
+    /// Commit any still-active session without writing. Used before tool
+    /// changes and when the view leaves the work area.
+    pub fn commit_active_sessions(&mut self, cx: &mut Context<Self>) {
+        let sessions = self.reader.update(cx, |reader, _| {
+            std::mem::take(&mut reader.active_sessions_for_commit())
+        });
+        let actor = self.actor.clone();
+        cx.spawn(async move |_, _| {
+            for (id, command) in sessions {
+                let _ = actor.commit_session(id, command).await;
+            }
+        })
+        .detach();
     }
 
     pub fn set_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -208,7 +288,18 @@ impl Focusable for PdfWindow {
 impl Render for PdfWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let drag = self.sidebar_drag;
-        let left = self.pane(PaneDrag::Sidebar, "Sidebar", self.sidebar_width, self.sidebar_open);
+        let left = if self.sidebar_open {
+            div()
+                .h_full()
+                .w(self.sidebar_width)
+                .flex_shrink_0()
+                .border_r_1()
+                .border_color(rgb(0x33_333333))
+                .child(self.navigation.clone())
+                .into_any_element()
+        } else {
+            div().w(px(0.)).h_full().into_any_element()
+        };
         let right = self.pane(
             PaneDrag::Inspector,
             "Inspector",
@@ -220,6 +311,7 @@ impl Render for PdfWindow {
 
         div()
             .size_full()
+            .on_key_down(cx.listener(Self::on_save_key))
             .flex()
             .flex_col()
             .child(
@@ -232,6 +324,16 @@ impl Render for PdfWindow {
                     .border_b_1()
                     .border_color(rgb(0x33_333333))
                     .child(action_button("pdf-sidebar-toggle", "Sidebar").on_click(cx.listener(Self::toggle_sidebar)))
+                    .child(action_button("pdf-save", "Save").on_click(cx.listener(Self::save)))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(0x99_999999))
+                            .child(match self.reader.read(cx).work_mode() {
+                                "read" => "Read".to_string(),
+                                _ => "Edit".to_string(),
+                            }),
+                    )
                     .child(action_button("pdf-inspector-toggle", "Inspector").on_click(cx.listener(Self::toggle_inspector)))
                     .child(
                         div()
@@ -239,6 +341,17 @@ impl Render for PdfWindow {
                             .overflow_hidden()
                             .text_ellipsis()
                             .child(path.display().to_string()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(0x99_999999))
+                            .child(match &self.save_status {
+                                SaveStatus::Idle => String::new(),
+                                SaveStatus::Saving => "Saving…".to_string(),
+                                SaveStatus::Saved(count) => format!("Saved ({count} sessions)"),
+                                SaveStatus::Failed(error) => format!("Save failed: {error}"),
+                            }),
                     ),
             )
             .child(

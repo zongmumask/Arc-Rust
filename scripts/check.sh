@@ -1,12 +1,39 @@
 #!/bin/sh
-# Local check entry point. Phase 1-A: Rust workspace checks only.
+# Local check entry point: PDFium artifact gate, Rust workspace checks and smoke test.
 set -e
 cd "$(dirname "$0")/.."
 
+# Non-login shells (CI included) may not have cargo on PATH.
 if [ -f "$HOME/.cargo/env" ]; then
   . "$HOME/.cargo/env"
 fi
+case ":$PATH:" in
+  *":$HOME/.cargo/bin:"*) ;;
+  *) PATH="$HOME/.cargo/bin:$PATH"; export PATH ;;
+esac
+
+# P0/P1 CI gate: verify the frozen artifact (including the internal header
+# mirror) before compiling against it.
+python3 tools/check-pdfium-manifest.py --target macos_arm64
 
 cargo check --workspace --locked
 cargo test --workspace --locked
+
+# P2 wrapper gate: the end-to-end open/render/text/commit/save/reopen/undo
+# round trip is part of the workspace suite above; run it by name as an
+# explicit, individually visible acceptance step.
+cargo test -p arc-pdf-engine --locked \
+  p2_open_render_text_commit_save_reopen_and_undo_round_trip -- --test-threads=1
+
+# P3 reader gate: generation-aware cache invalidation and send-safe actor
+# snapshots, named explicitly so regressions are visible in CI logs.
+cargo test -p arc-pdf-view --locked generation_mismatch_drops_stale_pixels
+cargo test -p arc-pdf-viewer --locked actor_boundary_snapshots_are_send
+
+# P1: every implemented extension entry point must survive into the ABI
+# static archive. The dylib intentionally exports only arcpdf_* symbols.
+cargo build -p arc-pdf-abi --locked
+python3 tools/check-extension-symbols.py target/debug/libarc_pdf_abi.a
+cargo test -p arc-pdf-abi smoke_open_render_text_close --locked
+
 cargo clippy --workspace --all-targets --locked -- -D warnings

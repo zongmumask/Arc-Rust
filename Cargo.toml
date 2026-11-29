@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/arc-pdf-core",
+    "crates/arc-pdf-abi",
     "crates/arc-pdf-log",
     "crates/arc-pdf-render",
     "crates/arc-pdf-engine",
@@ -20,6 +21,9 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 authors = ["Daniel Hu"]
+
+[workspace.dependencies]
+tempfile = "3.27"
 
 [workspace.lints.rust]
 unexpected_cfgs = "warn"

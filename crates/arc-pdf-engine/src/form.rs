@@ -130,12 +130,12 @@ impl<'doc> FormHandler<'doc> {
 
     /// Current value of the form field at `point` (UTF-16 decoded).
     pub fn field_value_at(&self, point: (f64, f64), page: &Page<'_>) -> Option<String> {
-        let mut p = sys::FS_POINTF {
+        let p = sys::FS_POINTF {
             x: point.0 as f32,
             y: point.1 as f32,
         };
         let annot = serial::with_pdfium(|| unsafe {
-            sys::FPDFAnnot_GetFormFieldAtPoint(self.handle.as_ptr(), page.handle.as_ptr(), &mut p)
+            sys::FPDFAnnot_GetFormFieldAtPoint(self.handle.as_ptr(), page.handle.as_ptr(), &p)
         });
         let annot = NonNull::new(annot)?;
         let len = serial::with_pdfium(|| unsafe {

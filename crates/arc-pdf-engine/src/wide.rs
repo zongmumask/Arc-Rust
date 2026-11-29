@@ -12,7 +12,9 @@ pub(crate) fn to_pdfium(text: &str) -> Vec<u16> {
 #[allow(dead_code)]
 pub(crate) unsafe fn from_pdfium(data: &[u8]) -> String {
     let mut units = data
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
         .collect::<Vec<_>>();
     while units.last() == Some(&0) {

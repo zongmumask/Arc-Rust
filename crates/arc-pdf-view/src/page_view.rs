@@ -5,7 +5,7 @@
 //! actor. The tile map is dropped with this entity when the page leaves the
 //! prefetch band, which bounds tile memory to nearby pages.
 
-use arc_pdf_core::{PageId, Rect, Size as PdfSize};
+use arc_pdf_core::{ContentGeneration, PageId, Rect, Size as PdfSize};
 use arc_pdf_engine::Raster;
 use arc_pdf_log::warn;
 use arc_pdf_render::{ScaleBucket, TileGrid, Viewport};
@@ -47,9 +47,11 @@ pub struct PageView {
     index: usize,
     size_pt: PdfSize,
     preview: Option<RasterImage>,
+    preview_generation: Option<ContentGeneration>,
     preview_guard: Option<RenderGuard>,
     tiles: HashMap<TileKey, TileImage>,
     tile_guards: HashMap<TileKey, RenderGuard>,
+    tile_generations: HashMap<TileKey, ContentGeneration>,
     in_flight_preview: bool,
 }
 
@@ -60,9 +62,11 @@ impl PageView {
             index,
             size_pt,
             preview: None,
+            preview_generation: None,
             preview_guard: None,
             tiles: HashMap::new(),
             tile_guards: HashMap::new(),
+            tile_generations: HashMap::new(),
             in_flight_preview: false,
         }
     }
@@ -85,12 +89,18 @@ impl PageView {
 
     /// Request the low-res whole-page preview if it is not cached or in flight.
     /// `scale` comes from `preview_scale` (2x, capped at 1600 px per side).
-    pub fn request_preview(&mut self, scale: f32, actor: PdfiumActor, cx: &mut Context<Self>) {
+    pub fn request_preview(
+        &mut self,
+        scale: f32,
+        generation: ContentGeneration,
+        actor: PdfiumActor,
+        cx: &mut Context<Self>,
+    ) {
         if self.preview.is_some() || self.in_flight_preview {
             return;
         }
         self.in_flight_preview = true;
-        let guard = RenderGuard::new(true);
+        let guard = RenderGuard::with_generation(true, generation);
         self.preview_guard = Some(guard.clone());
         let page = PageId(self.index as u32);
         cx.spawn(async move |this, cx| {
@@ -112,6 +122,7 @@ impl PageView {
                     page.in_flight_preview = false;
                     if let Some(image) = image {
                         page.preview = Some(image);
+                        page.preview_generation = Some(generation);
                     }
                 });
             }
@@ -125,6 +136,7 @@ impl PageView {
         &mut self,
         local_visible: Viewport,
         zoom: f32,
+        generation: ContentGeneration,
         actor: &PdfiumActor,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -139,7 +151,7 @@ impl PageView {
             if self.tiles.contains_key(&key) || self.tile_guards.contains_key(&key) {
                 continue;
             }
-            let guard = RenderGuard::new(true);
+            let guard = RenderGuard::with_generation(true, generation);
             self.tile_guards.insert(key, guard.clone());
             requests.push((key, rect, guard));
         }
@@ -162,11 +174,12 @@ impl PageView {
                         page.tile_guards.remove(&key);
                         if let Some(image) = image {
                             page.tiles.insert(key, image);
+                            page.tile_generations.insert(key, generation);
                         }
                     });
                 }
             });
-            window.spawn(&cx, async move |_| future.await).detach();
+            window.spawn(cx, async move |_| future.await).detach();
         }
     }
 
@@ -189,5 +202,55 @@ impl PageView {
     pub fn drop_guards(&mut self) {
         self.preview_guard = None;
         self.tile_guards.clear();
+        self.tile_generations.clear();
+    }
+
+    /// Drop cached pixels produced by an older content generation.
+    pub fn invalidate_generation(&mut self, current: ContentGeneration) {
+        if self.preview_generation.is_some_and(|generation| generation != current) {
+            self.preview = None;
+            self.preview_generation = None;
+            self.preview_guard = None;
+            self.in_flight_preview = false;
+        }
+        let stale: Vec<TileKey> = self
+            .tile_generations
+            .iter()
+            .filter(|(_, generation)| **generation != current)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in stale {
+            self.tiles.remove(&key);
+            self.tile_generations.remove(&key);
+            self.tile_guards.remove(&key);
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generation_mismatch_drops_stale_pixels() {
+        // Generation-aware invalidation is pure state bookkeeping; construct
+        // the minimal fields directly to avoid needing a GPUI window.
+        let mut view = PageView {
+            index: 0,
+            size_pt: PdfSize::new(100.0, 100.0),
+            preview: None,
+            preview_generation: Some(ContentGeneration(2)),
+            preview_guard: Some(RenderGuard::with_generation(true, ContentGeneration(2))),
+            tiles: HashMap::new(),
+            tile_guards: HashMap::new(),
+            tile_generations: HashMap::new(),
+            in_flight_preview: true,
+        };
+        view.invalidate_generation(ContentGeneration(3));
+        assert!(view.preview.is_none());
+        assert!(view.preview_generation.is_none());
+        assert!(!view.in_flight_preview);
+        assert!(view.preview_guard.is_none());
     }
 }

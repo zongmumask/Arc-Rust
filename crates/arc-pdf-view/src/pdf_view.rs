@@ -5,11 +5,11 @@
 //! after 150ms outside the band.
 
 use crate::page_view::PageView;
-use arc_pdf_core::{Rect, Size as PdfSize};
+use arc_pdf_core::{ContentGeneration, Rect, Size as PdfSize};
 use arc_pdf_render::Viewport;
 use arc_pdf_viewer::{
-    page_frame, preview_scale, visible_pages, BOTTOM_INSET_PT, PAGE_MARGIN_PT, PageFrame,
-    PdfiumActor,
+    page_frame, preview_scale, strictly_visible_pages, visible_pages, BOTTOM_INSET_PT,
+    PAGE_MARGIN_PT, EditCommand, PageFrame, PdfiumActor,
 };
 use gpui::{
     canvas, div, point, px, size, App, AppContext, Bounds, ClickEvent, Context,
@@ -23,6 +23,9 @@ const ZOOM_MIN: f32 = 0.25;
 const ZOOM_MAX: f32 = 8.0;
 const REMOVE_DELAY: Duration = Duration::from_millis(150);
 
+/// Emitted when the strictly-visible page changes, used by the thumbnail panel.
+pub struct VisiblePageChanged(pub usize);
+
 pub struct PdfView {
     actor: PdfiumActor,
     page_sizes: Vec<PdfSize>,
@@ -34,6 +37,9 @@ pub struct PdfView {
     scroll_handle: ScrollHandle,
     focus: FocusHandle,
     removal_task: Option<Task<()>>,
+    current_page: usize,
+    content_generation: ContentGeneration,
+    active_sessions: HashMap<usize, (u64, EditCommand)>,
 }
 
 impl PdfView {
@@ -49,13 +55,158 @@ impl PdfView {
             scroll_handle: ScrollHandle::new(),
             focus: cx.focus_handle(),
             removal_task: None,
+            current_page: 0,
+            content_generation: ContentGeneration::default(),
+            active_sessions: HashMap::new(),
         }
+    }
+
+    /// Subscribe to visible page changes (called by PdfWindow after both entities exist).
+    pub fn observe_navigation(
+        &mut self,
+        navigation: &Entity<crate::navigation::NavigationPanelController>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.subscribe(navigation, |this, _, event, cx| {
+            match event {
+                crate::navigation::NavigationEvent::SelectPage(index) => this.go_to_page(*index, cx),
+                crate::navigation::NavigationEvent::SelectPageWithOffset { page, y } => {
+                    this.go_to_page_with_offset(*page, *y, cx);
+                }
+                crate::navigation::NavigationEvent::ToggleLayer { index, visible } => {
+                    let actor = this.actor.clone();
+                    let index = *index;
+                    let visible = *visible;
+                    cx.spawn(async move |_, _cx| {
+                        actor.set_layer_visible(index, visible).await.ok();
+                    })
+                    .detach();
+                }
+                crate::navigation::NavigationEvent::SearchHighlight { page, rect } => {
+                    this.go_to_search_hit(*page, *rect, cx);
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Scroll to the top of a page (Swift `PDFView.go(pageIndex:)`).
+    pub fn go_to_page(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.frames.len() {
+            return;
+        }
+        let top_pt = self.frames[index].rect.origin.y;
+        self.scroll_handle
+            .set_offset(point(px(0.), px(-top_pt * self.zoom)));
+        cx.notify();
+    }
+
+    pub fn go_to_page_with_offset(&mut self, index: usize, offset: f32, cx: &mut Context<Self>) {
+        if index >= self.frames.len() {
+            return;
+        }
+        let frame = self.frames[index];
+        let top_pt = frame.rect.origin.y;
+        // Swift `go(pageIndex:offset:)` measures offset from the page bottom.
+        let scroll_pt = top_pt + frame.rect.size.height - offset.max(0.0);
+        self.scroll_handle
+            .set_offset(point(px(0.), px(-scroll_pt * self.zoom)));
+        cx.notify();
+    }
+
+    pub fn go_to_search_hit(
+        &mut self,
+        index: usize,
+        rect: arc_pdf_core::Rect,
+        cx: &mut Context<Self>,
+    ) {
+        if index >= self.frames.len() {
+            return;
+        }
+        let frame = self.frames[index];
+        let scroll_pt = frame.rect.origin.y + rect.origin.y;
+        self.scroll_handle
+            .set_offset(point(px(0.), px(-scroll_pt * self.zoom)));
+        cx.notify();
+    }
+
+    pub fn page_count(&self) -> usize {
+        self.frames.len()
+    }
+
+    pub fn page_size(&self, index: usize) -> Option<PdfSize> {
+        self.frames.get(index).map(|frame| frame.size_pt)
+    }
+
+    pub fn current_page(&self) -> usize {
+        self.current_page
     }
 
     pub fn set_document(&mut self, sizes: Vec<PdfSize>, cx: &mut Context<Self>) {
         self.page_sizes = sizes;
         self.rebuild_frames();
         cx.notify();
+    }
+
+    /// Replace the content generation snapshot after a committed edit. Cached
+    /// pixels from older generations are dropped before new requests enqueue.
+    pub fn set_content_generation(&mut self, generation: ContentGeneration, cx: &mut Context<Self>) {
+        if generation == self.content_generation {
+            return;
+        }
+        self.content_generation = generation;
+        for page in self.pages.values() {
+            page.update(cx, |page, _| page.invalidate_generation(generation));
+        }
+        cx.notify();
+    }
+
+    /// Register or replace the active edit session for a page. At most one
+    /// page owns a non-empty session at a time, matching Swift `PageView`.
+    pub fn set_active_session(&mut self, page: usize, id: u64, command: EditCommand) {
+        if command.is_empty() {
+            self.active_sessions.remove(&page);
+            return;
+        }
+        self.active_sessions.clear();
+        self.active_sessions.insert(page, (id, command));
+    }
+
+    /// Visible-page + active-session provider used by the save path. Pages
+    /// are collected from the strict visible rect; empty sessions are omitted.
+    pub fn commit_data(&self) -> Vec<(u64, EditCommand)> {
+        let visible: std::collections::HashSet<usize> =
+            strictly_visible_pages(&self.frames, &self.viewport)
+                .into_iter()
+                .collect();
+        self.active_sessions
+            .iter()
+            .filter(|(page, (_, command))| visible.contains(page) && !command.is_empty())
+            .map(|(_, (id, command))| (*id, command.clone()))
+            .collect()
+    }
+
+    /// Drain visible active sessions for a commit-all pass.
+    pub fn active_sessions_for_commit(&mut self) -> Vec<(u64, EditCommand)> {
+        let visible: std::collections::HashSet<usize> =
+            strictly_visible_pages(&self.frames, &self.viewport)
+                .into_iter()
+                .collect();
+        let drained: Vec<(usize, (u64, EditCommand))> = self
+            .active_sessions
+            .iter()
+            .filter(|(page, (_, command))| visible.contains(page) && !command.is_empty())
+            .map(|(page, entry)| (*page, entry.clone()))
+            .collect();
+        for (page, _) in &drained {
+            self.active_sessions.remove(page);
+        }
+        drained.into_iter().map(|(_, entry)| entry).collect()
+    }
+
+    /// The four P3 work modes that have a reader-side session so far.
+    pub fn work_mode(&self) -> &'static str {
+        if self.active_sessions.is_empty() { "read" } else { "edit" }
     }
 
     /// Fit the widest page to the viewport width (Swift `updateFitWidthMagnification`).
@@ -134,6 +285,25 @@ impl PdfView {
         cx: &mut Context<Self>,
     ) {
         self.viewport = viewport;
+        // Swift PDFView: the current page is the first one whose top edge has
+        // passed the viewport midline.
+        let midline = viewport.visible.origin.y + viewport.visible.size.height * 0.5;
+        let current = self
+            .frames
+            .iter()
+            .rev()
+            .find(|frame| frame.rect.origin.y <= midline)
+            .map(|frame| frame.index)
+            .or_else(|| {
+                arc_pdf_viewer::strictly_visible_pages(&self.frames, &viewport)
+                    .into_iter()
+                    .next()
+            })
+            .unwrap_or(0);
+        if current != self.current_page {
+            self.current_page = current;
+            cx.emit(VisiblePageChanged(current));
+        }
         let wanted: Vec<usize> = visible_pages(&self.frames, &viewport);
         let wanted_set: HashSet<usize> = wanted.iter().copied().collect();
 
@@ -149,13 +319,15 @@ impl PdfView {
             };
             let scale = preview_scale(frame.size_pt);
             let actor = self.actor.clone();
-            entity.update(cx, |page, cx| page.request_preview(scale, actor, cx));
+            let generation = self.content_generation;
+            entity.update(cx, |page, cx| page.request_preview(scale, generation, actor, cx));
             let local = self.local_viewport(&viewport, &frame);
             let zoom = self.zoom;
+            let generation = self.content_generation;
             let actor = self.actor.clone();
             cx.with_window(cx.entity_id(), |window, app| {
                 entity.update(app, |page, page_cx| {
-                    page.request_tiles(local, zoom, &actor, window, page_cx);
+                    page.request_tiles(local, zoom, generation, &actor, window, page_cx);
                 });
             });
         }
@@ -330,6 +502,8 @@ fn tile_bounds(frame: &PageFrame, tile: &crate::page_view::TileImage, zoom: f32)
         ),
     )
 }
+
+impl gpui::EventEmitter<VisiblePageChanged> for PdfView {}
 
 impl Focusable for PdfView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
