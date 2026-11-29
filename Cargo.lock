@@ -179,6 +179,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
 
 [[package]]
+name = "arc-pdf-abi"
+version = "0.1.0"
+dependencies = [
+ "arc-pdf-core",
+ "arc-pdf-engine",
+]
+
+[[package]]
 name = "arc-pdf-app"
 version = "0.1.0"
 dependencies = [
@@ -212,6 +220,7 @@ dependencies = [
  "arc-pdf-core",
  "arc-pdfium-ext",
  "arc-pdfium-sys",
+ "tempfile",
 ]
 
 [[package]]
@@ -263,11 +272,11 @@ version = "0.1.0"
 dependencies = [
  "arc-pdf-core",
  "arc-pdf-engine",
- "arc-pdf-log",
  "arc-pdf-render",
  "futures",
  "gpui",
  "image",
+ "tempfile",
 ]
 
 [[package]]
@@ -277,6 +286,7 @@ dependencies = [
  "arc-pdfium-sys",
  "bindgen",
  "cc",
+ "serde_json",
 ]
 
 [[package]]

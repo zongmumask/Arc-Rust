@@ -212,6 +212,7 @@ def target_plan(manifest: dict, target: str, source_dir: Path) -> dict[str, obje
         "gn_args_string": format_gn_args(args),
         "artifact_dir": str(artifact_dir),
         "headers_dir": str(artifact_dir / manifest.get("artifacts", {}).get("headers_subdir", "include")),
+        "internal_headers_dir": str(artifact_dir / "internal_headers"),
         "lib_path": str(artifact_dir / manifest.get("artifacts", {}).get("lib_filename", "libpdfium.a")),
         "patches": cfg.get("patches", []),
         "out_dir": str(artifact_dir / "out"),
@@ -248,9 +249,83 @@ def collect_headers(source_dir: Path, headers_dir: Path) -> None:
         shutil.copy2(header, headers_dir / header.name)
 
 
+# Internal C++ headers consumed by the consumer-side extensions. The list is
+# the transitive include closure of ffi/arc-pdfium-ext/cpp/*.cpp against the
+# pinned checkout; it is deliberately explicit so a source-layout change
+# becomes a build failure instead of an implicit dependency on a live tree.
+INTERNAL_HEADER_ROOTS = (
+    "build",
+    "constants",
+    "core",
+    "fpdfsdk",
+    "third_party/freetype/src/include",
+    "third_party/harfbuzz/src/src",
+)
+
+INTERNAL_HEADER_SUFFIXES = (
+    "*.h",
+    "*.hpp",
+)
+
+
+def collect_internal_headers(source_dir: Path, internal_dir: Path) -> list[str]:
+    """Copy the internal header mirror needed to compile extensions.
+
+    Consumers must not need the PDFium checkout. Only header files are copied
+    (no .cpp/.cc sources), preserving their paths relative to the checkout root
+    so `#include "core/..."` and `#include "constants/..."` keep working.
+    """
+    if internal_dir.exists():
+        shutil.rmtree(internal_dir)
+    internal_dir.mkdir(parents=True)
+    copied: list[str] = []
+    for root in INTERNAL_HEADER_ROOTS:
+        base = source_dir / root
+        if not base.exists():
+            raise SystemExit(f"missing internal header root: {base}")
+        for source in base.rglob("*"):
+            if not source.is_file() or not any(source.match(p) for p in INTERNAL_HEADER_SUFFIXES):
+                continue
+            relative = source.relative_to(source_dir)
+            destination = internal_dir / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, destination)
+            copied.append(relative.as_posix())
+    # Some internal headers use `#include "public/fpdf_doc.h"`, so the public
+    # ABI headers must also exist under the mirror's `public/` prefix.
+    public_root = internal_dir / "public"
+    public_root.mkdir(parents=True, exist_ok=True)
+    for header in headers_dir.glob("*.h"):
+        destination = public_root / header.name
+        shutil.copy2(header, destination)
+        copied.append((destination.relative_to(internal_dir)).as_posix())
+    return sorted(copied)
+
+
+def verify_internal_header_mirror(internal_dir: Path, recorded: list[str]) -> None:
+    """Reject a mirror whose file set drifted from the build manifest."""
+    actual = sorted(
+        path.relative_to(internal_dir).as_posix()
+        for path in internal_dir.rglob("*")
+        if path.is_file()
+    )
+    if actual != sorted(recorded):
+        missing = sorted(set(recorded) - set(actual))
+        extra = sorted(set(actual) - set(recorded))
+        raise SystemExit(
+            "internal header mirror drift: "
+            f"missing={missing[:5]} extra={extra[:5]} "
+            f"(recorded={len(recorded)}, actual={len(actual)})"
+        )
+
+
+def artifact_dir_of(lib_path: Path) -> Path:
+    return lib_path.parent
+
+
 def write_manifest(plan: dict, manifest: dict, lib_path: Path, headers_dir: Path,
                    applied_patches: list[str], out_dir: Path, manifest_path: Path,
-                   source_dirty: list[str]) -> None:
+                   source_dirty: list[str], internal_headers: dict[str, str]) -> None:
     lib_sha = sha256_file(lib_path) if lib_path.exists() else None
     header_files = sorted(headers_dir.glob("*.h")) if headers_dir.exists() else []
     headers_sha = {header.name: sha256_file(header) for header in header_files}
@@ -271,6 +346,8 @@ def write_manifest(plan: dict, manifest: dict, lib_path: Path, headers_dir: Path
             "lib_sha256": lib_sha,
             "headers_dir": str(headers_dir.relative_to(ROOT)),
             "headers_sha256": headers_sha,
+            "internal_headers_dir": str((artifact_dir_of(lib_path) / "internal_headers").relative_to(ROOT)),
+            "internal_headers_sha256": internal_headers,
         },
         "out_dir": str(out_dir.relative_to(ROOT)),
         "manifest_sha256_source": sha256_file(MANIFEST_PATH),
@@ -436,10 +513,16 @@ def main() -> int:
     final_lib = artifact_dir / manifest.get("artifacts", {}).get("lib_filename", "libpdfium.a")
     shutil.copy2(built_lib, final_lib)
     collect_headers(source_dir, headers_dir)
+    internal_dir = artifact_dir / "internal_headers"
+    copied_internal = collect_internal_headers(source_dir, internal_dir)
+    internal_hashes = {
+        path: sha256_file(internal_dir / path) for path in copied_internal
+    }
+    ok(f"internal header mirror exported: {len(copied_internal)} headers")
 
     write_manifest(plan, manifest, final_lib, headers_dir, applied_patches, out_dir,
                    artifact_dir / manifest.get("artifacts", {}).get("manifest", "manifest.json"),
-                   source_dirty)
+                   source_dirty, internal_hashes)
     ok(f"PDFium build complete: {final_lib}")
     return 0
 

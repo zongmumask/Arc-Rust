@@ -113,6 +113,58 @@ impl Document {
     pub fn bookmarks(&self) -> Vec<Bookmark> {
         Bookmark::tree(self)
     }
+
+    /// Send-safe outline snapshot for a UI actor reply.
+    pub fn outline(&self) -> Vec<super::OutlineNode> {
+        super::bookmark::outline_snapshot(&self.bookmarks())
+    }
+
+    /// Read the "My Bookmarks" group's children into a sendable list.
+    pub fn user_bookmarks(&self) -> Vec<super::UserBookmark> {
+        super::user_bookmarks::read(self)
+    }
+
+    /// Collect reading-only annotation snapshots across all pages.
+    pub fn annotation_snapshots(&self) -> Vec<super::AnnotationSnapshot> {
+        let mut result = Vec::new();
+        for index in 0..self.page_count() {
+            let id = PageId(index as u32);
+            let Ok(page) = self.page(id) else {
+                continue;
+            };
+            for annot in page.annotations() {
+                result.push(super::AnnotationSnapshot {
+                    page: id,
+                    subtype: annot.subtype,
+                    title: annot.string_value("Title").unwrap_or_default(),
+                    contents: annot.string_value("Contents").unwrap_or_default(),
+                });
+            }
+        }
+        result
+    }
+
+    /// Search one page for `needle`, returning sendable hits with snippets.
+    pub fn search_page(&self, page: PageId, needle: &str) -> Result<Vec<super::TextSearchHit>> {
+        let page_handle = self.page(page)?;
+        let text = page_handle.text_page()?;
+        Ok(text
+            .find(needle)
+            .into_iter()
+            .map(|hit| {
+                let snippet = text
+                    .text(hit.start, hit.count.min(hit.count + 64))
+                    .unwrap_or_default();
+                super::TextSearchHit {
+                    page,
+                    start: hit.start,
+                    count: hit.count,
+                    rect: hit.rect,
+                    snippet,
+                }
+            })
+            .collect())
+    }
 }
 
 impl Drop for Document {

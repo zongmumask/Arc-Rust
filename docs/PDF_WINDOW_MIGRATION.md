@@ -1,6 +1,8 @@
 # PDFWindow / PDFView 迁移设计（阅读优先）
 
-> 状态：A–E 初步实施中；只覆盖阅读路径，批注/表单暂不迁移。
+> 状态：A–E 初步实施中；阅读路径已完成，P2 的 L2 保存/会话/Undo 闭环已落
+> 地（`docs/P2_ACCEPTANCE.md`）；P3 首个垂直切片已接入窗口保存动作与 generation
+> 门控（`docs/P3_ACCEPTANCE.md`）。批注/表单 UI 仍暂不迁移。
 > 目标：在 Rust + GPUI 中复刻 ArcPDF-macOS 的“预览 + 瓦片 + 缓存 + 可见性二次判定”行为语义，不照搬 AppKit 类型。
 
 ## 1. Swift 基线（源码事实）
@@ -22,10 +24,14 @@
   - `page_view.rs`：`PageView`（对应 Swift `PageView`），单页 preview、tiles、guards 与绘制状态。
 - `crates/arc-pdf-viewer/src/`：阅读管线，按职责拆分：
   - `actor.rs` + `actor/{guard,message,types,worker}.rs`：专用线程 PDFium actor、请求消息、可见性守卫。
+  - `actor/{edit,session}.rs`：send-safe 编辑快照与四阶段提交会话；
+    `controller` 仅消费快照，裸 PDFium 句柄留在 worker。
   - `controller.rs` + `controller/{preview,tiles,lifecycle,paint,toolbar,page_state,image}.rs`：保留给过渡/复用；当前窗口挂载 `PdfView`，`PageView` 为独立 entity。
   - `cache.rs`：文档级 WebP preview cache 与 FIFO-by-timestamp 淘汰。
   - `geometry.rs`：页面 frame、严格可见/扩展预取集合、preview scale（2×，1600px 上限）。
 - `crates/arc-pdf-engine/src/page.rs` / `document.rs`：`render_region` 在真正 PDFium 调用前重复检查 guard。
+- `crates/arc-pdf-engine/src/{save,session,undo,editor,commands}.rs`：P2 原子保存、
+  幂等会话提交、命令式 Undo 与唯一写盘入口（见 `docs/P2_ACCEPTANCE.md`）。
 
 ## 3. 运行语义
 
@@ -41,3 +47,19 @@
 - 页面可见性通过 GPUI `ScrollHandle::bounds` + render 驱动，未使用自定义 Element/virtual list。
 - preview cache 当前以 page id 为 key，per document 实例；后续可引入 `DocumentId` 复用全局 cache。
 - 失效协议（dirty rect → 预渲染 → 一次性重绘）留给批注/表单阶段。
+- P3 首个垂直切片已接入窗口 Save 按钮/⌘S、可见页+活动 session provider、
+  单次保存后的 generation 回传与旧像素失效；完整 Tool/Session、批注双表示与
+  文本编辑仍属后续 P3 范围。
+
+## 5. 左侧 Navigation 迁移（阅读优先）
+
+Swift `PDFSidebarPanelController` / `PDFNavigationPanelController` 的子面板按 `PDFNavigationType` 顺序迁移：
+
+- `Thumbnail`：首个实现面板。单列缩略图列表，按页面尺寸计算行高；当前页跟随 `PdfView` 的严格可见页 (`VisiblePageChanged`)；点击缩略图通过 `NavigationEvent::SelectPage` 调用 `PdfView::go_to_page`。缩略图统一 2× 渲染，状态在 `navigation/panel.rs` 的 `Thumbnail`，随 panel 生命周期释放。
+- `Outline`：PDF outline 树（send-safe `OutlineNode`），缩进展示，点击按 destination y 跳转到页面。
+- `Bookmark`：读取 "My Bookmarks" 分组（`UserBookmark`），点击跳转页面；编辑/重排未迁移。
+- `Layers`：OCG layer 名称、可见状态与 active 标记；点击眼睛切换可见性（通过 actor 调用 PDFium）。
+- `Annotations`：全文档批注快照（页码、类型、Contents），点击跳转页面；批注编辑未迁移。
+- `Search`：逐页文本搜索（`TextPage::find`），显示页码与命中片段；点击跳转到命中 rect；输入采用键盘事件追加/退格，未做中文输入法/组合编辑。
+
+Rust 对应：`crates/arc-pdf-view/src/navigation/{mod,panel}.rs`。`PdfWindow` 左栏展开时挂载 `NavigationPanelController` entity，并在文档打开后同步页数与当前页。

@@ -124,3 +124,21 @@ impl Destination {
         (self.x.unwrap_or(-1.0), self.y.unwrap_or(-1.0))
     }
 }
+
+
+/// Convert a handle-based outline tree into an owned, `Send` snapshot.
+pub fn outline_snapshot(nodes: &[Bookmark]) -> Vec<super::OutlineNode> {
+    nodes
+        .iter()
+        .map(|node| super::OutlineNode {
+            title: node.title.clone(),
+            page: node.dest.as_ref().and_then(|dest| dest.page()),
+            destination_y: node
+                .dest
+                .as_ref()
+                .map(|dest| dest.location().1)
+                .unwrap_or(-1.0),
+            children: outline_snapshot(&node.children),
+        })
+        .collect()
+}

@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  p0-gate:
+    name: P0 compile + smoke gate (macos_arm64)
+    runs-on: macos-15
+    env:
+      # Rust FFI build scripts default to macos_arm64; make it explicit here.
+      ARCPDF_PDFIUM_TARGET: macos_arm64
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      # dtolnay/rust-toolchain with no inputs installs from rust-toolchain.toml
+      # (channel 1.100.0, component clippy). Fail loudly if that ever changes.
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+
+      - name: Verify pinned toolchain
+        run: |
+          rustc --version
+          cargo clippy --version
+          rustc --version | grep -q '1.100.0'
+
+      - name: Install PDFium build tools
+        run: |
+          brew install gn ninja python@3.12
+          echo "$(brew --prefix python@3.12)/libexec/bin" >> "$GITHUB_PATH"
+
+      - name: Check development prerequisites
+        run: scripts/setup-dev.sh
+
+      # Plan check only: needs neither gn/ninja nor a PDFium checkout.
+      - name: Check PDFium build plan (dry run)
+        run: scripts/build-pdfium --target macos_arm64 --dry-run
+
+      # Artifacts/pdfium and build/pdfium are gitignored. Cache only to speed up
+      # the real build; the gate still syncs and builds every run.
+      - name: Restore PDFium source/artifact cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/depot_tools
+            build/pdfium
+            artifacts/pdfium
+          key: ${{ runner.os }}-pdfium-${{ hashFiles('pdfium/pdfium-revision.toml', 'scripts/build-pdfium') }}
+
+      - name: Sync pinned PDFium source
+        run: scripts/build-pdfium sync
+
+      - name: Build PDFium macos_arm64 artifact
+        run: scripts/build-pdfium --target macos_arm64
+
+      # Verifies the artifact, then cargo check, full cargo test suite, the
+      # explicit open -> render/extract -> close smoke test, and clippy.
+      - name: Run P0 check gate
+        run: scripts/check.sh

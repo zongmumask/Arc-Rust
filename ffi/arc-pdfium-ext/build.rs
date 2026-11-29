@@ -1,10 +1,10 @@
 //! Build the consumer-side PDFium extensions migrated from Arc-PDFium.
 //!
-//! The C++ sources use PDFium internal headers, so they must be compiled
-//! against the same pinned checkout that produced `libpdfium.a`. HarfBuzz
-//! headers come from that checkout as well; the required HarfBuzz symbols are
-//! already present in the PDFium archive (the config pins `harfbuzz.enabled =
-//! false`, i.e. no separate HarfBuzz library).
+//! The C++ sources use PDFium internal headers, so they compile against the
+//! internal header mirror exported with the prebuilt artifact. No live
+//! PDFium source checkout is required: consumers only need `artifacts/pdfium/<target>`.
+//! HarfBuzz headers are part of that mirror; the HarfBuzz symbols are already
+//! present in the PDFium archive (`harfbuzz.enabled = false` in the config).
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -25,33 +25,49 @@ fn main() {
     let include_dir = manifest_dir.join("include");
     let target = env::var("ARCPDF_PDFIUM_TARGET").unwrap_or_else(|_| "macos_arm64".into());
     let artifact_dir = root.join("artifacts/pdfium").join(&target);
-    let pdfium_dir = root.join("build/pdfium");
-    let freetype_inc = pdfium_dir.join("third_party/freetype/src/include");
-    let harfbuzz_src = pdfium_dir.join("third_party/harfbuzz/src/src");
+    let internal_dir = artifact_dir.join("internal_headers");
+    let public_dir = artifact_dir.join("include");
+    let manifest_path = artifact_dir.join("manifest.json");
 
     println!("cargo:rerun-if-env-changed=ARCPDF_PDFIUM_TARGET");
-    println!(
-        "cargo:rerun-if-changed={}",
-        pdfium_dir.join(".git/HEAD").display()
-    );
-    for path in [&cpp_dir, &include_dir, &artifact_dir.join("manifest.json")] {
+    for path in [&cpp_dir, &include_dir, &manifest_path] {
         println!("cargo:rerun-if-changed={}", path.display());
     }
 
-    for dir in [&pdfium_dir, &artifact_dir] {
+    for dir in [&internal_dir, &public_dir] {
         if !dir.exists() {
             panic!(
-                "PDFium directory {} is missing. Run scripts/build-pdfium --target {} first",
+                "PDFium header mirror {} is missing. Run scripts/build-pdfium --target {} first",
                 dir.display(),
                 target
             );
         }
     }
 
+    // Verify the manifest records this internal mirror, so a stale artifact
+    // cannot silently fall back to a live source checkout.
+    let manifest: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&manifest_path).expect("read PDFium artifact manifest"),
+    )
+    .expect("parse PDFium artifact manifest");
+    let recorded_dir = manifest["artifacts"]["internal_headers_dir"]
+        .as_str()
+        .unwrap_or_default();
+    let relative = internal_dir
+        .strip_prefix(&root)
+        .unwrap_or(&internal_dir)
+        .to_string_lossy()
+        .replace('\\', "/");
+    if recorded_dir != relative {
+        panic!(
+            "artifact manifest does not record internal header mirror: expected {}, got {}",
+            relative, recorded_dir
+        );
+    }
+
     // Match the ArcPDFium podspec: gnu++20, system libc++, Apple frameworks.
-    // Header order matters: FreeType must precede PDFium internals
-    // (fpdf_font_ext.cpp) and extension headers take precedence over the
-    // checked-in PDFium core headers with the same class names.
+    // Header order matters: extension headers take precedence, then the
+    // exported internal mirror, then the public C headers.
     let mut build = cc::Build::new();
     build
         .cpp(true)
@@ -59,10 +75,10 @@ fn main() {
         .flag_if_supported("-fno-exceptions")
         .flag_if_supported("-fno-rtti")
         .include(&include_dir)
-        .include(&pdfium_dir)
-        .include(pdfium_dir.join("public"))
-        .include(&freetype_inc)
-        .include(&harfbuzz_src)
+        .include(&internal_dir)
+        .include(&public_dir)
+        .include(internal_dir.join("third_party/freetype/src/include"))
+        .include(internal_dir.join("third_party/harfbuzz/src/src"))
         .warnings(false);
 
     for entry in std::fs::read_dir(&cpp_dir).expect("read extension cpp dir") {

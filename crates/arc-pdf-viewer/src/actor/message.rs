@@ -1,7 +1,8 @@
 //! Request messages accepted by the PDFium worker thread.
 
+use super::edit::{EditCommand, EditSnapshot};
 use super::guard::RenderGuard;
-use super::types::{ActorError, DocumentInfo};
+use super::types::{ActorError, DocumentInfo, SaveReport, UndoStatus};
 use arc_pdf_core::{PageId, Rect};
 use arc_pdf_engine::Raster;
 use futures::channel::oneshot;
@@ -9,12 +10,33 @@ use std::path::PathBuf;
 
 pub type Reply<T> = oneshot::Sender<Result<T, ActorError>>;
 
+/// Send-safe layer row for the UI.
+#[derive(Clone, Debug)]
+pub struct LayerSnapshot {
+    pub name: String,
+    pub visible: bool,
+    pub active: bool,
+}
+
 pub enum Request {
     Open {
         path: PathBuf,
         reply: Reply<DocumentInfo>,
     },
     Metadata(Reply<DocumentInfo>),
+    Outline(Reply<Vec<arc_pdf_engine::OutlineNode>>),
+    UserBookmarks(Reply<Vec<arc_pdf_engine::UserBookmark>>),
+    Layers(Reply<Vec<LayerSnapshot>>),
+    SetLayerVisible {
+        index: usize,
+        visible: bool,
+        reply: Reply<()>,
+    },
+    Annotations(Reply<Vec<arc_pdf_engine::AnnotationSnapshot>>),
+    Search {
+        query: String,
+        reply: Reply<Vec<arc_pdf_engine::TextSearchHit>>,
+    },
     RenderPage {
         page: PageId,
         scale: f32,
@@ -28,4 +50,24 @@ pub enum Request {
         guard: RenderGuard,
         reply: Reply<Option<Raster>>,
     },
+    /// Register an active snapshot-only session; returns its slot id.
+    BeginSession {
+        command: EditCommand,
+        reply: Reply<u64>,
+    },
+    /// Commit one session through the four-phase protocol on the worker.
+    CommitSession {
+        id: u64,
+        command: EditCommand,
+        reply: Reply<bool>,
+    },
+    /// Single write entry: capture, commit, flush, atomic save.
+    Save {
+        path: PathBuf,
+        sessions: Vec<(u64, EditCommand)>,
+        reply: Reply<SaveReport>,
+    },
+    Undo(Reply<UndoStatus>),
+    Redo(Reply<UndoStatus>),
+    EditSnapshot(Reply<EditSnapshot>),
 }

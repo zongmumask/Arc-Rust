@@ -39,7 +39,9 @@ impl<'page> TextPage<'page> {
     }
 
     pub fn text(&self, start: usize, count: usize) -> Result<String> {
-        let mut units = vec![0u16; count];
+        // PDFium writes `count` UCS-2 values plus a trailing terminator; the
+        // buffer must hold count + 1 units or the call writes out of bounds.
+        let mut units = vec![0u16; count + 1];
         let written = serial::with_pdfium(|| unsafe {
             sys::FPDFText_GetText(
                 self.handle.as_ptr(),

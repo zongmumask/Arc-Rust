@@ -4,11 +4,13 @@
 //! Requests are handled strictly in FIFO order, mirroring ArcPDFKit's
 //! process-wide serial `pdfiumQueue`.
 
+use super::edit::EditSnapshot;
 use super::guard::RenderGuard;
-use super::message::Request;
-use super::types::{ActorError, DocumentInfo};
+use super::message::{LayerSnapshot, Request};
+use super::session::{commands_for, WatermarkSession};
+use super::types::{ActorError, DocumentInfo, SaveReport, UndoStatus};
 use arc_pdf_core::PageId;
-use arc_pdf_engine::Document;
+use arc_pdf_engine::{Document, DocumentEditor, PendingSession};
 use futures::StreamExt;
 use std::path::PathBuf;
 
@@ -24,28 +26,114 @@ fn document_info(doc: &Document) -> DocumentInfo {
     DocumentInfo {
         page_count,
         page_sizes,
+        generation: arc_pdf_core::ContentGeneration::default(),
     }
 }
 
 /// Processes one request against the actor's document.
-fn handle(request: Request, doc: &mut Option<Document>, runtime: &arc_pdf_engine::PdfiumRuntime) {
+fn handle(
+    request: Request,
+    editor: &mut Option<DocumentEditor>,
+    runtime: &arc_pdf_engine::PdfiumRuntime,
+) {
+    let mut doc = editor.as_mut().map(|editor| editor.document());
     match request {
         Request::Open { path, reply } => {
             let result = runtime
                 .open_document(&path)
                 .map(|opened| {
                     let info = document_info(&opened);
-                    *doc = Some(opened);
+                    *editor = Some(DocumentEditor::new(opened));
                     info
                 })
                 .map_err(|error| ActorError::Engine(error.to_string()));
             let _ = reply.send(result);
         }
         Request::Metadata(reply) => {
+            let result = editor
+                .as_ref()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .map(|editor| {
+                    let mut info = document_info(editor.document());
+                    info.generation = editor.content_generation();
+                    info
+                });
+            let _ = reply.send(result);
+        }
+        Request::Outline(reply) => {
             let result = doc
                 .as_ref()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
-                .map(document_info);
+                .map(|document| document.outline())
+                .map_err(|error| ActorError::Engine(error.to_string()));
+            let _ = reply.send(result);
+        }
+        Request::UserBookmarks(reply) => {
+            let result = doc
+                .as_ref()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .map(|document| document.user_bookmarks())
+                .map_err(|error| ActorError::Engine(error.to_string()));
+            let _ = reply.send(result);
+        }
+        Request::Layers(reply) => {
+            let result = doc
+                .as_ref()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .map(|document| {
+                    let manager = document.layers();
+                    manager
+                        .layers
+                        .iter()
+                        .enumerate()
+                        .map(|(index, layer)| LayerSnapshot {
+                            name: layer.name.clone(),
+                            visible: layer.visible,
+                            active: manager.active == Some(index),
+                        })
+                        .collect()
+                })
+                .map_err(|error| ActorError::Engine(error.to_string()));
+            let _ = reply.send(result);
+        }
+        Request::SetLayerVisible {
+            index,
+            visible,
+            reply,
+        } => {
+            let result = doc
+                .as_mut()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|document| {
+                    let mut manager = document.layers();
+                    manager
+                        .set_visible(document, index, visible)
+                        .map_err(|error| ActorError::Engine(error.to_string()))
+                });
+            let _ = reply.send(result);
+        }
+        Request::Annotations(reply) => {
+            let result = doc
+                .as_ref()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .map(|document| document.annotation_snapshots())
+                .map_err(|error| ActorError::Engine(error.to_string()));
+            let _ = reply.send(result);
+        }
+        Request::Search { query, reply } => {
+            let result = doc
+                .as_ref()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|document| {
+                    let mut hits = Vec::new();
+                    for index in 0..document.page_count() {
+                        let page = arc_pdf_core::PageId(index as u32);
+                        hits.extend(document.search_page(page, &query).map_err(|e| {
+                            ActorError::Engine(e.to_string())
+                        })?);
+                    }
+                    Ok(hits)
+                });
             let _ = reply.send(result);
         }
         Request::RenderPage {
@@ -54,10 +142,10 @@ fn handle(request: Request, doc: &mut Option<Document>, runtime: &arc_pdf_engine
             guard,
             reply,
         } => {
-            let result = doc
+            let result = editor
                 .as_ref()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
-                .and_then(|document| render_page(document, page, scale, &guard));
+                .and_then(|editor| render_page(editor, page, scale, &guard));
             let _ = reply.send(result);
         }
         Request::RenderRegion {
@@ -67,32 +155,145 @@ fn handle(request: Request, doc: &mut Option<Document>, runtime: &arc_pdf_engine
             guard,
             reply,
         } => {
-            let result = doc
+            let result = editor
                 .as_ref()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
-                .and_then(|document| {
-                    document
-                        .render_region(page, rect, scale, &|| guard.valid())
+                .and_then(|editor| {
+                    if !guard.can_render(editor.content_generation()) {
+                        return Ok(None);
+                    }
+                    editor
+                        .document()
+                        .render_region(page, rect, scale, &|| guard.can_render(editor.content_generation()))
                         .map_err(|error| ActorError::Engine(error.to_string()))
                 });
+            let _ = reply.send(result);
+        }
+        Request::BeginSession { command, reply } => {
+            let result = editor
+                .as_mut()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .map(|editor| editor.add_session(command.is_empty()));
+            let _ = reply.send(result);
+        }
+        Request::CommitSession { id, command, reply } => {
+            let result = editor
+                .as_mut()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    let session = WatermarkSession::new(command.clone());
+                    let (undo, redo) = commands_for(&command);
+                    editor
+                        .commit_session(id, &session, undo, redo)
+                        .map_err(|error| ActorError::Engine(error.to_string()))
+                });
+            let _ = reply.send(result);
+        }
+        Request::Save {
+            path,
+            sessions,
+            reply,
+        } => {
+            let result = editor
+                .as_mut()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    let pending = sessions
+                        .into_iter()
+                        .map(|(id, command)| {
+                            let session = WatermarkSession::new(command.clone());
+                            let (undo, redo) = commands_for(&command);
+                            Ok(PendingSession {
+                                id,
+                                session: Box::new(session),
+                                undo,
+                                redo,
+                            })
+                        })
+                        .collect::<Result<Vec<_>, ActorError>>()?;
+                    editor
+                        .commit_sessions_then_save(&path, pending)
+                        .map(|outcome| SaveReport {
+                            snapshot: snapshot_of(editor),
+                            outcome,
+                        })
+                        .map_err(|error| ActorError::Engine(error.to_string()))
+                });
+            let _ = reply.send(result);
+        }
+        Request::Undo(reply) => {
+            let result = editor
+                .as_mut()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    let before = (editor.can_undo(), editor.can_redo());
+                    editor.undo().map_err(|e| ActorError::Engine(e.to_string()))?;
+                    Ok(UndoStatus {
+                        applied: before.0,
+                        can_undo: editor.can_undo(),
+                        can_redo: editor.can_redo(),
+                    })
+                });
+            let _ = reply.send(result);
+        }
+        Request::Redo(reply) => {
+            let result = editor
+                .as_mut()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    let before = (editor.can_undo(), editor.can_redo());
+                    editor.redo().map_err(|e| ActorError::Engine(e.to_string()))?;
+                    Ok(UndoStatus {
+                        applied: before.1,
+                        can_undo: editor.can_undo(),
+                        can_redo: editor.can_redo(),
+                    })
+                });
+            let _ = reply.send(result);
+        }
+        Request::EditSnapshot(reply) => {
+            let result = editor
+                .as_ref()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .map(snapshot_of);
             let _ = reply.send(result);
         }
     }
 }
 
+fn snapshot_of(editor: &DocumentEditor) -> EditSnapshot {
+    let document = editor.document();
+    let mut guids = Vec::new();
+    for index in 0..document.page_count() {
+        if let Ok(page) = document.page(PageId(index as u32)) {
+            for info in arc_pdf_engine::watermarks(&page) {
+                guids.push(info.guid);
+            }
+        }
+    }
+    EditSnapshot {
+        generation: editor.generation(),
+        content_generation: editor.content_generation(),
+        annotation_count: document.annotation_snapshots().len(),
+        watermark_guids: guids,
+    }
+}
+
 fn render_page(
-    document: &Document,
+    editor: &DocumentEditor,
     page: PageId,
     scale: f32,
     guard: &RenderGuard,
 ) -> Result<arc_pdf_engine::Raster, ActorError> {
-    if !guard.valid() {
+    let current = editor.content_generation();
+    if !guard.can_render(current) {
         return Err(ActorError::Engine("stale".into()));
     }
-    let raster = document
+    let raster = editor
+        .document()
         .render_page(page, scale)
         .map_err(|error| ActorError::Engine(error.to_string()))?;
-    if !guard.valid() {
+    if !guard.can_render(editor.content_generation()) {
         return Err(ActorError::Engine("stale".into()));
     }
     Ok(raster)
@@ -104,10 +305,12 @@ pub(super) async fn run(
     _first_path: PathBuf,
 ) {
     let runtime = arc_pdf_engine::PdfiumRuntime::init();
-    let mut document: Option<Document> = None;
+    let mut editor: Option<DocumentEditor> = None;
     while let Some(request) = receiver.next().await {
-        handle(request, &mut document, &runtime);
+        handle(request, &mut editor, &runtime);
     }
-    drop(document);
-    drop(runtime);
+    drop(editor);
+    // The runtime is a process-global init token with no destructor; dropping
+    // it here would only shorten its borrow, so let it fall out of scope.
+    let _ = &runtime;
 }

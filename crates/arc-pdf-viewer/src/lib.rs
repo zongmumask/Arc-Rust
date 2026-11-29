@@ -6,6 +6,10 @@ mod cache;
 mod geometry;
 
 pub use actor::{DocumentInfo, PdfiumActor, RenderGuard};
+pub use actor::edit::{EditCommand, EditSnapshot, WatermarkEdit};
+pub use actor::message::LayerSnapshot;
+pub use actor::session::WatermarkSession;
+pub use actor::types::{SaveReport, UndoStatus};
 pub use controller::PdfViewController;
 pub use cache::{DecodeResult, PreviewCache};
 pub use geometry::{page_frame, preview_scale, strictly_visible_pages, visible_pages, BOTTOM_INSET_PT, PAGE_MARGIN_PT, TILE_SIZE_PT, PageFrame};

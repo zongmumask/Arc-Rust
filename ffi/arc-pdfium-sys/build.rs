@@ -46,6 +46,7 @@ fn main() {
         "fpdf_formfill.h",
         "fpdf_searchex.h",
         "fpdf_ppo.h",
+        "fpdf_save.h",
         "fpdf_catalog.h",
     ] {
         println!(
@@ -70,6 +71,8 @@ fn main() {
         .clang_arg(include_dir.join("fpdf_searchex.h").to_string_lossy())
         .clang_arg("-include")
         .clang_arg(include_dir.join("fpdf_ppo.h").to_string_lossy())
+        .clang_arg("-include")
+        .clang_arg(include_dir.join("fpdf_save.h").to_string_lossy())
         .clang_arg("-include")
         .clang_arg(include_dir.join("fpdf_catalog.h").to_string_lossy())
         .clang_arg(format!("-I{}", include_dir.display()))

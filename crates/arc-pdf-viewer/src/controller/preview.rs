@@ -37,9 +37,9 @@ pub(super) fn request_preview<T>(
             _ => {
                 if let Some(this) = this.upgrade() {
                     cx.update_entity(&this, |reader: &mut T, _| {
-                        reader.pages_mut().get_mut(&(page.0 as usize)).map(|state| {
+                        if let Some(state) = reader.pages_mut().get_mut(&(page.0 as usize)) {
                             state.in_flight_preview = false;
-                        });
+                        }
                     });
                 }
                 return;

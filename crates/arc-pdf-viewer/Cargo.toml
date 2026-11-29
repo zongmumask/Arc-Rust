@@ -8,11 +8,14 @@ authors.workspace = true
 [dependencies]
 arc-pdf-core = { path = "../arc-pdf-core" }
 arc-pdf-engine = { path = "../arc-pdf-engine" }
-arc-pdf-log = { path = "../arc-pdf-log" }
 arc-pdf-render = { path = "../arc-pdf-render" }
 gpui = { path = "../../vendor/zed/crates/gpui" }
+
 futures = "0.3"
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

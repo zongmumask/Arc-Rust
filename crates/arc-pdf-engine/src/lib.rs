@@ -3,13 +3,17 @@
 //! Phase 1-C is a single-threaded minimal engine used by the CLI. The future
 //! GPUI app will wrap the same operations in a process-level actor.
 
+use arc_pdf_core::PageId;
 use arc_pdfium_sys as sys;
 use std::path::Path;
 use std::sync::Once;
 
 mod annotation;
 mod bookmark;
+mod commands;
 mod document;
+mod edit;
+mod editor;
 mod error;
 mod form;
 mod layer;
@@ -17,15 +21,24 @@ mod ocr;
 mod page;
 mod page_link;
 mod page_object;
+mod save;
 mod serial;
+mod session;
 mod text;
+mod undo;
+mod user_bookmarks;
 mod watermark;
 mod wide;
 
 pub use annotation::{Annotation, AnnotationSubtype};
 pub use bookmark::{Bookmark, Destination};
 pub use document::Document;
+pub use commands::{with_current_document, WatermarkSnapshot};
+pub use edit::{apply_watermark, remove_watermark};
+pub use editor::{DirtyState, DocumentEditor, PendingSession, SaveOutcome};
 pub use error::{EngineError, Result};
+pub use session::{CommitData, CommitGate, CommitPayload, DeferredSession, PdfSession};
+pub use undo::{Command, UndoStack};
 pub use form::FormHandler;
 pub use layer::{Layer, LayerManager};
 pub use ocr::{OcrRecognizer, OcrText, OcrTextBox, OcrTextSourceKind};
@@ -63,6 +76,42 @@ pub struct TextMatch {
     pub rect: arc_pdf_core::Rect,
 }
 
+/// Send-safe snapshot of one PDF outline node.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutlineNode {
+    pub title: String,
+    pub page: Option<PageId>,
+    pub destination_y: f32,
+    pub children: Vec<OutlineNode>,
+}
+
+/// Send-safe snapshot of a user bookmark ("My Bookmarks" child).
+#[derive(Clone, Debug, PartialEq)]
+pub struct UserBookmark {
+    pub title: String,
+    pub page: Option<PageId>,
+    pub top_y: f32,
+}
+
+/// Send-safe snapshot of a page annotation (reading-only fields).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnnotationSnapshot {
+    pub page: PageId,
+    pub subtype: AnnotationSubtype,
+    pub title: String,
+    pub contents: String,
+}
+
+/// One text-search hit with its page and snippet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextSearchHit {
+    pub page: PageId,
+    pub start: usize,
+    pub count: usize,
+    pub rect: arc_pdf_core::Rect,
+    pub snippet: String,
+}
+
 pub struct Raster {
     pub width: usize,
     pub height: usize,
@@ -90,7 +139,7 @@ mod tests {
     #[test]
     fn document_page_and_text_wrappers_work() {
         let runtime = PdfiumRuntime::init();
-        let doc = runtime.open_document(&fixture()).expect("open fixture");
+        let doc = runtime.open_document(&fixture()).unwrap_or_else(|e| panic!("open fixture: {e}"));
         assert!(doc.page_count() > 0);
         let page = doc.page(PageId(0)).expect("load page");
         let text = page.text_page().expect("load text page");
@@ -104,7 +153,7 @@ mod tests {
     #[test]
     fn navigation_wrappers_work() {
         let runtime = PdfiumRuntime::init();
-        let doc = runtime.open_document(&fixture()).expect("open fixture");
+        let doc = runtime.open_document(&fixture()).unwrap_or_else(|e| panic!("open fixture: {e}"));
         // The smoke fixture has no outline; reading an empty tree must be safe.
         let bookmarks = doc.bookmarks();
         assert!(bookmarks.is_empty() || !bookmarks[0].title.is_empty());
@@ -117,7 +166,7 @@ mod tests {
     #[test]
     fn annotation_and_object_readers_work() {
         let runtime = PdfiumRuntime::init();
-        let doc = runtime.open_document(&fixture()).expect("open fixture");
+        let doc = runtime.open_document(&fixture()).unwrap_or_else(|e| panic!("open fixture: {e}"));
         let page = doc.page(PageId(0)).expect("load page");
         let annotations = page.annotations();
         for annot in &annotations {
@@ -137,7 +186,7 @@ mod tests {
     #[test]
     fn form_and_layer_wrappers_work() {
         let runtime = PdfiumRuntime::init();
-        let doc = runtime.open_document(&fixture()).expect("open fixture");
+        let doc = runtime.open_document(&fixture()).unwrap_or_else(|e| panic!("open fixture: {e}"));
         let layers = doc.layers();
         assert!(layers.layers.is_empty() || !layers.layers[0].name.is_empty());
         let _ = layers.active;
@@ -146,7 +195,7 @@ mod tests {
     #[test]
     fn render_region_respects_guard_and_clip() {
         let runtime = PdfiumRuntime::init();
-        let doc = runtime.open_document(&fixture()).expect("open fixture");
+        let doc = runtime.open_document(&fixture()).unwrap_or_else(|e| panic!("open fixture: {e}"));
         let (width_pt, height_pt) = doc.page_size(PageId(0)).expect("page size");
         let region = arc_pdf_core::Rect::new(0.0, 0.0, width_pt / 2.0, height_pt / 2.0);
         let full = doc.render_page(PageId(0), 1.0).expect("full page");
@@ -166,9 +215,202 @@ mod tests {
     #[test]
     fn render_page_still_works_after_refactor() {
         let runtime = PdfiumRuntime::init();
-        let doc = runtime.open_document(&fixture()).expect("open fixture");
+        let doc = runtime.open_document(&fixture()).unwrap_or_else(|e| panic!("open fixture: {e}"));
         let raster = doc.render_page(PageId(0), 1.0).expect("render page");
         assert!(raster.width > 0 && raster.height > 0);
         assert_eq!(raster.pixels.len(), raster.width * raster.height * 4);
     }
+
+    #[test]
+    fn watermark_extension_add_read_remove_round_trip() {
+        let runtime = PdfiumRuntime::init();
+        let doc = runtime.open_document(&fixture()).unwrap_or_else(|e| panic!("open fixture: {e}"));
+        let page = doc.page(PageId(0)).expect("load page");
+        assert!(watermarks(&page).is_empty(), "fixture starts without watermarks");
+
+        let definition = arc_pdf_core::WatermarkDefinition {
+            id: "p1-round-trip".to_string(),
+            text: Some("P1".to_string()),
+            opacity: 0.5,
+            rotation: 45.0,
+            ..Default::default()
+        };
+        let obj = add_text_watermark(&page, &definition).expect("add watermark");
+        assert!(obj > 0, "watermark should create a form object");
+
+        let read = watermarks(&page);
+        assert_eq!(read.len(), 1, "one watermark should be readable");
+        assert_eq!(read[0].guid, definition.id);
+        assert_eq!(read[0].text, "P1");
+        assert!((read[0].opacity - 0.5).abs() < 0.01);
+
+        remove_watermarks(&page).expect("remove watermark");
+        assert!(watermarks(&page).is_empty(), "watermark should be removed");
+    }
+
+    #[test]
+    fn search_extension_finds_fixture_text() {
+        let runtime = PdfiumRuntime::init();
+        let doc = runtime.open_document(&fixture()).unwrap_or_else(|e| panic!("open fixture: {e}"));
+        let page = doc.page(PageId(0)).expect("load page");
+        let text = page.text_page().expect("load text page");
+        let first = text.text(0, text.char_count().min(16)).expect("text");
+        let needle = first.chars().next().expect("non-empty fixture text").to_string();
+        let hits = text.find(&needle);
+        assert!(!hits.is_empty(), "search should find at least the first character");
+        assert!(hits[0].count >= 1);
+        assert!(hits[0].rect.size.width > 0.0 || hits[0].rect.size.height > 0.0);
+    }
+    #[test]
+    fn p2_open_render_text_commit_save_reopen_and_undo_round_trip() {
+        let runtime = PdfiumRuntime::init();
+        let doc = runtime.open_document(&fixture()).unwrap_or_else(|e| panic!("open fixture: {e}"));
+        let raster = doc.render_page(PageId(0), 1.0).unwrap_or_else(|e| panic!("render first page: {e}"));
+        assert!(raster.width > 0 && raster.height > 0);
+        {
+            let page = doc.page(PageId(0)).expect("load page");
+            let text = page.text_page().expect("load text page");
+            assert!(text.char_count() > 0, "extract text");
+        }
+
+        let definition = arc_pdf_core::WatermarkDefinition {
+            id: "p2-commit-save".to_string(),
+            text: Some("P2 COMMITTED".to_string()),
+            opacity: 0.7,
+            rotation: 30.0,
+            ..Default::default()
+        };
+        let snapshot = WatermarkSnapshot {
+            page: PageId(0),
+            definition: definition.clone(),
+        };
+        let mut editor = DocumentEditor::new(doc);
+        let session_id = editor.add_session(true);
+        let mut session = DeferredSession::new(
+            false,
+            Some(CommitPayload::new(snapshot.clone())),
+            move |data| {
+                let payload = data.expect("captured snapshot");
+                let committed = payload
+                    .as_any()
+                    .downcast_ref::<WatermarkSnapshot>()
+                    .expect("typed snapshot");
+                apply_watermark(committed).map(|_| ())
+            },
+            || Box::new(NoopCommand),
+            || Box::new(NoopCommand),
+        );
+
+        // Install the editor document for the commit segment (the real actor
+        // does this on its dedicated worker).
+        let document = editor.document() as *const Document;
+        // SAFETY: the closure runs synchronously inside `with_current_document`
+        // while `editor` is not otherwise borrowed.
+        let did_commit = with_current_document(unsafe { &*document }, || {
+            editor
+                .commit_session(session_id, &session, Box::new(NoopCommand), Box::new(NoopCommand))
+        })
+        .unwrap_or_else(|e| panic!("commit session: {e}"));
+        assert!(did_commit, "first commit must run");
+        assert!(!editor
+            .commit_session(session_id, &session, Box::new(NoopCommand), Box::new(NoopCommand))
+            .expect("second commit"));
+        session.cleanup();
+        assert!(session.is_empty());
+
+        let page = editor.document().page(PageId(0)).expect("page");
+        let before_save = watermarks(&page);
+        assert_eq!(before_save.len(), 1);
+        assert_eq!(before_save[0].guid, definition.id);
+        drop(page);
+
+        let temp = tempfile::tempdir().expect("temp dir");
+        let saved = temp.path().join("saved.pdf");
+        let outcome = editor
+            .commit_sessions_then_save(&saved, Vec::new())
+            .unwrap_or_else(|e| panic!("atomic save: {e}"));
+        assert!(!editor.dirty().any());
+        assert_eq!(outcome.generation, editor.generation());
+
+        let reopened = runtime.open_document(&saved).unwrap_or_else(|e| panic!("reopen saved file: {e}"));
+        let page = reopened.page(PageId(0)).expect("page in saved file");
+        let read = watermarks(&page);
+        assert_eq!(read.len(), 1, "watermark survived save + reopen");
+        assert_eq!(read[0].guid, definition.id);
+        assert_eq!(read[0].text, "P2 COMMITTED");
+        drop(page);
+        drop(reopened);
+
+        // Undo/redo use real reversible commands, replayed with the document
+        // installed on the executor thread.
+        let undo = RemoveWatermarkCommand {
+            definition: definition.clone(),
+            page: PageId(0),
+        };
+        let redo = AddWatermarkCommand {
+            definition: definition.clone(),
+            page: PageId(0),
+        };
+        editor.register_undo(Box::new(undo), Box::new(redo));
+        assert!(editor.can_undo());
+        editor.undo().unwrap_or_else(|e| panic!("undo removes watermark: {e}"));
+        {
+            let page = editor.document().page(PageId(0)).expect("page");
+            assert!(watermarks(&page).is_empty(), "undo cleared memory state");
+        }
+        editor.redo().expect("redo restores watermark");
+        {
+            let page = editor.document().page(PageId(0)).expect("page");
+            let restored = watermarks(&page);
+            assert_eq!(restored.len(), 1);
+            assert_eq!(restored[0].guid, definition.id);
+        }
+    }
+
+    #[derive(Debug)]
+    struct NoopCommand;
+    impl Command for NoopCommand {
+        fn label(&self) -> &'static str { "noop" }
+        fn execute(&self) -> Result<Box<dyn Command>> { Ok(Box::new(NoopCommand)) }
+    }
+
+    #[derive(Debug)]
+    struct AddWatermarkCommand {
+        definition: arc_pdf_core::WatermarkDefinition,
+        page: PageId,
+    }
+    impl Command for AddWatermarkCommand {
+        fn label(&self) -> &'static str { "Add watermark" }
+        fn execute(&self) -> Result<Box<dyn Command>> {
+            apply_watermark(&WatermarkSnapshot {
+                page: self.page,
+                definition: self.definition.clone(),
+            })?;
+            Ok(Box::new(RemoveWatermarkCommand {
+                definition: self.definition.clone(),
+                page: self.page,
+            }))
+        }
+    }
+
+    #[derive(Debug)]
+    struct RemoveWatermarkCommand {
+        definition: arc_pdf_core::WatermarkDefinition,
+        page: PageId,
+    }
+    impl Command for RemoveWatermarkCommand {
+        fn label(&self) -> &'static str { "Remove watermark" }
+        fn execute(&self) -> Result<Box<dyn Command>> {
+            remove_watermark(&WatermarkSnapshot {
+                page: self.page,
+                definition: self.definition.clone(),
+            })?;
+            Ok(Box::new(AddWatermarkCommand {
+                definition: self.definition.clone(),
+                page: self.page,
+            }))
+        }
+    }
+
+
 }
