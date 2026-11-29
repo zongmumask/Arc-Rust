@@ -48,6 +48,14 @@ impl NavigationPanel {
 pub enum NavigationEvent {
     SelectPage(usize),
     SelectPageWithOffset { page: usize, y: f32 },
+    /// Select an annotation by its stable (page, index) identity. Ctrl/cmd
+    /// click keeps the tool/session state intact; ordinary click selects and
+    /// navigates, matching Swift's annotation list behaviour.
+    SelectAnnotation {
+        page: usize,
+        index: usize,
+        preserve_session: bool,
+    },
     ToggleLayer { index: usize, visible: bool },
     SearchHighlight { page: usize, rect: arc_pdf_core::Rect },
 }

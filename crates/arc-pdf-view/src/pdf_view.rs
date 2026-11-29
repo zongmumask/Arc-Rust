@@ -5,7 +5,8 @@
 //! after 150ms outside the band.
 
 use crate::page_view::PageView;
-use arc_pdf_core::{ContentGeneration, Rect, Size as PdfSize};
+use crate::tool_state::{ToolKind, ToolState, WorkMode};
+use arc_pdf_core::{ContentGeneration, PageId, Rect, Size as PdfSize};
 use arc_pdf_render::Viewport;
 use arc_pdf_viewer::{
     page_frame, preview_scale, strictly_visible_pages, visible_pages, BOTTOM_INSET_PT,
@@ -26,6 +27,10 @@ const REMOVE_DELAY: Duration = Duration::from_millis(150);
 /// Emitted when the strictly-visible page changes, used by the thumbnail panel.
 pub struct VisiblePageChanged(pub usize);
 
+/// Emitted when an annotation is selected from the navigation list or layer.
+#[derive(Clone, Copy, Debug)]
+pub struct AnnotationSelected(pub crate::annotation_layer::AnnotationSelection);
+
 pub struct PdfView {
     actor: PdfiumActor,
     page_sizes: Vec<PdfSize>,
@@ -40,6 +45,8 @@ pub struct PdfView {
     current_page: usize,
     content_generation: ContentGeneration,
     active_sessions: HashMap<usize, (u64, EditCommand)>,
+    tool_state: ToolState,
+    selected_annotation: Option<crate::annotation_layer::AnnotationSelection>,
 }
 
 impl PdfView {
@@ -58,6 +65,8 @@ impl PdfView {
             current_page: 0,
             content_generation: ContentGeneration::default(),
             active_sessions: HashMap::new(),
+            tool_state: ToolState::default(),
+            selected_annotation: None,
         }
     }
 
@@ -85,9 +94,43 @@ impl PdfView {
                 crate::navigation::NavigationEvent::SearchHighlight { page, rect } => {
                     this.go_to_search_hit(*page, *rect, cx);
                 }
+                crate::navigation::NavigationEvent::SelectAnnotation {
+                    page,
+                    index,
+                    preserve_session,
+                } => {
+                    this.select_annotation(*page, *index, *preserve_session, cx);
+                }
             }
         })
         .detach();
+    }
+
+    /// Select an annotation by stable identity. Selection is UI state only;
+    /// `preserve_session` implements Swift's exception where a modifier-click
+    /// keeps the active tool session intact.
+    pub fn select_annotation(
+        &mut self,
+        page: usize,
+        index: usize,
+        preserve_session: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected_annotation = Some(crate::annotation_layer::AnnotationSelection {
+            page: PageId(page as u32),
+            index,
+        });
+        if !preserve_session {
+            // Selecting an annotation clears draft/selection residue before
+            // any new tool session is started.
+            self.tool_state.end_session();
+            self.active_sessions.clear();
+        }
+        cx.emit(AnnotationSelected(crate::annotation_layer::AnnotationSelection {
+            page: PageId(page as u32),
+            index,
+        }));
+        cx.notify();
     }
 
     /// Scroll to the top of a page (Swift `PDFView.go(pageIndex:)`).
@@ -148,6 +191,10 @@ impl PdfView {
         cx.notify();
     }
 
+    pub fn content_generation(&self) -> ContentGeneration {
+        self.content_generation
+    }
+
     /// Replace the content generation snapshot after a committed edit. Cached
     /// pixels from older generations are dropped before new requests enqueue.
     pub fn set_content_generation(&mut self, generation: ContentGeneration, cx: &mut Context<Self>) {
@@ -168,8 +215,15 @@ impl PdfView {
             self.active_sessions.remove(&page);
             return;
         }
+        // The previous slot must be committed by the caller before this call;
+        // clearing here prevents accidental double-commit of a stale id.
         self.active_sessions.clear();
         self.active_sessions.insert(page, (id, command));
+    }
+
+    /// Remove a session slot after its commit or cancel completed.
+    pub fn clear_active_session(&mut self, page: usize) {
+        self.active_sessions.remove(&page);
     }
 
     /// Visible-page + active-session provider used by the save path. Pages
@@ -204,9 +258,44 @@ impl PdfView {
         drained.into_iter().map(|(_, entry)| entry).collect()
     }
 
-    /// The four P3 work modes that have a reader-side session so far.
-    pub fn work_mode(&self) -> &'static str {
-        if self.active_sessions.is_empty() { "read" } else { "edit" }
+    pub fn work_mode(&self) -> WorkMode {
+        self.tool_state.mode()
+    }
+
+    pub fn active_tool(&self) -> ToolKind {
+        self.tool_state.tool()
+    }
+
+    /// Begin a tool session, replacing the previous one. The session id must
+    /// come from `PdfiumActor::begin_session` before calling this.
+    pub fn begin_tool_session(&mut self, page: usize, id: u64, command: EditCommand) {
+        self.set_active_session(page, id, command.clone());
+        self.tool_state
+            .begin_session(PageId(page as u32), id, command);
+    }
+
+    /// Run the tool-switch transaction. Non-empty sessions are committed by
+    /// the caller; empty ones only need cleanup.
+    pub fn switch_tool(
+        &mut self,
+        mode: WorkMode,
+        tool: ToolKind,
+    ) -> (crate::tool_state::SwitchReceipt, Vec<(u64, EditCommand)>) {
+        let (receipt, commit) = self.tool_state.switch_tool(mode, tool);
+        let sessions = commit
+            .into_iter()
+            .map(|session| (session.id, session.command))
+            .collect();
+        self.active_sessions.clear();
+        (receipt, sessions)
+    }
+
+    /// End the current session (ESC path) and return its snapshot for cancel
+    /// or commit handling by the caller.
+    pub fn end_tool_session(&mut self) -> Option<(u64, EditCommand)> {
+        self.tool_state
+            .escape()
+            .map(|session| (session.id, session.command))
     }
 
     /// Fit the widest page to the viewport width (Swift `updateFitWidthMagnification`).
@@ -504,6 +593,7 @@ fn tile_bounds(frame: &PageFrame, tile: &crate::page_view::TileImage, zoom: f32)
 }
 
 impl gpui::EventEmitter<VisiblePageChanged> for PdfView {}
+impl gpui::EventEmitter<AnnotationSelected> for PdfView {}
 
 impl Focusable for PdfView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {

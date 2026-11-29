@@ -169,6 +169,38 @@ fn handle(
                 });
             let _ = reply.send(result);
         }
+        Request::RenderAnnotation {
+            page,
+            index,
+            scale,
+            guard,
+            reply,
+        } => {
+            let result = editor
+                .as_ref()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    if !guard.can_render(editor.content_generation()) {
+                        return Ok(None);
+                    }
+                    let document = editor.document();
+                    let page_handle = document
+                        .page(page)
+                        .map_err(|error| ActorError::Engine(error.to_string()))?;
+                    let annotations = page_handle.annotations();
+                    let Some(annotation) = annotations.get(index) else {
+                        return Ok(None);
+                    };
+                    if !guard.can_render(editor.content_generation()) {
+                        return Ok(None);
+                    }
+                    annotation
+                        .render_appearance(&page_handle, scale)
+                        .map(Some)
+                        .map_err(|error| ActorError::Engine(error.to_string()))
+                });
+            let _ = reply.send(result);
+        }
         Request::BeginSession { command, reply } => {
             let result = editor
                 .as_mut()
@@ -187,6 +219,13 @@ fn handle(
                         .commit_session(id, &session, undo, redo)
                         .map_err(|error| ActorError::Engine(error.to_string()))
                 });
+            let _ = reply.send(result);
+        }
+        Request::EndSession { id, reply } => {
+            let result = editor
+                .as_mut()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .map(|editor| editor.end_session(id));
             let _ = reply.send(result);
         }
         Request::Save {

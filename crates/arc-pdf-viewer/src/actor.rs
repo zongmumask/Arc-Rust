@@ -162,6 +162,13 @@ impl PdfiumActor {
         receiver
     }
 
+    /// Cancel/end an active session without committing.
+    pub fn end_session(&self, id: u64) -> oneshot::Receiver<Result<(), ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::EndSession { id, reply });
+        receiver
+    }
+
     /// Single write entry: capture, commit, flush, atomic save.
     pub fn save(
         &self,
@@ -186,6 +193,25 @@ impl PdfiumActor {
     pub fn redo(&self) -> oneshot::Receiver<Result<types::UndoStatus, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self.sender.unbounded_send(Request::Redo(reply));
+        receiver
+    }
+
+    /// Render one annotation AP for the view's annotation layer.
+    pub fn render_annotation(
+        &self,
+        page: PageId,
+        index: usize,
+        scale: f32,
+        guard: RenderGuard,
+    ) -> oneshot::Receiver<Result<Option<Raster>, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::RenderAnnotation {
+            page,
+            index,
+            scale,
+            guard,
+            reply,
+        });
         receiver
     }
 

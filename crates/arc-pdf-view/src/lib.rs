@@ -1,10 +1,14 @@
 //! GPUI view layer: `PdfView` (layout, scroll, visibility) and `PageView`
 //! (per-page preview/tiles). Rendering orchestration lives in arc-pdf-viewer.
 
+mod annotation_layer;
 mod navigation;
 mod page_view;
 mod pdf_view;
+mod tool_state;
 
+pub use annotation_layer::{AnnotationLayerKey, AnnotationLayerSnapshot, AnnotationRepresentation, AnnotationSelection};
 pub use navigation::{NavigationEvent, NavigationPanel, NavigationPanelController};
 pub use page_view::PageView;
-pub use pdf_view::PdfView;
+pub use pdf_view::{AnnotationSelected, PdfView};
+pub use tool_state::{ActiveSession, SwitchReceipt, ToolKind, ToolState, WorkMode};

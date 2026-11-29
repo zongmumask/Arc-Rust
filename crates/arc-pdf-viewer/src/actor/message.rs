@@ -61,6 +61,10 @@ pub enum Request {
         command: EditCommand,
         reply: Reply<bool>,
     },
+    EndSession {
+        id: u64,
+        reply: Reply<()>,
+    },
     /// Single write entry: capture, commit, flush, atomic save.
     Save {
         path: PathBuf,
@@ -70,4 +74,13 @@ pub enum Request {
     Undo(Reply<UndoStatus>),
     Redo(Reply<UndoStatus>),
     EditSnapshot(Reply<EditSnapshot>),
+    /// Render a committed annotation's appearance stream into a send-safe
+    /// raster for the L3 annotation layer.
+    RenderAnnotation {
+        page: PageId,
+        index: usize,
+        scale: f32,
+        guard: RenderGuard,
+        reply: Reply<Option<Raster>>,
+    },
 }
