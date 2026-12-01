@@ -78,16 +78,12 @@ jobs:
         include:
           - os: macos-15
             target: macos_arm64
-            shell: bash
           - os: windows-2022
             target: windows_x86_64
-            shell: bash
           - os: ubuntu-22.04
             target: linux_x86_64
-            shell: bash
           - os: ubuntu-22.04
             target: linux_arm64
-            shell: bash
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -112,7 +108,7 @@ jobs:
           python3 -m pip install --user tomllib || true
 
       - name: Validate build plan
-        shell: ${{ matrix.shell }}
+        shell: bash
         run: python3 scripts/build-pdfium --target ${{ matrix.target }} --dry-run
 
       - name: Restore PDFium source cache
@@ -124,7 +120,7 @@ jobs:
           key: ${{ runner.os }}-pdfium-source-${{ hashFiles('pdfium/pdfium-revision.toml', 'scripts/build-pdfium') }}
 
       - name: Sync pinned PDFium source
-        shell: ${{ matrix.shell }}
+        shell: bash
         run: python3 scripts/build-pdfium sync
 
       - name: Add depot_tools to PATH (gn)
@@ -144,11 +140,11 @@ jobs:
           ./build/install-build-deps.sh --no-prompt
 
       - name: Build PDFium target
-        shell: ${{ matrix.shell }}
+        shell: bash
         run: python3 scripts/build-pdfium --target ${{ matrix.target }}
 
       - name: Verify artifact manifest
-        shell: ${{ matrix.shell }}
+        shell: bash
         run: python3 tools/check-pdfium-manifest.py --target ${{ matrix.target }}
 
       - name: Upload PDFium artifact
