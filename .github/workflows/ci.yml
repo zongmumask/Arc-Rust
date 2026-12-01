@@ -79,7 +79,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # TEMPORARY: validate one platform at a time (Linux next).
+          # Full 3-platform validation run before restoring final monthly strategy.
+          - os: macos-15
+            target: macos_arm64
+          - os: windows-2022
+            target: windows_x86_64
           - os: ubuntu-22.04
             target: linux_x86_64
     steps:
