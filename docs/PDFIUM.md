@@ -95,6 +95,22 @@ bundled SDK/toolchain must be available in the build environment.
    Native linking tests run only when the artifact architecture matches the
    runner.
 
+## Deferred: release-channel slice strategy
+
+**Decision (deferred)**: the macOS PDFium artifact shape depends on the
+distribution channel. App Store / general installer builds need a universal
+(fat) `libpdfium.a` containing arm64 + x86_64; dmg / direct per-architecture
+distribution can consume single-slice libraries and does not need `lipo`.
+
+This affects the future `macos_universal` target, how CI names artifacts, and
+which artifact each release profile selects. Recorded now to avoid baking a
+single-slice assumption into the build system; implementation is out of scope
+for the current P1 cross-platform work. Keep `macos_arm64` and
+`macos_x86_64` as independent targets until the release-channel decision is
+made.
+
 ## Future phases
 
+- Implement the release-channel slice strategy (universal vs per-arch
+  macOS artifacts) when the App Store / dmg packaging work starts.
 - Android and iOS target implementation with their dedicated GN toolchains.
