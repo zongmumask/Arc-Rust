@@ -12,10 +12,30 @@ fn main() {
     );
 
     let target = env::var("ARCPDF_PDFIUM_TARGET").unwrap_or_else(|_| "macos_arm64".to_string());
+    let rust_target = env::var("TARGET").unwrap_or_default();
     let artifact_dir = repo_root.join("artifacts/pdfium").join(&target);
     let include_dir = artifact_dir.join("include");
-    let lib_path = artifact_dir.join("libpdfium.a");
+    // The artifact manifest records the per-target library name; Windows
+    // static PDFium builds emit pdfium.lib, other platforms libpdfium.a.
     let manifest_path = artifact_dir.join("manifest.json");
+    let lib_name: String = if manifest_path.exists() {
+        let data: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(&manifest_path).expect("read PDFium artifact manifest"),
+        )
+        .expect("parse PDFium artifact manifest");
+        let recorded = data.get("artifacts").and_then(|a| a.get("lib"))
+            .and_then(|v| v.as_str()).unwrap_or("artifacts/pdfium/<target>/libpdfium.a");
+        std::path::Path::new(recorded)
+            .file_name().and_then(|n| n.to_str()).unwrap_or("libpdfium.a").to_string()
+    } else {
+        "libpdfium.a".to_string()
+    };
+    let stem = lib_name
+        .strip_prefix("lib")
+        .and_then(|s| s.strip_suffix(".a"))
+        .map(str::to_string)
+        .unwrap_or_else(|| lib_name.strip_suffix(".lib").unwrap_or(&lib_name).to_string());
+    let lib_path = artifact_dir.join(&lib_name);
 
     if !lib_path.exists() || !include_dir.exists() || !manifest_path.exists() {
         panic!(
@@ -26,12 +46,27 @@ fn main() {
 
     let lib_dir = lib_path.parent().unwrap();
     println!("cargo:rustc-link-search=native={}", lib_dir.display());
-    println!("cargo:rustc-link-lib=static=pdfium");
-    println!("cargo:rustc-link-lib=c++");
-    println!("cargo:rustc-link-lib=framework=CoreGraphics");
-    println!("cargo:rustc-link-lib=framework=CoreFoundation");
-    println!("cargo:rustc-link-lib=framework=Foundation");
-    println!("cargo:rustc-link-lib=framework=AppKit");
+    println!("cargo:rustc-link-lib=static={}", stem);
+    if rust_target.contains("windows") {
+        // MSVC links the C++ runtime through the CRT automatically.
+        println!("cargo:rustc-link-lib=advapi32");
+        println!("cargo:rustc-link-lib=user32");
+        println!("cargo:rustc-link-lib=gdi32");
+        println!("cargo:rustc-link-lib=winspool");
+    } else if rust_target.contains("apple") {
+        println!("cargo:rustc-link-lib=c++");
+        println!("cargo:rustc-link-lib=framework=CoreGraphics");
+        println!("cargo:rustc-link-lib=framework=CoreFoundation");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+        println!("cargo:rustc-link-lib=framework=AppKit");
+    } else {
+        // Linux: libstdc++ plus PDFium's system dependencies.
+        println!("cargo:rustc-link-lib=stdc++");
+        println!("cargo:rustc-link-lib=pthread");
+        println!("cargo:rustc-link-lib=dl");
+        println!("cargo:rustc-link-lib=rt");
+        println!("cargo:rustc-link-lib=m");
+    }
 
     // ArcPDFKit consumes the whole public PDFium C surface through the
     // ArcPDFium module. Bind the exported headers together so the Rust

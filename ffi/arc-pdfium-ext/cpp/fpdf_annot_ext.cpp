@@ -1,5 +1,7 @@
 #include "fpdf_annot_ext.h"
+#ifdef __APPLE__
 #include <CoreGraphics/CoreGraphics.h>
+#endif
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
