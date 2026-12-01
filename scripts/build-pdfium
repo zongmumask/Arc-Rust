@@ -530,8 +530,12 @@ def main() -> int:
     if not gn or not Path(gn).exists():
         fail("gn not found; pass --gn or install in PATH")
         return 2
-    ninja = shutil.which("ninja")
-    if not ninja:
+    # Prefer a standalone ninja (brew/apt/Windows SDK) over depot_tools'
+    # wrapper: the wrapper requires python3_bin_reldir.txt from a bootstrapped
+    # depot_tools, which is not guaranteed on fresh CI runners.
+    ninja_candidates = [Path("/opt/homebrew/bin/ninja"), Path("/usr/bin/ninja"), Path("/usr/local/bin/ninja")]
+    ninja = next((str(p) for p in ninja_candidates if p.exists()), None) or shutil.which("ninja")
+    if not ninja or not Path(ninja).exists():
         fail("ninja not found in PATH")
         return 2
     ok(f"gn = {gn}")
