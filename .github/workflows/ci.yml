@@ -119,7 +119,7 @@ jobs:
 
       - name: Sync pinned PDFium source
         shell: bash
-        run: python3 scripts/build-pdfium sync
+        run: python3 scripts/build-pdfium --target ${{ matrix.target }} sync
 
       - name: Add depot_tools to PATH (gn)
         shell: bash

@@ -141,7 +141,7 @@ def ensure_depot_tools(depot_tools: Path) -> None:
         run(["git", "clone", "-q", "https://chromium.googlesource.com/chromium/tools/depot_tools.git", str(depot_tools)])
 
 
-def ensure_gclient_config(manifest: dict, source_dir: Path, depot_tools: Path) -> None:
+def ensure_gclient_config(manifest: dict, source_dir: Path, depot_tools: Path, target_os: str | None = None) -> None:
     host_workspace = source_dir.parent
     host_workspace.mkdir(parents=True, exist_ok=True)
     gclient_file = host_workspace / ".gclient"
@@ -151,8 +151,10 @@ def ensure_gclient_config(manifest: dict, source_dir: Path, depot_tools: Path) -
          "--custom-var", f"checkout_configuration={manifest['pdfium'].get('checkout_configuration','minimal')}"],
         cwd=host_workspace, env=gclient_env(depot_tools))
     with gclient_file.open("a", encoding="utf-8") as fh:
-        target_os = manifest["pdfium"].get("target_os_override", [])
-        target_os_csv = ", ".join(f"'{name}'" for name in target_os)
+        # Use only the current build's OS. Listing mac/ios on a Windows runner
+        # makes gclient install the macOS toolchain, which cannot run there.
+        values = [target_os] if target_os else manifest["pdfium"].get("target_os_override", [])
+        target_os_csv = ", ".join(f"'{name}'" for name in values)
         fh.write(f"target_os = [ {target_os_csv} ]\n")
 
 
@@ -164,11 +166,11 @@ def source_head(source_dir: Path) -> str | None:
     ).strip()
 
 
-def sync_source(manifest: dict, source_dir: Path, depot_tools: Path) -> None:
+def sync_source(manifest: dict, source_dir: Path, depot_tools: Path, target_os: str | None = None) -> None:
     """Explicit sync to the revision pinned in pdfium-revision.toml."""
     revision = manifest["pdfium"]["revision"]
     ensure_depot_tools(depot_tools)
-    ensure_gclient_config(manifest, source_dir, depot_tools)
+    ensure_gclient_config(manifest, source_dir, depot_tools, target_os)
     # The workspace is disposable and gitignored. --force is deliberate: any
     # customization must live in pdfium/patches, never in this checkout.
     run([gclient_command(depot_tools), "sync", "--force", "--shallow", "--no-history", "--revision", revision],
@@ -473,7 +475,11 @@ def main() -> int:
         return update_revision(args.revision, False, source_dir, depot_tools)
 
     if args.command == "sync":
-        sync_source(manifest, source_dir, depot_tools)
+        # Allow the CI job to pass --target so .gclient only contains the
+        # relevant OS. Fall back to ARCPDF_PDFIUM_TARGET or no override.
+        sync_target = args.target or os.environ.get("ARCPDF_PDFIUM_TARGET")
+        sync_os = manifest["targets"].get(sync_target, {}).get("os") if sync_target else None
+        sync_source(manifest, source_dir, depot_tools, sync_os)
         return 0
 
     # Always validate the combination; --dry-run only prevents execution.
