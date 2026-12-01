@@ -139,7 +139,12 @@ jobs:
 
       - name: Build PDFium target
         shell: bash
-        run: python3 scripts/build-pdfium --target ${{ matrix.target }}
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            python3 scripts/build-pdfium --gn "$PWD/build/depot_tools/gn.bat" --target ${{ matrix.target }}
+          else
+            python3 scripts/build-pdfium --target ${{ matrix.target }}
+          fi
 
       - name: Verify artifact manifest
         shell: bash
