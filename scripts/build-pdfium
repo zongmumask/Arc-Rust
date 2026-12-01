@@ -78,6 +78,50 @@ def gclient_env(depot_tools: Path) -> dict[str, str]:
     return env
 
 
+def target_os_of(target: str, manifest: dict) -> str:
+    return manifest["targets"][target]["os"]
+
+
+def validate_host_for_target(target_os: str) -> None:
+    """PDFium's GN toolchains are host-specific.
+
+    Windows builds must run on Windows (the bundled SDK/toolchain is resolved
+    from the host environment); Linux builds on Linux. The reference
+    pdfium-binaries project uses per-OS CI runners for exactly this reason.
+    Android/iOS have dedicated cross toolchains and are not implemented yet.
+    """
+    host = sys.platform
+    if target_os == "win" and not host.startswith("win"):
+        raise SystemExit(
+            "Windows PDFium builds require a Windows host (os='win' in sys.platform); "
+            "use the windows CI job. Cross-building from macOS/Linux is unsupported."
+        )
+    if target_os == "linux" and not host.startswith("linux"):
+        raise SystemExit(
+            "Linux PDFium builds require a Linux host; use the linux CI job. "
+            "Cross-building from macOS/Windows is unsupported."
+        )
+    if target_os in {"mac", "ios"} and host != "darwin":
+        raise SystemExit(
+            f"{target_os} PDFium builds require a macOS host; use the macos CI job."
+        )
+
+
+def check_target_prerequisites(target_os: str) -> None:
+    """Verify the host has the system prerequisites the reference build uses.
+
+    Does not install anything. The CI jobs install these via the platform's
+    package manager; local developers must do the same.
+    """
+    if target_os == "linux":
+        missing = [tool for tool in ("g++", "pkg-config") if not shutil.which(tool)]
+        if missing:
+            raise SystemExit(
+                "Linux PDFium builds need " + ", ".join(missing)
+                + " (reference: build/install-build-deps.sh --no-prompt)."
+            )
+
+
 def ensure_depot_tools(depot_tools: Path) -> None:
     if depot_tools.exists():
         return
@@ -171,10 +215,14 @@ def gn_args_for(manifest: dict, target: str) -> dict[str, object]:
     args = dict(manifest.get("gn", {}).get("common", {}))
 
     os_name = cfg["os"]
+    # OS-wide overrides (apple/win/linux/ios), then the exact target name so
+    # e.g. gn.linux_arm64 can disable lld as the reference build does.
+    args.update(manifest.get("gn", {}).get(os_name, {}))
     if os_name in {"mac", "ios"}:
         args.update(manifest.get("gn", {}).get("apple", {}))
     if os_name == "ios":
         args.update(manifest.get("gn", {}).get("ios", {}))
+    args.update(manifest.get("gn", {}).get(target, {}))
 
     args["target_os"] = os_name
     args["target_cpu"] = cfg["cpu"]
@@ -213,8 +261,10 @@ def target_plan(manifest: dict, target: str, source_dir: Path) -> dict[str, obje
         "artifact_dir": str(artifact_dir),
         "headers_dir": str(artifact_dir / manifest.get("artifacts", {}).get("headers_subdir", "include")),
         "internal_headers_dir": str(artifact_dir / "internal_headers"),
-        "lib_path": str(artifact_dir / manifest.get("artifacts", {}).get("lib_filename", "libpdfium.a")),
+        "lib_path": str(artifact_dir / cfg.get("lib_filename", manifest.get("artifacts", {}).get("lib_filename", "libpdfium.a"))),
         "patches": cfg.get("patches", []),
+        "static_lib_path": cfg.get("static_lib_path", "obj/libpdfium.a"),
+        "lib_filename": cfg.get("lib_filename", manifest.get("artifacts", {}).get("lib_filename", "libpdfium.a")),
         "out_dir": str(artifact_dir / "out"),
         "source_dir": str(source_dir),
     }
@@ -454,6 +504,11 @@ def main() -> int:
         fail(f"target {target} is reserved but not implemented")
         return 3
 
+    if not args.dry_run:
+        target_os = target_os_of(target, manifest)
+        validate_host_for_target(target_os)
+        check_target_prerequisites(target_os)
+
     if args.dry_run:
         ok("dry-run complete")
         return 0
@@ -506,11 +561,15 @@ def main() -> int:
 
     # 步骤 8：收集 lib/headers 并写出机器可读 manifest。
     step("收集产物并写入 manifest", "📦")
-    built_lib = out_dir / "obj" / "libpdfium.a"
+    built_lib = out_dir / str(plan["static_lib_path"])
+    if not built_lib.exists():
+        # Linux shared builds place the archive here; static builds use obj/.
+        fallback = out_dir / "obj" / "libpdfium.a"
+        built_lib = fallback if fallback.exists() else built_lib
     if not built_lib.exists():
         fail(f"expected PDFium static library not found: {built_lib}")
         return 2
-    final_lib = artifact_dir / manifest.get("artifacts", {}).get("lib_filename", "libpdfium.a")
+    final_lib = artifact_dir / str(plan["lib_filename"])
     shutil.copy2(built_lib, final_lib)
     collect_headers(source_dir, headers_dir)
     internal_dir = artifact_dir / "internal_headers"

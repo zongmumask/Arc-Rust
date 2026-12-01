@@ -46,14 +46,16 @@ def sha256_file(path: Path) -> str:
 
 
 def gn_args_for(config: dict, target: str) -> dict:
-    """Mirror scripts/build-pdfium: common + apple/ios overrides + target os/cpu."""
+    """Mirror scripts/build-pdfium: common + OS/target overrides + target os/cpu."""
     cfg = config["targets"][target]
     args = dict(config.get("gn", {}).get("common", {}))
     os_name = cfg["os"]
+    args.update(config.get("gn", {}).get(os_name, {}))
     if os_name in {"mac", "ios"}:
         args.update(config.get("gn", {}).get("apple", {}))
     if os_name == "ios":
         args.update(config.get("gn", {}).get("ios", {}))
+    args.update(config.get("gn", {}).get(target, {}))
     args["target_os"] = os_name
     args["target_cpu"] = cfg["cpu"]
     if cfg.get("environment"):
@@ -198,7 +200,9 @@ def check_target(config: dict, target: str) -> list[str]:
     lines.append("  HarfBuzz config matches")
 
     artifacts = need(data, "artifacts", label)
-    expected_lib = artifact_dir / artifact_cfg.get("lib_filename", "libpdfium.a")
+    expected_lib = artifact_dir / config["targets"][target].get(
+        "lib_filename", artifact_cfg.get("lib_filename", "libpdfium.a")
+    )
     recorded_lib = need(artifacts, "lib", f"{label}: artifacts")
     lib_path = (ROOT / recorded_lib).resolve() if not Path(recorded_lib).is_absolute() else Path(recorded_lib)
     if lib_path != expected_lib.resolve():

@@ -30,6 +30,21 @@ clang_use_chrome_plugins = false
 [gn.apple]
 use_sysroot = false
 
+[gn.win]
+# Matches bblanchon/pdfium-binaries static builds: Chromium plugins are not
+# available outside the Chromium tree.
+clang_use_chrome_plugins = false
+
+[gn.linux]
+# Static PDFium archives leave libc++/system libs to the consumer (see the
+# reference PDFiumStaticConfig.cmake).
+clang_use_chrome_plugins = false
+
+[gn.linux_arm64]
+# The reference build disables lld for linux-arm64: its sysroot handling
+# breaks that target.
+use_lld = false
+
 [gn.ios]
 ios_deployment_target = "17.0"
 ios_enable_code_signing = false
@@ -52,25 +67,33 @@ patches = []
 [targets.windows_x86_64]
 os = "win"
 cpu = "x64"
-status = "reserved"
+status = "implemented"
+static_lib_path = "obj/pdfium.lib"
+lib_filename = "pdfium.lib"
 patches = []
 
 [targets.windows_arm64]
 os = "win"
 cpu = "arm64"
-status = "reserved"
+status = "implemented"
+static_lib_path = "obj/pdfium.lib"
+lib_filename = "pdfium.lib"
 patches = []
 
 [targets.linux_x86_64]
 os = "linux"
 cpu = "x64"
-status = "reserved"
+status = "implemented"
+static_lib_path = "obj/libpdfium.a"
+lib_filename = "libpdfium.a"
 patches = []
 
 [targets.linux_arm64]
 os = "linux"
 cpu = "arm64"
-status = "reserved"
+status = "implemented"
+static_lib_path = "obj/libpdfium.a"
+lib_filename = "libpdfium.a"
 patches = []
 
 [targets.android_arm64]

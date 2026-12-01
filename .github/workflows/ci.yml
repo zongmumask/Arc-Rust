@@ -64,3 +64,154 @@ jobs:
       # explicit open -> render/extract -> close smoke test, and clippy.
       - name: Run P0 check gate
         run: scripts/check.sh
+
+  # Per-OS full PDFium builds. PDFium GN toolchains are host-specific
+  # (validate_host_for_target in scripts/build-pdfium), so each target runs on
+  # its own runner. Artifacts are uploaded for downstream compile gates.
+  pdfium-artifacts:
+    name: Build PDFium (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: macos_arm64
+            shell: bash
+          - os: windows-2022
+            target: windows_x86_64
+            shell: bash
+          - os: ubuntu-22.04
+            target: linux_x86_64
+            shell: bash
+          - os: ubuntu-22.04
+            target: linux_arm64
+            shell: bash
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install macOS build tools
+        if: runner.os == 'macOS'
+        run: |
+          brew install gn ninja python@3.12
+          echo "$(brew --prefix python@3.12)/libexec/bin" >> "$GITHUB_PATH"
+
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential gn ninja-build pkg-config
+          python3 -m pip install --user tomllib || true
+
+      - name: Validate build plan
+        shell: ${{ matrix.shell }}
+        run: python3 scripts/build-pdfium --target ${{ matrix.target }} --dry-run
+
+      - name: Restore PDFium source cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/depot_tools
+            build/pdfium
+          key: ${{ runner.os }}-pdfium-source-${{ hashFiles('pdfium/pdfium-revision.toml', 'scripts/build-pdfium') }}
+
+      - name: Sync pinned PDFium source
+        shell: ${{ matrix.shell }}
+        run: python3 scripts/build-pdfium sync
+
+      - name: Add depot_tools to PATH (gn)
+        shell: bash
+        run: echo "$PWD/build/depot_tools" >> "$GITHUB_PATH"
+
+      - name: Install Linux PDFium sysroot
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: build/pdfium
+        run: |
+          case '${{ matrix.target }}' in
+            linux_x86_64) arch=amd64 ;;
+            linux_arm64) arch=arm64 ;;
+          esac
+          python3 build/linux/sysroot_scripts/install-sysroot.py --arch="$arch"
+          ./build/install-build-deps.sh --no-prompt
+
+      - name: Build PDFium target
+        shell: ${{ matrix.shell }}
+        run: python3 scripts/build-pdfium --target ${{ matrix.target }}
+
+      - name: Verify artifact manifest
+        shell: ${{ matrix.shell }}
+        run: python3 tools/check-pdfium-manifest.py --target ${{ matrix.target }}
+
+      - name: Upload PDFium artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pdfium-${{ matrix.target }}
+          path: artifacts/pdfium/${{ matrix.target }}
+          retention-days: 14
+          if-no-files-found: error
+
+  # Cross-platform Rust compile gates consume the artifacts built above.
+  cross-platform-check:
+    name: Rust compile gate (${{ matrix.target }})
+    needs: pdfium-artifacts
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            target: windows_x86_64
+          - os: ubuntu-22.04
+            target: linux_x86_64
+          - os: ubuntu-22.04
+            target: linux_arm64
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Linux native link dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config libclang-dev
+
+      - name: Download PDFium artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: pdfium-${{ matrix.target }}
+          path: artifacts/pdfium/${{ matrix.target }}
+
+      - name: Verify artifact manifest
+        shell: bash
+        run: python3 tools/check-pdfium-manifest.py --target ${{ matrix.target }}
+
+      - name: Rust compile check
+        shell: bash
+        env:
+          ARCPDF_PDFIUM_TARGET: ${{ matrix.target }}
+        run: |
+          cargo check --workspace --locked
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # Native tests need to link the PDFium archive. Only run them when the
+      # runner architecture matches the artifact architecture.
+      - name: Rust unit tests (native target only)
+        if: matrix.target != 'linux_arm64' && matrix.target != 'windows_arm64'
+        shell: bash
+        env:
+          ARCPDF_PDFIUM_TARGET: ${{ matrix.target }}
+        run: cargo test --workspace --locked
