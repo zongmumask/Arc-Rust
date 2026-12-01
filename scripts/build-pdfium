@@ -126,16 +126,6 @@ def ensure_depot_tools(depot_tools: Path) -> None:
     if not depot_tools.exists():
         depot_tools.parent.mkdir(parents=True, exist_ok=True)
         run(["git", "clone", "-q", "https://chromium.googlesource.com/chromium/tools/depot_tools.git", str(depot_tools)])
-    # A fresh clone is not bootstrapped: gn/ninja wrappers look for
-    # python3_bin_reldir.txt and fail until update_depot_tools has run once.
-    # The reference pdfium-binaries project relies on this bootstrap too.
-    bootstrap = depot_tools / "update_depot_tools"
-    if bootstrap.exists():
-        env = os.environ.copy()
-        env["PATH"] = f"{depot_tools}:{env.get('PATH','')}"
-        # Allow the bootstrap to fetch CIPD tools (python3_bin_reldir.txt).
-        env.pop("DEPOT_TOOLS_UPDATE", None)
-        run([str(bootstrap)], cwd=depot_tools, env=env)
 
 
 def ensure_gclient_config(manifest: dict, source_dir: Path, depot_tools: Path) -> None:
@@ -524,7 +514,19 @@ def main() -> int:
 
     # 步骤 4：检查 gn/ninja 工具链。
     step("检查工具链", "🛠️")
-    gn = args.gn or shutil.which("gn")
+    gn = args.gn
+    if not gn and sys.platform == "darwin":
+        # macOS: prefer the gn binary bundled with the pinned PDFium checkout,
+        # as docs/ARC_PDF_RENDERING_ARCHITECTURE... describes. Homebrew has no
+        # stable gn formula and depot_tools' gn wrapper needs a bootstrap.
+        bundled = source_dir / "buildtools" / "mac" / "gn"
+        if bundled.exists():
+            gn = str(bundled)
+    if not gn and sys.platform.startswith("win"):
+        # On Windows the extensionless `gn` is a Python/bash wrapper that
+        # cannot be exec'd from Python; `gn.bat` is the correct entry point.
+        gn = shutil.which("gn.bat")
+    gn = gn or shutil.which("gn")
     if not gn or not Path(gn).exists():
         fail("gn not found; pass --gn or install in PATH")
         return 2
