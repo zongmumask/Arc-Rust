@@ -72,6 +72,8 @@ jobs:
   pdfium-artifacts:
     name: Build PDFium (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
+    env:
+      PYTHONIOENCODING: utf-8
     strategy:
       fail-fast: false
       matrix:
@@ -96,15 +98,16 @@ jobs:
       - name: Install macOS build tools
         if: runner.os == 'macOS'
         run: |
-          brew install gn ninja python@3.12
+          brew install ninja python@3.12
           echo "$(brew --prefix python@3.12)/libexec/bin" >> "$GITHUB_PATH"
 
       - name: Install Linux build tools
         if: runner.os == 'Linux'
         shell: bash
         run: |
+          # Mirrors bblanchon/pdfium-binaries steps/01-install.sh + 04-install-extras.sh
           sudo apt-get update
-          sudo apt-get install -y build-essential gn ninja-build pkg-config
+          sudo apt-get install -y build-essential gn ninja-build pkg-config cmake
           python3 -m pip install --user tomllib || true
 
       - name: Validate build plan
@@ -160,6 +163,8 @@ jobs:
     name: Rust compile gate (${{ matrix.target }})
     needs: pdfium-artifacts
     runs-on: ${{ matrix.os }}
+    env:
+      PYTHONIOENCODING: utf-8
     strategy:
       fail-fast: false
       matrix:
