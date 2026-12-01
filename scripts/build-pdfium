@@ -123,10 +123,19 @@ def check_target_prerequisites(target_os: str) -> None:
 
 
 def ensure_depot_tools(depot_tools: Path) -> None:
-    if depot_tools.exists():
-        return
-    depot_tools.parent.mkdir(parents=True, exist_ok=True)
-    run(["git", "clone", "-q", "https://chromium.googlesource.com/chromium/tools/depot_tools.git", str(depot_tools)])
+    if not depot_tools.exists():
+        depot_tools.parent.mkdir(parents=True, exist_ok=True)
+        run(["git", "clone", "-q", "https://chromium.googlesource.com/chromium/tools/depot_tools.git", str(depot_tools)])
+    # A fresh clone is not bootstrapped: gn/ninja wrappers look for
+    # python3_bin_reldir.txt and fail until update_depot_tools has run once.
+    # The reference pdfium-binaries project relies on this bootstrap too.
+    bootstrap = depot_tools / "update_depot_tools"
+    if bootstrap.exists():
+        env = os.environ.copy()
+        env["PATH"] = f"{depot_tools}:{env.get('PATH','')}"
+        # Allow the bootstrap to fetch CIPD tools (python3_bin_reldir.txt).
+        env.pop("DEPOT_TOOLS_UPDATE", None)
+        run([str(bootstrap)], cwd=depot_tools, env=env)
 
 
 def ensure_gclient_config(manifest: dict, source_dir: Path, depot_tools: Path) -> None:
