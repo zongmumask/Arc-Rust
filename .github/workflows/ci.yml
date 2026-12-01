@@ -141,7 +141,8 @@ jobs:
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
-            python3 scripts/build-pdfium --gn "$PWD/build/depot_tools/gn.bat" --target ${{ matrix.target }}
+            GN_PATH="$(cygpath -w "$PWD/build/depot_tools/gn.bat")"
+            python3 scripts/build-pdfium --gn "$GN_PATH" --target ${{ matrix.target }}
           else
             python3 scripts/build-pdfium --target ${{ matrix.target }}
           fi
