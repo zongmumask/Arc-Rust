@@ -97,7 +97,7 @@ mod current {
         })
     }
 
-    pub(super) fn get() -> Result<&'static Document> {
+    pub fn get() -> Result<&'static Document> {
         let ptr = DOCUMENT.with(|cell| *cell.borrow());
         if ptr.is_null() {
             return Err(EngineError::new(
@@ -110,7 +110,7 @@ mod current {
     }
 }
 
-pub use current::with as with_current_document;
+pub use current::{get as current_document, with as with_current_document};
 
 pub(crate) fn apply_watermark_to_current(snapshot: &WatermarkSnapshot) -> Result<Box<dyn Command>> {
     apply_watermark(snapshot)

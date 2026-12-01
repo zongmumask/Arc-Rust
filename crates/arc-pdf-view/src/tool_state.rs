@@ -46,6 +46,9 @@ pub enum ToolKind {
     #[default]
     Read,
     Watermark,
+    /// Text-edit tool. Its session carries an `EditText` snapshot pair built
+    /// from the actor's immutable `TextModel`.
+    Text,
 }
 
 impl ToolKind {
@@ -53,6 +56,7 @@ impl ToolKind {
         match self {
             Self::Read => "Read",
             Self::Watermark => "Watermark",
+            Self::Text => "Text",
         }
     }
 }
@@ -122,10 +126,16 @@ impl ToolState {
         mode: WorkMode,
         tool: ToolKind,
     ) -> (SwitchReceipt, Option<ActiveSession>) {
-        // Tests enter from edit/watermark; the state machine does not infer a
-        // producer from the session itself.
-        if self.session.is_some() && self.tool == ToolKind::Read {
-            self.tool = ToolKind::Watermark;
+        // Derive the outgoing tool from the session command, not from the
+        // mode: text sessions can be entered directly from read mode and
+        // must not be mis-attributed as watermark on tool switch.
+        if let Some(session) = &self.session {
+            self.tool = match session.command {
+                EditCommand::EditText(_) => ToolKind::Text,
+                EditCommand::AddWatermark(_) | EditCommand::RemoveWatermark(_, _) => {
+                    ToolKind::Watermark
+                }
+            };
         }
         let old_tool = self.tool;
         let session = self.session.take();

@@ -6,9 +6,10 @@
 
 use arc_pdf_engine::{
     apply_watermark, remove_watermark, Command, CommitPayload, EngineError, PdfSession, Result,
+    TextEditSnapshot,
 };
 
-use super::edit::{EditCommand, WatermarkEdit};
+use super::edit::EditCommand;
 
 /// Concrete four-phase session for one watermark edit.
 #[derive(Debug)]
@@ -22,6 +23,13 @@ impl WatermarkSession {
         let guid = match &command {
             EditCommand::AddWatermark(edit) => edit.definition.id.clone(),
             EditCommand::RemoveWatermark(_, guid) => guid.clone(),
+            EditCommand::EditText(edit) => {
+                if edit.is_empty() {
+                    String::new()
+                } else {
+                    format!("text:{}", edit.page().0)
+                }
+            }
         };
         Self { command, guid }
     }
@@ -47,24 +55,29 @@ impl PdfSession for WatermarkSession {
             return Ok(());
         };
         let Some(command) = payload.as_any().downcast_ref::<EditCommand>() else {
-            return Err(EngineError::new("invalid watermark commit payload"));
-        };
-        let snapshot = match command {
-            EditCommand::AddWatermark(edit) => edit.to_engine(),
-            EditCommand::RemoveWatermark(page, guid) => arc_pdf_engine::WatermarkSnapshot {
-                page: *page,
-                definition: arc_pdf_core::WatermarkDefinition {
-                    id: guid.clone(),
-                    ..Default::default()
-                },
-            },
+            return Err(EngineError::new("invalid edit commit payload"));
         };
         match command {
-            EditCommand::AddWatermark(_) => {
-                apply_watermark(&snapshot)?;
+            EditCommand::AddWatermark(edit) => {
+                apply_watermark(&edit.to_engine())?;
             }
-            EditCommand::RemoveWatermark(_, _) => {
-                remove_watermark(&snapshot)?;
+            EditCommand::RemoveWatermark(page, guid) => {
+                remove_watermark(&arc_pdf_engine::WatermarkSnapshot {
+                    page: *page,
+                    definition: arc_pdf_core::WatermarkDefinition {
+                        id: guid.clone(),
+                        ..Default::default()
+                    },
+                })?;
+            }
+            EditCommand::EditText(edit) => {
+                let snapshot = TextEditSnapshot {
+                    page: edit.page(),
+                    before: edit.before.clone(),
+                    after: edit.after.clone(),
+                };
+                let (undo, _) = snapshot.commands();
+                undo.execute()?;
             }
         }
         Ok(())
@@ -82,25 +95,19 @@ impl PdfSession for WatermarkSession {
 
 /// Build the symmetric undo/redo pair from one edit snapshot.
 pub fn commands_for(command: &EditCommand) -> (Box<dyn Command>, Box<dyn Command>) {
-    (
-        Box::new(ReplayCommand(command.clone())),
-        Box::new(ReplayCommand(inverse_of(command))),
-    )
-}
-
-fn inverse_of(command: &EditCommand) -> EditCommand {
     match command {
-        EditCommand::AddWatermark(edit) => {
-            EditCommand::RemoveWatermark(edit.page, edit.definition.id.clone())
+        EditCommand::EditText(edit) => {
+            let snapshot = TextEditSnapshot {
+                page: edit.page(),
+                before: edit.before.clone(),
+                after: edit.after.clone(),
+            };
+            snapshot.commands()
         }
-        EditCommand::RemoveWatermark(page, guid) => EditCommand::AddWatermark(Box::new(WatermarkEdit {
-            page: *page,
-            definition: arc_pdf_core::WatermarkDefinition {
-                id: guid.clone(),
-                text: Some(guid.clone()),
-                ..Default::default()
-            },
-        })),
+        _ => (
+            Box::new(ReplayCommand(command.clone())),
+            Box::new(ReplayCommand(command.inverse())),
+        ),
     }
 }
 
@@ -112,6 +119,7 @@ impl Command for ReplayCommand {
         match self.0 {
             EditCommand::AddWatermark(_) => "Add watermark",
             EditCommand::RemoveWatermark(_, _) => "Remove watermark",
+            EditCommand::EditText(_) => "Edit text",
         }
     }
 
@@ -125,6 +133,15 @@ impl Command for ReplayCommand {
                     ..Default::default()
                 },
             },
+            EditCommand::EditText(edit) => {
+                let snapshot = TextEditSnapshot {
+                    page: edit.page(),
+                    before: edit.before.clone(),
+                    after: edit.after.clone(),
+                };
+                let (undo, _) = snapshot.commands();
+                return undo.execute();
+            }
         };
         match &self.0 {
             EditCommand::AddWatermark(_) => {
@@ -133,7 +150,8 @@ impl Command for ReplayCommand {
             EditCommand::RemoveWatermark(_, _) => {
                 remove_watermark(&snapshot)?;
             }
+            EditCommand::EditText(_) => unreachable!("text edits return above"),
         }
-        Ok(Box::new(ReplayCommand(inverse_of(&self.0))))
+        Ok(Box::new(ReplayCommand(self.0.inverse())))
     }
 }

@@ -20,6 +20,10 @@ use gpui::prelude::*;
 use gpui::*;
 use std::path::PathBuf;
 
+// Global actions for the PDF window. Registered by the root app so Save and
+// tool changes work anywhere in the window, matching Swift's command menu.
+actions!(pdf, [Save, ReadTool, WatermarkTool, TextTool, CancelTool]);
+
 /// Which divider is currently being dragged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PaneDrag {
@@ -59,6 +63,10 @@ pub struct PdfWindow {
     focus: FocusHandle,
     save_status: SaveStatus,
     selected_annotation: Option<arc_pdf_view::AnnotationSelection>,
+    /// Active text-edit session, created from an async `TextModel` snapshot.
+    text_session: Option<arc_pdf_view::TextEditSession>,
+    /// Session id registered with the actor when the text session began.
+    text_session_id: Option<u64>,
 }
 
 impl PdfWindow {
@@ -103,13 +111,15 @@ impl PdfWindow {
             focus: cx.focus_handle(),
             save_status: SaveStatus::Idle,
             selected_annotation: None,
+            text_session: None,
+            text_session_id: None,
         }
     }
 
     /// Single save action: capture the visible-page sessions on the UI side,
     /// then commit and write once on the PDFium actor. The returned snapshot
     /// carries the new content generation back into the view.
-    pub fn save(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.save_status == SaveStatus::Saving {
             return;
         }
@@ -125,6 +135,12 @@ impl PdfWindow {
                 cx.update_entity(&this, |window: &mut Self, cx| {
                     window.save_status = match &result {
                         Ok(Ok(report)) => {
+                            // §5.9 save-zero hook: after a successful single
+                            // write the text session must report empty again.
+                            if let Some(session) = window.text_session.as_mut() {
+                                session.mark_saved();
+                            }
+                            window.text_session_id = None;
                             if let Some(reader) = reader.upgrade() {
                                 cx.update_entity(&reader, |view, cx| {
                                     view.set_content_generation(report.snapshot.content_generation, cx);
@@ -143,23 +159,147 @@ impl PdfWindow {
     }
 
     fn on_save_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.key.as_str() == "escape" {
-            let ended = self.reader.update(cx, |reader, _| reader.end_tool_session());
-            if let Some((id, _command)) = ended {
-                // ESC cancels: end the engine-side session slot without
-                // committing the draft, then switch the view back to read.
-                let actor = self.actor.clone();
-                cx.spawn(async move |_, _| {
-                    let _ = actor.end_session(id).await;
-                })
-                .detach();
-                self.switch_tool(WorkMode::Read, ToolKind::Read, window, cx);
+        if self.text_session.is_some() && event.keystroke.key.as_str() == "enter" {
+            self.commit_text_edit(window, cx);
+            return;
+        }
+        if self.text_session.is_some()
+            && event.keystroke.key_char.is_some()
+            && !event.keystroke.modifiers.modified()
+        {
+            if let Some(ch) = event.keystroke.key_char.as_ref().and_then(|s| s.chars().next()) {
+                self.type_text(ch, cx);
             }
             return;
         }
-        if event.keystroke.modifiers.platform && event.keystroke.key.as_str() == "s" {
-            self.save(&ClickEvent::default(), window, cx);
+        if event.keystroke.key.as_str() == "escape" {
+            self.cancel_tool(window, cx);
+            return;
         }
+        let save_modifier = if cfg!(target_os = "macos") {
+            event.keystroke.modifiers.platform
+        } else {
+            event.keystroke.modifiers.control
+        };
+        if save_modifier && event.keystroke.key.as_str() == "s" {
+            self.save(window, cx);
+        }
+    }
+
+    /// Cancel the active draft without committing, then return to read mode.
+    pub fn cancel_tool(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Cancel any pending text session slot on the actor first so a draft
+        // is never persisted (§5.8 ESC semantics).
+        if let Some(id) = self.text_session_id.take() {
+            let actor = self.actor.clone();
+            cx.spawn(async move |_, _| {
+                let _ = actor.end_session(id).await;
+            })
+            .detach();
+        }
+        self.text_session = None;
+        let ended = self.reader.update(cx, |reader, _| reader.end_tool_session());
+        if let Some((id, _command)) = ended {
+            let actor = self.actor.clone();
+            cx.spawn(async move |_, _| {
+                let _ = actor.end_session(id).await;
+            })
+            .detach();
+        }
+        self.switch_tool(WorkMode::Read, ToolKind::Read, window, cx);
+    }
+
+    /// Begin a text-edit session on the current page. The text model is
+    /// fetched on the actor (never synchronously on the UI thread) and used
+    /// as the immutable baseline for the session.
+    pub fn begin_text_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.text_session.is_some() || self.text_session_id.is_some() {
+            return;
+        }
+        let page = self.reader.read(cx).current_page();
+        let actor = self.actor.clone();
+        let this = cx.entity().downgrade();
+        cx.spawn_in(window, async move |_, cx| {
+            let Ok(Ok(before)) = actor.extract_text(arc_pdf_core::PageId(page as u32)).await else {
+                return;
+            };
+            if before.characters.is_empty() {
+                return;
+            }
+            let Ok(Ok(id)) = actor
+                .begin_session(arc_pdf_viewer::EditCommand::EditText(Box::new(
+                    arc_pdf_viewer::TextEdit {
+                        before: before.clone(),
+                        after: before.clone(),
+                    },
+                )))
+                .await
+            else {
+                return;
+            };
+            if let Some(this) = this.upgrade() {
+                cx.update_entity(&this, |window: &mut Self, cx| {
+                    window.text_session = Some(arc_pdf_view::TextEditSession::new(before));
+                    window.text_session_id = Some(id);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Type one character into the active text session. This minimal input
+    /// surface replaces the whole semantic string; the full caret/selection
+    /// edit view is a later slice. Character codes are derived from the
+    /// original model's first glyph so raw PDF encoding is preserved.
+    pub fn type_text(&mut self, ch: char, cx: &mut Context<Self>) {
+        let Some(session) = self.text_session.as_mut() else {
+            return;
+        };
+        let mut next = session.current().clone();
+        if next.characters.is_empty() {
+            return;
+        }
+        next.characters[0].char_code = ch as u32;
+        next.characters[0].semantic_text = ch.to_string();
+        if session.set_current(next) {
+            cx.notify();
+        }
+    }
+
+    /// Commit the active text edit through the existing four-phase/save
+    /// path. The session's dynamic `isEmpty` prevents no-op commits.
+    pub fn commit_text_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.text_session.take() else {
+            return;
+        };
+        if session.is_empty() {
+            self.text_session_id = None;
+            return;
+        }
+        let Some(id) = self.text_session_id.take() else {
+            return;
+        };
+        let command = session.command();
+        let actor = self.actor.clone();
+        let reader = self.reader.downgrade();
+        cx.spawn_in(window, async move |this, cx| {
+            let committed = actor.commit_session(id, command).await;
+            if let (Ok(Ok(snapshot)), Some(reader)) = (actor.edit_snapshot().await, reader.upgrade()) {
+                cx.update_entity(&reader, |view, cx| {
+                    view.set_content_generation(snapshot.content_generation, cx);
+                });
+            }
+            if let Some(this) = this.upgrade() {
+                cx.update_entity(&this, |window: &mut Self, cx| {
+                    if matches!(committed, Ok(Ok(true))) {
+                        window.save_status = SaveStatus::Idle;
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     /// Switch the active tool through the Swift tool-switch order: compute
@@ -304,6 +444,49 @@ impl PdfWindow {
             )
     }
 
+    /// Minimal text-edit surface. The full caret/selection editor is a later
+    /// slice; this panel shows the semantic string and the pending state.
+    fn text_edit_panel(&self, _cx: &mut Context<Self>) -> Option<AnyElement> {
+        let session = self.text_session.as_ref()?;
+        Some(
+            div()
+                .id("pdf-text-edit-panel")
+                .absolute()
+                .bottom(px(16.))
+                .left(px(16.))
+                .max_w(px(420.))
+                .p(px(10.))
+                .bg(hsla(0.0, 0.0, 0.14, 0.96))
+                .border_1()
+                .border_color(rgb(0x44_888888))
+                .rounded(px(6.))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(0x99_cccccc))
+                        .child(format!(
+                            "Text edit · p.{} · {}",
+                            session.page().0 + 1,
+                            if session.is_empty() { "clean" } else { "modified" }
+                        )),
+                )
+                .child(
+                    div()
+                        .mt(px(6.))
+                        .text_sm()
+                        .child(session.current().semantic_string()),
+                )
+                .child(
+                    div()
+                        .mt(px(4.))
+                        .text_xs()
+                        .text_color(rgb(0x99_999999))
+                        .child("Type to replace the first glyph · Enter commits · Esc cancels"),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn overlay(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let _drag = self.sidebar_drag?;
         let viewport = window.viewport_size();
@@ -387,8 +570,22 @@ impl Render for PdfWindow {
         let reader = self.reader.clone();
 
         div()
+            .key_context("pdf")
             .size_full()
             .on_key_down(cx.listener(Self::on_save_key))
+            .on_action(cx.listener(|this, _: &Save, window, cx| this.save(window, cx)))
+            .on_action(cx.listener(|this, _: &ReadTool, window, cx| {
+                this.set_read_tool(&ClickEvent::default(), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &WatermarkTool, window, cx| {
+                this.set_watermark_tool(&ClickEvent::default(), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &TextTool, window, cx| {
+                this.begin_text_edit(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CancelTool, window, cx| {
+                this.cancel_tool(window, cx);
+            }))
             .flex()
             .flex_col()
             .child(
@@ -401,9 +598,17 @@ impl Render for PdfWindow {
                     .border_b_1()
                     .border_color(rgb(0x33_333333))
                     .child(action_button("pdf-sidebar-toggle", "Sidebar").on_click(cx.listener(Self::toggle_sidebar)))
-                    .child(action_button("pdf-save", "Save").on_click(cx.listener(Self::save)))
+                    .child(
+                        action_button("pdf-save", "Save")
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.save(window, cx);
+                            })),
+                    )
                     .child(action_button("pdf-tool-read", "Read").on_click(cx.listener(Self::set_read_tool)))
                     .child(action_button("pdf-tool-watermark", "Watermark").on_click(cx.listener(Self::set_watermark_tool)))
+                    .child(action_button("pdf-tool-text", "Text").on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.begin_text_edit(window, cx);
+                    })))
                     .child(
                         div()
                             .text_xs()
@@ -445,7 +650,8 @@ impl Render for PdfWindow {
                             .flex_1()
                             .h_full()
                             .min_w(PDF_CENTER_MIN)
-                            .child(reader),
+                            .child(reader)
+                            .children(self.text_edit_panel(cx)),
                     )
                     .child(right)
                     .child(if self.sidebar_open && drag != Some(PaneDrag::Inspector) {

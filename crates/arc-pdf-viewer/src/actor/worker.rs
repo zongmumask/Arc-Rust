@@ -120,6 +120,19 @@ fn handle(
                 .map_err(|error| ActorError::Engine(error.to_string()));
             let _ = reply.send(result);
         }
+        Request::ExtractText { page, reply } => {
+            let result = doc
+                .as_ref()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|document| {
+                    let handle = document
+                        .page(page)
+                        .map_err(|error| ActorError::Engine(error.to_string()))?;
+                    arc_pdf_engine::extract_text_model(&handle)
+                        .map_err(|error| ActorError::Engine(error.to_string()))
+                });
+            let _ = reply.send(result);
+        }
         Request::Search { query, reply } => {
             let result = doc
                 .as_ref()

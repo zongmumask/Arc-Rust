@@ -92,6 +92,18 @@ impl PdfiumActor {
         receiver
     }
 
+    /// Snapshot a page's text model on the engine worker. The returned value
+    /// is immutable and send-safe; the UI may mutate a clone to build an
+    /// `EditText` command.
+    pub fn extract_text(
+        &self,
+        page: PageId,
+    ) -> oneshot::Receiver<Result<arc_pdf_core::TextModel, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::ExtractText { page, reply });
+        receiver
+    }
+
     pub fn search(
         &self,
         query: String,
@@ -237,6 +249,43 @@ mod tests {
         fn assert_send<T: Send>() {}
         assert_send::<crate::actor::edit::EditCommand>();
         assert_send::<crate::actor::edit::EditSnapshot>();
+        assert_send::<crate::actor::edit::TextEdit>();
+        assert_send::<arc_pdf_core::TextModel>();
         assert_send::<crate::actor::session::WatermarkSession>();
+    }
+
+    #[test]
+    fn text_edit_inverse_swaps_before_and_after_models() {
+        use arc_pdf_core::{GlyphInfo, PageId, Rect, TextRun, Vec2, TextModel};
+
+        let glyph = GlyphInfo::simple(b'A' as u32, 'A', Vec2::new(10.0, 10.0), Rect::new(10.0, 10.0, 6.0, 12.0));
+        let run = TextRun {
+            font_name: "Helvetica".into(),
+            font_size: 12.0,
+            matrix_e: 10.0,
+            matrix_f: 10.0,
+            char_spacing: 0.0,
+            word_spacing: 0.0,
+            glyphs: vec![glyph],
+        };
+        let before = TextModel::from_runs(PageId(0), vec![run.clone()]);
+        let mut after_run = run;
+        after_run.glyphs[0].char_code = b'B' as u32;
+        after_run.glyphs[0].semantic_text = "B".into();
+        let after = TextModel::from_runs(PageId(0), vec![after_run]);
+
+        let command = super::edit::EditCommand::EditText(Box::new(super::edit::TextEdit {
+            before: before.clone(),
+            after: after.clone(),
+        }));
+        assert!(!command.is_empty());
+        let inverse = command.inverse();
+        match inverse {
+            super::edit::EditCommand::EditText(edit) => {
+                assert_eq!(edit.before, after);
+                assert_eq!(edit.after, before);
+            }
+            _ => panic!("inverse of text edit must be a text edit"),
+        }
     }
 }

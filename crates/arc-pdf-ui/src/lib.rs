@@ -7,5 +7,5 @@ mod pdf;
 mod style;
 
 pub use library::LibraryWindow;
-pub use pdf::PdfWindow;
+pub use pdf::{CancelTool, PdfWindow, ReadTool, Save, SaveStatus, TextTool, WatermarkTool};
 pub use style::{LIBRARY_DEFAULT_SIZE, LIBRARY_MIN_SIZE};

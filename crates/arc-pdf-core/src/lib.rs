@@ -5,9 +5,13 @@
 //! platform-independent and easy to test without a window.
 
 mod page_label;
+mod text_model;
 mod watermark;
 
 pub use page_label::{PageLabelRange, PageLabelStyle};
+pub use text_model::{
+    CharacterInfo, GlyphInfo, SemanticTextSource, TextModel, TextObjectInfo, TextRun,
+};
 pub use watermark::{
     WatermarkColor, WatermarkContentType, WatermarkDefinition, WatermarkFont, WatermarkLayout,
     WatermarkSourceKind,

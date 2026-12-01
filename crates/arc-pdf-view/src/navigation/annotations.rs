@@ -25,6 +25,8 @@ impl super::NavigationPanelController {
         for item in &self.annotations {
             let page = item.page.0 as usize;
             let index = item.index;
+            let subtype = item.subtype;
+            let rect = item.rect;
             let label = format!("p.{} {:?}: {}", page + 1, item.subtype, item.contents);
             rows.push(
                 div()
@@ -39,6 +41,8 @@ impl super::NavigationPanelController {
                             page,
                             index,
                             preserve_session: event.modifiers().platform,
+                            subtype,
+                            rect,
                         });
                         cx.emit(NavigationEvent::SelectPage(page));
                     })),

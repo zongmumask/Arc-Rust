@@ -7,10 +7,10 @@
 use crate::page_view::PageView;
 use crate::tool_state::{ToolKind, ToolState, WorkMode};
 use arc_pdf_core::{ContentGeneration, PageId, Rect, Size as PdfSize};
-use arc_pdf_render::Viewport;
+use arc_pdf_render::{RenderFlags, ScaleBucket, Viewport};
 use arc_pdf_viewer::{
     page_frame, preview_scale, strictly_visible_pages, visible_pages, BOTTOM_INSET_PT,
-    PAGE_MARGIN_PT, EditCommand, PageFrame, PdfiumActor,
+    PAGE_MARGIN_PT, EditCommand, PageFrame, PdfiumActor, PreviewCache, PreviewKey, RenderGuard,
 };
 use gpui::{
     canvas, div, point, px, size, App, AppContext, Bounds, ClickEvent, Context,
@@ -18,6 +18,7 @@ use gpui::{
     ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled, Task, Window,
 };
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 const ZOOM_MIN: f32 = 0.25;
@@ -47,6 +48,14 @@ pub struct PdfView {
     active_sessions: HashMap<usize, (u64, EditCommand)>,
     tool_state: ToolState,
     selected_annotation: Option<crate::annotation_layer::AnnotationSelection>,
+    /// Document-scoped compressed preview cache, shared across all page views
+    /// and their lifetimes. Keys encode scale/flags/generation (§5.3).
+    preview_cache: PreviewCache,
+    /// Rendered annotation layers keyed by stable identity + scale bucket.
+    /// A missing key means no layer; an `Arc<RenderImage>` is a bitmap layer.
+    annotation_layers: HashMap<crate::annotation_layer::AnnotationLayerKey, Arc<gpui::RenderImage>>,
+    annotation_rects: HashMap<crate::annotation_layer::AnnotationLayerKey, arc_pdf_core::Rect>,
+    pending_annotations: HashSet<crate::annotation_layer::AnnotationLayerKey>,
 }
 
 impl PdfView {
@@ -67,6 +76,10 @@ impl PdfView {
             active_sessions: HashMap::new(),
             tool_state: ToolState::default(),
             selected_annotation: None,
+            preview_cache: PreviewCache::new(),
+            annotation_layers: HashMap::new(),
+            annotation_rects: HashMap::new(),
+            pending_annotations: HashSet::new(),
         }
     }
 
@@ -98,8 +111,21 @@ impl PdfView {
                     page,
                     index,
                     preserve_session,
+                    subtype,
+                    rect,
                 } => {
                     this.select_annotation(*page, *index, *preserve_session, cx);
+                    this.request_annotation_layer(
+                        crate::annotation_layer::AnnotationLayerSnapshot {
+                            selection: crate::annotation_layer::AnnotationSelection {
+                                page: PageId(*page as u32),
+                                index: *index,
+                            },
+                            subtype: *subtype,
+                            rect: *rect,
+                        },
+                        cx,
+                    );
                 }
             }
         })
@@ -131,6 +157,66 @@ impl PdfView {
             index,
         }));
         cx.notify();
+    }
+
+    /// Request the bitmap AP for a selected annotation. Layer creation is
+    /// idempotent: the `(page, index, scale bucket)` key prevents duplicate
+    /// layers on repeated selection. Vector representations are handled by
+    /// the draft layer (not yet wired) and are intentionally not requested
+    /// from the raster actor here.
+    pub fn request_annotation_layer(
+        &mut self,
+        snapshot: crate::annotation_layer::AnnotationLayerSnapshot,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::annotation_layer::{AnnotationLayerKey, AnnotationRepresentation};
+        if AnnotationRepresentation::for_subtype(snapshot.subtype, false)
+            != AnnotationRepresentation::Bitmap
+        {
+            return;
+        }
+        let bucket = ScaleBucket::from_scale(self.zoom);
+        let key = AnnotationLayerKey::new(snapshot.selection, bucket);
+        if self.annotation_layers.contains_key(&key)
+            || self.annotation_rects.contains_key(&key)
+            || self.pending_annotations.contains(&key)
+        {
+            return;
+        }
+        self.pending_annotations.insert(key);
+        let generation = self.content_generation;
+        let guard = RenderGuard::with_generation(true, generation);
+        let actor = self.actor.clone();
+        let view = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let result = actor
+                .render_annotation(
+                    snapshot.selection.page,
+                    snapshot.selection.index,
+                    bucket.scale(),
+                    guard.clone(),
+                )
+                .await;
+            let raster = match result {
+                Ok(Ok(Some(raster))) if guard.can_render(generation) => Some(raster),
+                _ => None,
+            };
+            if let Some(view) = view.upgrade() {
+                cx.update_entity(&view, |view: &mut Self, cx| {
+                    view.pending_annotations.remove(&key);
+                    if view.content_generation != generation {
+                        return;
+                    }
+                    if let Some(raster) = raster {
+                        view.annotation_layers
+                            .insert(key, crate::page_view::image_from_raster(&raster));
+                        view.annotation_rects.insert(key, snapshot.rect);
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     /// Scroll to the top of a page (Swift `PDFView.go(pageIndex:)`).
@@ -202,6 +288,10 @@ impl PdfView {
             return;
         }
         self.content_generation = generation;
+        self.preview_cache.retain_generation(generation);
+        self.annotation_layers.clear();
+        self.annotation_rects.clear();
+        self.pending_annotations.clear();
         for page in self.pages.values() {
             page.update(cx, |page, _| page.invalidate_generation(generation));
         }
@@ -407,9 +497,69 @@ impl PdfView {
                 }
             };
             let scale = preview_scale(frame.size_pt);
-            let actor = self.actor.clone();
-            let generation = self.content_generation;
-            entity.update(cx, |page, cx| page.request_preview(scale, generation, actor, cx));
+            let key = PreviewKey::new(
+                PageId(index as u32),
+                ScaleBucket::from_scale(scale),
+                RenderFlags::default(),
+                self.content_generation,
+            );
+            if let Some(bytes) = self.preview_cache.compressed(&key) {
+                let decoded = crate::page_view::image_from_compressed(bytes);
+                if let Some(image) = decoded {
+                    entity.update(cx, |page, _| {
+                        page.publish_cached_preview(image, key.generation);
+                    });
+                }
+            }
+            if !entity.read(cx).has_preview() {
+                let guard = RenderGuard::with_generation(true, key.generation);
+                if entity.update(cx, |page, _| {
+                    page.begin_preview(guard.clone(), key.generation)
+                }) {
+                    let actor = self.actor.clone();
+                    let page_id = PageId(index as u32);
+                    let reader = cx.entity().downgrade();
+                    let page_entity = entity.downgrade();
+                    cx.spawn(async move |_, cx| {
+                        let result = actor.render_page(page_id, scale, guard.clone()).await;
+                        let raster = match result {
+                            Ok(Ok(raster)) if guard.can_render(key.generation) => Some(raster),
+                            Ok(Err(error)) => {
+                                arc_pdf_log::warn!(
+                                    "preview failed page {}: {}",
+                                    page_id.0 + 1,
+                                    error
+                                );
+                                None
+                            }
+                            _ => None,
+                        };
+                        let compressed = raster.as_ref().and_then(|raster| {
+                            arc_pdf_render::encode_rgba(
+                                &raster.pixels,
+                                raster.width as u32,
+                                raster.height as u32,
+                            )
+                            .ok()
+                        });
+                        let image = raster
+                            .as_ref()
+                            .map(crate::page_view::image_from_raster);
+                        let valid = guard.can_render(key.generation);
+                        let _ = page_entity.update(cx, |page: &mut crate::page_view::PageView, _| {
+                            page.finish_preview(if valid { image } else { None }, key.generation);
+                        });
+                        if valid {
+                            if let (Some(bytes), Some(reader)) = (compressed, reader.upgrade()) {
+                                cx.update_entity(&reader, |view: &mut Self, _| {
+                                    view.preview_cache.insert_compressed(key, bytes);
+                                });
+                            }
+                        }
+                    })
+                    .detach();
+                }
+            }
             let local = self.local_viewport(&viewport, &frame);
             let zoom = self.zoom;
             let generation = self.content_generation;
@@ -484,6 +634,7 @@ impl PdfView {
         let zoom = self.zoom;
         let mut previews = Vec::new();
         let mut tiles = Vec::new();
+        let mut annotations = Vec::new();
         for (index, entity) in &self.pages {
             let page = entity.read(cx);
             if let Some(preview) = page.preview() {
@@ -497,7 +648,22 @@ impl PdfView {
                 }
             }
         }
-        PaintState { previews, tiles }
+        for (key, image) in &self.annotation_layers {
+            if let (Some(frame), Some(rect)) = (
+                self.frames.get(key.selection.page.0 as usize),
+                self.annotation_rects.get(key),
+            ) {
+                let bounds = Bounds::new(
+                    point(
+                        px((frame.rect.origin.x + rect.origin.x) * zoom),
+                        px((frame.rect.origin.y + rect.origin.y) * zoom),
+                    ),
+                    size(px(rect.size.width * zoom), px(rect.size.height * zoom)),
+                );
+                annotations.push((bounds, image.clone()));
+            }
+        }
+        PaintState { previews, tiles, annotations }
     }
 
     fn render_inner(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -554,6 +720,21 @@ impl PdfView {
                                 );
                             }
                         }
+                        // Annotation AP layers sit above page content and
+                        // below hover/session decorations (§5.7).
+                        for (target, image) in &state.annotations {
+                            let target = *target + bounds.origin;
+                            if target.intersects(&bounds) {
+                                let _ = window.paint_image(
+                                    target,
+                                    target,
+                                    Corners::default(),
+                                    image.clone(),
+                                    0,
+                                    false,
+                                );
+                            }
+                        }
                     },
                 )
                 .w(content_size.width)
@@ -566,6 +747,7 @@ impl PdfView {
 struct PaintState {
     previews: Vec<(Bounds<gpui::Pixels>, std::sync::Arc<gpui::RenderImage>)>,
     tiles: Vec<(Bounds<gpui::Pixels>, std::sync::Arc<gpui::RenderImage>)>,
+    annotations: Vec<(Bounds<gpui::Pixels>, std::sync::Arc<gpui::RenderImage>)>,
 }
 
 fn page_bounds(frame: &PageFrame, zoom: f32) -> Bounds<gpui::Pixels> {

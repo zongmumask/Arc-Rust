@@ -268,7 +268,7 @@ INTERNAL_HEADER_SUFFIXES = (
 )
 
 
-def collect_internal_headers(source_dir: Path, internal_dir: Path) -> list[str]:
+def collect_internal_headers(source_dir: Path, internal_dir: Path, public_headers_dir: Path) -> list[str]:
     """Copy the internal header mirror needed to compile extensions.
 
     Consumers must not need the PDFium checkout. Only header files are copied
@@ -295,7 +295,7 @@ def collect_internal_headers(source_dir: Path, internal_dir: Path) -> list[str]:
     # ABI headers must also exist under the mirror's `public/` prefix.
     public_root = internal_dir / "public"
     public_root.mkdir(parents=True, exist_ok=True)
-    for header in headers_dir.glob("*.h"):
+    for header in public_headers_dir.glob("*.h"):
         destination = public_root / header.name
         shutil.copy2(header, destination)
         copied.append((destination.relative_to(internal_dir)).as_posix())
@@ -514,7 +514,7 @@ def main() -> int:
     shutil.copy2(built_lib, final_lib)
     collect_headers(source_dir, headers_dir)
     internal_dir = artifact_dir / "internal_headers"
-    copied_internal = collect_internal_headers(source_dir, internal_dir)
+    copied_internal = collect_internal_headers(source_dir, internal_dir, headers_dir)
     internal_hashes = {
         path: sha256_file(internal_dir / path) for path in copied_internal
     }
