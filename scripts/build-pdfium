@@ -139,6 +139,20 @@ def ensure_depot_tools(depot_tools: Path) -> None:
     if not depot_tools.exists():
         depot_tools.parent.mkdir(parents=True, exist_ok=True)
         run(["git", "clone", "-q", "https://chromium.googlesource.com/chromium/tools/depot_tools.git", str(depot_tools)])
+    # Bootstrap CIPD tools (python3_bin_reldir.txt) before gn/ninja wrappers.
+    # Must use the platform's script host; Python cannot exec a .bat directly.
+    if sys.platform.startswith("win"):
+        bat = depot_tools / "update_depot_tools.bat"
+        if bat.exists():
+            run(["cmd", "/c", str(bat)], cwd=depot_tools)
+    else:
+        sh = depot_tools / "update_depot_tools"
+        if sh.exists():
+            env = os.environ.copy()
+            sep = ";" if sys.platform.startswith("win") else ":"
+            env["PATH"] = f"{depot_tools}{sep}{env.get('PATH','')}"
+            env.pop("DEPOT_TOOLS_UPDATE", None)
+            run([str(sh)], cwd=depot_tools, env=env)
 
 
 def ensure_gclient_config(manifest: dict, source_dir: Path, depot_tools: Path, target_os: str | None = None) -> None:
