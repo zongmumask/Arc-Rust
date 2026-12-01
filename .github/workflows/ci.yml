@@ -74,6 +74,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       PYTHONIOENCODING: utf-8
+      DEPOT_TOOLS_WIN_TOOLCHAIN: '0'
     strategy:
       fail-fast: false
       matrix:
