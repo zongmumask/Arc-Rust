@@ -83,6 +83,11 @@ def gclient_env(depot_tools: Path) -> dict[str, str]:
     sep = ";" if sys.platform.startswith("win") else ":"
     env["PATH"] = f"{depot_tools}{sep}{env.get('PATH','')}"
     env["DEPOT_TOOLS_UPDATE"] = "0"
+    if sys.platform.startswith("win"):
+        # Match pdfium-binaries steps/00-environment.sh: use the runner's
+        # installed Visual Studio / Windows SDK instead of downloading a
+        # specific Chromium toolchain during gclient sync.
+        env["DEPOT_TOOLS_WIN_TOOLCHAIN"] = "0"
     return env
 
 
