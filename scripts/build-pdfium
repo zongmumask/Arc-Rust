@@ -71,9 +71,17 @@ def run(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None =
     subprocess.run(cmd, cwd=cwd, env=env, check=True)
 
 
+def gclient_command(depot_tools: Path) -> str:
+    """Windows needs the .bat shim; POSIX uses the extensionless script."""
+    if sys.platform.startswith("win") and (depot_tools / "gclient.bat").exists():
+        return str(depot_tools / "gclient.bat")
+    return "gclient"
+
+
 def gclient_env(depot_tools: Path) -> dict[str, str]:
     env = os.environ.copy()
-    env["PATH"] = f"{depot_tools}:{env.get('PATH','')}"
+    sep = ";" if sys.platform.startswith("win") else ":"
+    env["PATH"] = f"{depot_tools}{sep}{env.get('PATH','')}"
     env["DEPOT_TOOLS_UPDATE"] = "0"
     return env
 
@@ -134,7 +142,7 @@ def ensure_gclient_config(manifest: dict, source_dir: Path, depot_tools: Path) -
     gclient_file = host_workspace / ".gclient"
     if gclient_file.exists():
         return
-    run(["gclient", "config", "--unmanaged", manifest["pdfium"]["url"],
+    run([gclient_command(depot_tools), "config", "--unmanaged", manifest["pdfium"]["url"],
          "--custom-var", f"checkout_configuration={manifest['pdfium'].get('checkout_configuration','minimal')}"],
         cwd=host_workspace, env=gclient_env(depot_tools))
     with gclient_file.open("a", encoding="utf-8") as fh:
@@ -158,7 +166,7 @@ def sync_source(manifest: dict, source_dir: Path, depot_tools: Path) -> None:
     ensure_gclient_config(manifest, source_dir, depot_tools)
     # The workspace is disposable and gitignored. --force is deliberate: any
     # customization must live in pdfium/patches, never in this checkout.
-    run(["gclient", "sync", "--force", "--shallow", "--no-history", "--revision", revision],
+    run([gclient_command(depot_tools), "sync", "--force", "--shallow", "--no-history", "--revision", revision],
         cwd=source_dir.parent, env=gclient_env(depot_tools))
     head = source_head(source_dir)
     if head != revision:
