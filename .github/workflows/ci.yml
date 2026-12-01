@@ -79,9 +79,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # TEMPORARY: validate one platform at a time (Windows second).
-          - os: windows-2022
-            target: windows_x86_64
+          # TEMPORARY: validate one platform at a time (Linux next).
+          - os: ubuntu-22.04
+            target: linux_x86_64
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
