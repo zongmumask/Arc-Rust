@@ -1,4 +1,6 @@
-use arc_pdf_ui::{LibraryWindow, PdfWindow, LIBRARY_DEFAULT_SIZE, LIBRARY_MIN_SIZE};
+use arc_pdf_ui::{
+    CancelTool, LibraryWindow, PdfWindow, Save, LIBRARY_DEFAULT_SIZE, LIBRARY_MIN_SIZE,
+};
 use gpui::*;
 use std::path::PathBuf;
 
@@ -14,6 +16,13 @@ fn main() {
     // was opened with a file. quiet-md main.rs: open the workspace window
     // from `app.run` with configured titlebar/min-size options.
     app.run(move |cx: &mut App| {
+        // Global PDF actions: key bindings dispatch into PdfWindow's
+        // on_action listeners; the window key handler remains a fallback.
+        let save_key = if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" };
+        cx.bind_keys([
+            KeyBinding::new(save_key, Save, None),
+            KeyBinding::new("escape", CancelTool, Some("pdf")),
+        ]);
         if let Some(path) = initial_pdf.clone() {
             open_pdf_window(path, cx);
         } else {

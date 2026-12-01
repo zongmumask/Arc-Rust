@@ -55,6 +55,8 @@ pub enum NavigationEvent {
         page: usize,
         index: usize,
         preserve_session: bool,
+        subtype: arc_pdf_engine::AnnotationSubtype,
+        rect: arc_pdf_core::Rect,
     },
     ToggleLayer { index: usize, visible: bool },
     SearchHighlight { page: usize, rect: arc_pdf_core::Rect },

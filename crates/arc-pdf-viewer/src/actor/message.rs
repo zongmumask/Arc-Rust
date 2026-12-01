@@ -33,6 +33,12 @@ pub enum Request {
         reply: Reply<()>,
     },
     Annotations(Reply<Vec<arc_pdf_engine::AnnotationSnapshot>>),
+    /// Snapshot a page's text objects as an immutable, send-safe model. Used
+    /// by the UI before opening a text-edit session (§5.9 async font metrics).
+    ExtractText {
+        page: PageId,
+        reply: Reply<arc_pdf_core::TextModel>,
+    },
     Search {
         query: String,
         reply: Reply<Vec<arc_pdf_engine::TextSearchHit>>,

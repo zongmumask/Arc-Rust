@@ -1,9 +1,15 @@
 //! Document-scoped, compressed preview cache with the Swift app's eviction
 //! policy: WebP bytes, insertion timestamp, one oldest entry evicted when the
 //! byte budget is exceeded. Reads decode off the UI thread.
+//!
+//! Keys encode every parameter that changes the rendered pixels: page, scale
+//! bucket, theme/annotation/form flags and content generation. The legacy
+//! page-only key is a known defect in the Swift app (§5.3 / §8 of the
+//! migration spec) and must not be reproduced here: a stale preview rendered
+//! with different parameters must never be served.
 
-use arc_pdf_core::PageId;
-use arc_pdf_render::{decode_rgba, encode_rgba};
+use arc_pdf_core::{ContentGeneration, PageId};
+use arc_pdf_render::{decode_rgba, encode_rgba, RenderFlags, ScaleBucket};
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -16,9 +22,36 @@ pub struct DecodeResult {
     pub pixels: Vec<u8>,
 }
 
+/// Full preview cache identity. `generation` is deliberately part of the key
+/// so a mutation can never serve pixels from before the edit, even if the
+/// request is still in flight when the edit lands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PreviewKey {
+    pub page: PageId,
+    pub bucket: ScaleBucket,
+    pub flags: RenderFlags,
+    pub generation: ContentGeneration,
+}
+
+impl PreviewKey {
+    pub fn new(
+        page: PageId,
+        bucket: ScaleBucket,
+        flags: RenderFlags,
+        generation: ContentGeneration,
+    ) -> Self {
+        Self {
+            page,
+            bucket,
+            flags,
+            generation,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct PreviewCache {
-    entries: HashMap<PageId, (Vec<u8>, Instant)>,
+    entries: HashMap<PreviewKey, (Vec<u8>, Instant)>,
     used: usize,
     budget: usize,
 }
@@ -42,27 +75,27 @@ impl PreviewCache {
 
     /// Compressed bytes. Encoding happens on the caller's (background) thread;
     /// the cache itself is owned by the UI entity and never crosses threads.
-    pub fn insert_rgba(&mut self, page: PageId, pixels: &[u8], width: u32, height: u32) -> bool {
+    pub fn insert_rgba(&mut self, key: PreviewKey, pixels: &[u8], width: u32, height: u32) -> bool {
         let Ok(encoded) = encode_rgba(pixels, width, height) else {
             return false;
         };
-        self.insert_compressed(page, encoded);
+        self.insert_compressed(key, encoded);
         true
     }
 
-    pub fn insert_compressed(&mut self, page: PageId, bytes: Vec<u8>) {
-        if let Some((old, _)) = self.entries.remove(&page) {
+    pub fn insert_compressed(&mut self, key: PreviewKey, bytes: Vec<u8>) {
+        if let Some((old, _)) = self.entries.remove(&key) {
             self.used = self.used.saturating_sub(old.len());
         }
         self.used += bytes.len();
-        self.entries.insert(page, (bytes, Instant::now()));
+        self.entries.insert(key, (bytes, Instant::now()));
         if self.used > self.budget {
             self.evict_oldest();
         }
     }
 
-    pub fn compressed(&self, page: PageId) -> Option<&[u8]> {
-        self.entries.get(&page).map(|(bytes, _)| bytes.as_slice())
+    pub fn compressed(&self, key: &PreviewKey) -> Option<&[u8]> {
+        self.entries.get(key).map(|(bytes, _)| bytes.as_slice())
     }
 
     pub fn decode(page_bytes: &[u8]) -> Option<DecodeResult> {
@@ -74,9 +107,36 @@ impl PreviewCache {
         })
     }
 
-    pub fn remove(&mut self, page: PageId) {
-        if let Some((old, _)) = self.entries.remove(&page) {
+    pub fn remove(&mut self, key: &PreviewKey) {
+        if let Some((old, _)) = self.entries.remove(key) {
             self.used = self.used.saturating_sub(old.len());
+        }
+    }
+
+    /// Drop every cached entry for a page, regardless of parameters. Used on
+    /// structural page changes where the generation alone is insufficient.
+    pub fn remove_page(&mut self, page: PageId) {
+        let keys: Vec<PreviewKey> = self
+            .entries
+            .keys()
+            .filter(|key| key.page == page)
+            .copied()
+            .collect();
+        for key in keys {
+            self.remove(&key);
+        }
+    }
+
+    /// Drop every entry whose content generation differs from `current`.
+    pub fn retain_generation(&mut self, current: ContentGeneration) {
+        let stale: Vec<PreviewKey> = self
+            .entries
+            .keys()
+            .filter(|key| key.generation != current)
+            .copied()
+            .collect();
+        for key in stale {
+            self.remove(&key);
         }
     }
 
@@ -104,9 +164,9 @@ impl PreviewCache {
             .entries
             .iter()
             .min_by_key(|(_, (_, timestamp))| *timestamp)
-            .map(|(page, _)| *page);
-        if let Some(page) = oldest {
-            self.remove(page);
+            .map(|(key, _)| *key);
+        if let Some(key) = oldest {
+            self.remove(&key);
         }
     }
 }
@@ -115,6 +175,15 @@ impl PreviewCache {
 mod tests {
     use super::*;
 
+    fn key(page: u32, bucket: i16, generation: u64) -> PreviewKey {
+        PreviewKey::new(
+            PageId(page),
+            ScaleBucket(bucket),
+            RenderFlags::default(),
+            ContentGeneration(generation),
+        )
+    }
+
     fn fake_webp(size: usize) -> Vec<u8> {
         vec![0x55; size]
     }
@@ -122,10 +191,10 @@ mod tests {
     #[test]
     fn evicts_one_oldest_entry_when_over_budget() {
         let mut cache = PreviewCache::with_budget(10);
-        cache.insert_compressed(PageId(0), fake_webp(6));
-        cache.insert_compressed(PageId(1), fake_webp(6));
-        assert!(!cache.compressed(PageId(0)).is_some());
-        assert!(cache.compressed(PageId(1)).is_some());
+        cache.insert_compressed(key(0, 0, 0), fake_webp(6));
+        cache.insert_compressed(key(1, 0, 0), fake_webp(6));
+        assert!(!cache.compressed(&key(0, 0, 0)).is_some());
+        assert!(cache.compressed(&key(1, 0, 0)).is_some());
         assert_eq!(cache.len(), 1);
         assert_eq!(cache.used_bytes(), 6);
     }
@@ -133,8 +202,8 @@ mod tests {
     #[test]
     fn replacing_entry_adjusts_accounting() {
         let mut cache = PreviewCache::with_budget(20);
-        cache.insert_compressed(PageId(0), fake_webp(8));
-        cache.insert_compressed(PageId(0), fake_webp(4));
+        cache.insert_compressed(key(0, 0, 0), fake_webp(8));
+        cache.insert_compressed(key(0, 0, 0), fake_webp(4));
         assert_eq!(cache.used_bytes(), 4);
         assert_eq!(cache.len(), 1);
     }
@@ -142,8 +211,36 @@ mod tests {
     #[test]
     fn clear_drops_all_bytes() {
         let mut cache = PreviewCache::with_budget(20);
-        cache.insert_compressed(PageId(0), fake_webp(8));
+        cache.insert_compressed(key(0, 0, 0), fake_webp(8));
         cache.clear();
+        assert!(cache.is_empty());
+        assert_eq!(cache.used_bytes(), 0);
+    }
+
+    #[test]
+    fn distinct_render_parameters_are_distinct_entries() {
+        let mut cache = PreviewCache::new();
+        cache.insert_compressed(key(0, 2, 1), fake_webp(4));
+        assert!(cache.compressed(&key(0, 2, 1)).is_some());
+        assert!(cache.compressed(&key(0, 3, 1)).is_none());
+        assert!(cache.compressed(&key(0, 2, 2)).is_none());
+        assert!(cache.compressed(&key(1, 2, 1)).is_none());
+
+        let mut night = key(0, 2, 1);
+        night.flags.night = true;
+        assert!(cache.compressed(&night).is_none());
+    }
+
+    #[test]
+    fn generation_and_page_removal_drop_only_matching_entries() {
+        let mut cache = PreviewCache::new();
+        cache.insert_compressed(key(0, 0, 1), fake_webp(4));
+        cache.insert_compressed(key(1, 0, 2), fake_webp(4));
+        cache.retain_generation(ContentGeneration(2));
+        assert!(cache.compressed(&key(0, 0, 1)).is_none());
+        assert!(cache.compressed(&key(1, 0, 2)).is_some());
+
+        cache.remove_page(PageId(1));
         assert!(cache.is_empty());
         assert_eq!(cache.used_bytes(), 0);
     }

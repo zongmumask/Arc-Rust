@@ -25,6 +25,7 @@ mod save;
 mod serial;
 mod session;
 mod text;
+mod text_edit;
 mod undo;
 mod user_bookmarks;
 mod watermark;
@@ -46,6 +47,10 @@ pub use page::Page;
 pub use page_link::PageLink;
 pub use page_object::{PageObject, PdfMatrix};
 pub use text::TextPage;
+pub use text_edit::{
+    apply_text_model, apply_text_model_and_generate_content, extract_text_model, TextEditSnapshot,
+    TextModelCommand,
+};
 pub use watermark::{add_text_watermark, remove_watermarks, watermarks, WatermarkInfo};
 
 static INIT: Once = Once::new();
@@ -368,6 +373,96 @@ mod tests {
             let restored = watermarks(&page);
             assert_eq!(restored.len(), 1);
             assert_eq!(restored[0].guid, definition.id);
+        }
+    }
+
+    #[test]
+    fn p3_text_edit_extract_mutate_writeback_and_reopen_round_trip() {
+        let runtime = PdfiumRuntime::init();
+        let doc = runtime
+            .open_document(&fixture())
+            .unwrap_or_else(|e| panic!("open fixture: {e}"));
+
+        // Phase 1: extract from real PDF objects. The model must be safe to
+        // carry across the actor boundary and internally order-isomorphic.
+        let before = {
+            let page = doc.page(PageId(0)).expect("load page");
+            extract_text_model(&page).expect("extract text model")
+        };
+        assert!(before.is_order_isomorphic());
+        assert!(!before.characters.is_empty(), "fixture has text objects");
+        assert!(!before.semantic_string().trim().is_empty());
+
+        // Phase 2: simulate a text edit by replacing the first glyph's raw
+        // charcode. Semantic text is updated too, so re-extraction sees it.
+        let mut after = before.clone();
+        let replacement = if before.characters[0].char_code == b'X' as u32 {
+            b'Y' as u32
+        } else {
+            b'X' as u32
+        };
+        after.characters[0].char_code = replacement;
+        after.characters[0].semantic_text =
+            char::from_u32(replacement).unwrap().to_string();
+        assert!(after.is_order_isomorphic());
+
+        // Phase 3: write back and regenerate content on the same page handle.
+        // PDFium reparses page objects on FPDF_LoadPage, so a separate
+        // flush would discard the in-memory edit.
+        {
+            let page = doc.page(PageId(0)).expect("load page");
+            apply_text_model_and_generate_content(&page, &after)
+                .expect("apply text model and generate content");
+            let reread = extract_text_model(&page).expect("re-extract");
+            assert!(
+                reread.is_order_isomorphic(),
+                "write-back must preserve order isomorphism"
+            );
+            assert_eq!(reread.characters[0].char_code, replacement);
+            assert_eq!(
+                reread.semantic_string().chars().next(),
+                char::from_u32(replacement)
+            );
+        }
+
+        // Phase 4: save, reopen, and verify persistence on disk.
+        let mut editor = DocumentEditor::new(doc);
+        editor.mark_content_dirty(0);
+        let temp = tempfile::tempdir().expect("temp dir");
+        let saved = temp.path().join("text-edit.pdf");
+        editor
+            .commit_sessions_then_save(&saved, Vec::new())
+            .unwrap_or_else(|e| panic!("save after text edit: {e}"));
+        let reopened = runtime
+            .open_document(&saved)
+            .unwrap_or_else(|e| panic!("reopen text-edit.pdf: {e}"));
+        {
+            let page = reopened.page(PageId(0)).expect("page in saved PDF");
+            let persisted = extract_text_model(&page).expect("extract saved model");
+            assert_eq!(persisted.characters[0].char_code, replacement);
+        }
+        drop(reopened);
+
+        // Phase 5: undo restores the original model through the typed
+        // command, then redo reapplies the edit.
+        let snapshot = TextEditSnapshot {
+            page: PageId(0),
+            before,
+            after,
+        };
+        let (undo, redo) = snapshot.commands();
+        editor.register_undo(undo, redo);
+        editor.undo().expect("undo text edit");
+        {
+            let page = editor.document().page(PageId(0)).expect("page");
+            let restored = extract_text_model(&page).expect("extract after undo");
+            assert_ne!(restored.characters[0].char_code, replacement);
+        }
+        editor.redo().expect("redo text edit");
+        {
+            let page = editor.document().page(PageId(0)).expect("page");
+            let restored = extract_text_model(&page).expect("extract after redo");
+            assert_eq!(restored.characters[0].char_code, replacement);
         }
     }
 

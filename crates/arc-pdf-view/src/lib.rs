@@ -5,10 +5,12 @@ mod annotation_layer;
 mod navigation;
 mod page_view;
 mod pdf_view;
+mod text_edit_session;
 mod tool_state;
 
 pub use annotation_layer::{AnnotationLayerKey, AnnotationLayerSnapshot, AnnotationRepresentation, AnnotationSelection};
 pub use navigation::{NavigationEvent, NavigationPanel, NavigationPanelController};
 pub use page_view::PageView;
 pub use pdf_view::{AnnotationSelected, PdfView};
+pub use text_edit_session::TextEditSession;
 pub use tool_state::{ActiveSession, SwitchReceipt, ToolKind, ToolState, WorkMode};

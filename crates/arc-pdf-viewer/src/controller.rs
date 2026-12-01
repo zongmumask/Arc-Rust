@@ -19,10 +19,10 @@ mod toolbar;
 
 use self::page_state::PageState;
 use crate::actor::PdfiumActor;
-use crate::cache::PreviewCache;
+use crate::cache::{PreviewCache, PreviewKey};
 use crate::geometry::{page_frame, BOTTOM_INSET_PT, PAGE_MARGIN_PT, PageFrame};
-use arc_pdf_core::{Rect, Size as PdfSize};
-use arc_pdf_render::Viewport;
+use arc_pdf_core::{ContentGeneration, PageId, Rect, Size as PdfSize};
+use arc_pdf_render::{RenderFlags, ScaleBucket, Viewport};
 use gpui::prelude::*;
 use gpui::*;
 use std::collections::HashMap;
@@ -50,6 +50,8 @@ pub struct PdfViewController {
     focus: FocusHandle,
     removal_task: Option<Task<()>>,
     loading: bool,
+    content_generation: ContentGeneration,
+    render_flags: RenderFlags,
 }
 
 impl ReaderState for PdfViewController {
@@ -77,7 +79,28 @@ impl PdfViewController {
             focus: cx.focus_handle(),
             removal_task: None,
             loading: false,
+            content_generation: ContentGeneration::default(),
+            render_flags: RenderFlags::default(),
         }
+    }
+
+    /// Advance the generation when an edit changes rendered content. Stale
+    /// keys remain in the cache only until the next budget eviction; they can
+    /// never be served because the generation is part of every key.
+    pub fn set_content_generation(&mut self, generation: ContentGeneration, cx: &mut Context<Self>) {
+        if self.content_generation == generation {
+            return;
+        }
+        self.content_generation = generation;
+        self.preview_cache.retain_generation(generation);
+        for state in self.pages.values_mut() {
+            state.preview = None;
+            state.preview_guard = None;
+            state.in_flight_preview = false;
+            state.tiles.clear();
+            state.tile_guards.clear();
+        }
+        cx.notify();
     }
 
     pub fn zoom_in(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -118,6 +141,7 @@ impl PdfViewController {
             if let Some(this) = this.upgrade() {
                 _cx.update_entity(&this, |this, cx| {
                     this.page_sizes = info.page_sizes;
+                    this.set_content_generation(info.generation, cx);
                     this.rebuild_frames();
                     cx.notify();
                 });
@@ -149,9 +173,21 @@ impl PdfViewController {
             self.pages.entry(*index).or_default();
             let frame = self.page_frames[*index];
             let scale = preview::scale_for(frame.size_pt.width, frame.size_pt.height);
+            let key = PreviewKey::new(
+                PageId(*index as u32),
+                ScaleBucket::from_scale(scale),
+                self.render_flags,
+                self.content_generation,
+            );
+            if let Some(bytes) = self.preview_cache.compressed(&key).map(<[u8]>::to_vec) {
+                if let Some(image) = preview::decode_preview(&bytes) {
+                    self.pages.get_mut(index).unwrap().preview = Some(image);
+                }
+            }
             preview::request_preview(
                 *index,
                 scale,
+                key,
                 self.actor.clone(),
                 window,
                 cx,

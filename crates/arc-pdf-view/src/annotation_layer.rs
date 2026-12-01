@@ -7,6 +7,7 @@
 
 use arc_pdf_core::{PageId, Rect};
 use arc_pdf_engine::AnnotationSubtype;
+use arc_pdf_render::ScaleBucket;
 
 /// Stable identity for an annotation, independent of display order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -57,11 +58,11 @@ impl AnnotationRepresentation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AnnotationLayerKey {
     pub selection: AnnotationSelection,
-    pub scale_bucket: u32,
+    pub scale_bucket: ScaleBucket,
 }
 
 impl AnnotationLayerKey {
-    pub fn new(selection: AnnotationSelection, scale_bucket: u32) -> Self {
+    pub fn new(selection: AnnotationSelection, scale_bucket: ScaleBucket) -> Self {
         Self {
             selection,
             scale_bucket,
@@ -100,12 +101,42 @@ mod tests {
             index: 5,
         };
         assert_eq!(
-            AnnotationLayerKey::new(selection, 3),
-            AnnotationLayerKey::new(selection, 3)
+            AnnotationLayerKey::new(selection, ScaleBucket(3)),
+            AnnotationLayerKey::new(selection, ScaleBucket(3))
         );
         assert_ne!(
-            AnnotationLayerKey::new(selection, 3),
-            AnnotationLayerKey::new(selection, 4)
+            AnnotationLayerKey::new(selection, ScaleBucket(3)),
+            AnnotationLayerKey::new(selection, ScaleBucket(4))
         );
+    }
+
+    #[test]
+    fn bitmap_only_layers_exclude_ink_and_shapes() {
+        // Ink and shapes are vector representations; the raster actor must not
+        // be asked for their AP. Markup and widgets use the bitmap path.
+        for subtype in [
+            AnnotationSubtype::Ink,
+            AnnotationSubtype::Square,
+            AnnotationSubtype::Circle,
+            AnnotationSubtype::Line,
+            AnnotationSubtype::Polygon,
+            AnnotationSubtype::PolyLine,
+        ] {
+            assert_eq!(
+                AnnotationRepresentation::for_subtype(subtype, false),
+                AnnotationRepresentation::Vector
+            );
+        }
+        for subtype in [
+            AnnotationSubtype::Highlight,
+            AnnotationSubtype::Stamp,
+            AnnotationSubtype::Widget,
+            AnnotationSubtype::FreeText,
+        ] {
+            assert_eq!(
+                AnnotationRepresentation::for_subtype(subtype, false),
+                AnnotationRepresentation::Bitmap
+            );
+        }
     }
 }
