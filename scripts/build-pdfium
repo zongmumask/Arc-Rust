@@ -442,6 +442,10 @@ def git_dirty_files(source_dir: Path) -> list[str]:
 
 
 def main() -> int:
+    if sys.platform.startswith("win"):
+        # Use the runner's installed Visual Studio / Windows SDK instead of
+        # downloading a specific Chromium toolchain during gn gen.
+        os.environ.setdefault("DEPOT_TOOLS_WIN_TOOLCHAIN", "0")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--list-targets", action="store_true")
     parser.add_argument("--target", help="target name from pdfium-revision.toml")
