@@ -1,29 +1,49 @@
 name: CI
 
 on:
+  # TEMPORARY (until cross-platform builds are proven): every push triggers
+  # the full Windows/Linux/macOS PDFium build matrix.
   push:
   pull_request:
+  # Full PDFium builds run monthly and on demand; they are expensive and only
+  # needed when the pinned revision changes.
+  schedule:
+    - cron: '0 0 1 * *'   # 1st of each month, 00:00 UTC (08:00 Beijing)
   workflow_dispatch:
+    inputs:
+      mode:
+        description: 'What to run'
+        type: choice
+        default: 'build-pdfium'
+        options:
+          - build-pdfium      # full PDFium build for all targets + Rust gates
+          - rust-gates-only   # skip PDFium rebuild
 
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  p0-gate:
-    name: P0 compile + smoke gate (macos_arm64)
-    runs-on: macos-15
-    env:
-      # Rust FFI build scripts default to macos_arm64; make it explicit here.
-      ARCPDF_PDFIUM_TARGET: macos_arm64
+  # Lightweight gate on every push/PR: validates scripts and Rust crates that
+  # do not need a PDFium artifact. Full PDFium builds run only on schedule or
+  # manual dispatch (see pdfium-artifacts below).
+  source-gate:
+    name: Source checks (no PDFium build)
+    runs-on: ubuntu-22.04
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      # dtolnay/rust-toolchain with no inputs installs from rust-toolchain.toml
-      # (channel 1.100.0, component clippy). Fail loudly if that ever changes.
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.100.0'
+          components: clippy
 
       - name: Verify pinned toolchain
         run: |
@@ -31,39 +51,20 @@ jobs:
           cargo clippy --version
           rustc --version | grep -q '1.100.0'
 
-      - name: Install PDFium build tools
+      - name: Validate build scripts and all target plans
         run: |
-          brew install gn ninja python@3.12
-          echo "$(brew --prefix python@3.12)/libexec/bin" >> "$GITHUB_PATH"
+          sh -n scripts/check.sh
+          python3 -m py_compile tools/check-pdfium-manifest.py
+          for target in $(python3 scripts/build-pdfium --list-targets | awk '$2=="implemented"{print $1}'); do
+            python3 scripts/build-pdfium --target "$target" --dry-run >/dev/null
+            echo "plan OK: $target"
+          done
 
-      - name: Check development prerequisites
-        run: scripts/setup-dev.sh
-
-      # Plan check only: needs neither gn/ninja nor a PDFium checkout.
-      - name: Check PDFium build plan (dry run)
-        run: scripts/build-pdfium --target macos_arm64 --dry-run
-
-      # Artifacts/pdfium and build/pdfium are gitignored. Cache only to speed up
-      # the real build; the gate still syncs and builds every run.
-      - name: Restore PDFium source/artifact cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            build/depot_tools
-            build/pdfium
-            artifacts/pdfium
-          key: ${{ runner.os }}-pdfium-${{ hashFiles('pdfium/pdfium-revision.toml', 'scripts/build-pdfium') }}
-
-      - name: Sync pinned PDFium source
-        run: scripts/build-pdfium sync
-
-      - name: Build PDFium macos_arm64 artifact
-        run: scripts/build-pdfium --target macos_arm64
-
-      # Verifies the artifact, then cargo check, full cargo test suite, the
-      # explicit open -> render/extract -> close smoke test, and clippy.
-      - name: Run P0 check gate
-        run: scripts/check.sh
+      - name: Check PDFium-free crates
+        run: |
+          cargo check -p arc-pdf-core --locked
+          cargo test -p arc-pdf-core --locked
+          cargo clippy -p arc-pdf-core --all-targets --locked -- -D warnings
 
   # Per-OS full PDFium builds. PDFium GN toolchains are host-specific
   # (validate_host_for_target in scripts/build-pdfium), so each target runs on
@@ -179,6 +180,9 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.100.0'
+          components: clippy
 
       - name: Set up Python
         uses: actions/setup-python@v5
