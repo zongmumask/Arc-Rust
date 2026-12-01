@@ -149,7 +149,12 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: pdfium-${{ matrix.target }}
-          path: artifacts/pdfium/${{ matrix.target }}
+          path: |
+            artifacts/pdfium/${{ matrix.target }}/*.a
+            artifacts/pdfium/${{ matrix.target }}/*.lib
+            artifacts/pdfium/${{ matrix.target }}/include
+            artifacts/pdfium/${{ matrix.target }}/internal_headers
+            artifacts/pdfium/${{ matrix.target }}/manifest.json
           retention-days: 14
           if-no-files-found: error
 
