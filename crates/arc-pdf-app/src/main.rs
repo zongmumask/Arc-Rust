@@ -18,11 +18,21 @@ fn main() {
     app.run(move |cx: &mut App| {
         // Global PDF actions: key bindings dispatch into PdfWindow's
         // on_action listeners; the window key handler remains a fallback.
-        let save_key = if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" };
+        let save_key = if cfg!(target_os = "macos") {
+            "cmd-s"
+        } else {
+            "ctrl-s"
+        };
         cx.bind_keys([
             KeyBinding::new(save_key, Save, None),
             KeyBinding::new("escape", CancelTool, Some("pdf")),
         ]);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                open_library(cx);
+            }
+        })
+        .detach();
         if let Some(path) = initial_pdf.clone() {
             open_pdf_window(path, cx);
         } else {

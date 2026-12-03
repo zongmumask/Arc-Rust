@@ -9,8 +9,11 @@ use std::path::PathBuf;
 
 use crate::pdf::PdfWindow;
 use crate::style::{
-    action_button, small_shadow, BOTTOM_BAR_HEIGHT, BROWSER_MIN, CARD_GAP, CARD_HEIGHT, CARD_WIDTH,
-    CONTENT_MARGIN, PLACEHOLDER_SVG, SIDEBAR_MAX, SIDEBAR_MIN, SIDEBAR_WIDTH, TOOLBAR_HEIGHT,
+    small_shadow, toolbar_icon_button, BROWSER_MIN, CARD_GAP, CARD_HEIGHT, CARD_WIDTH,
+    CONTENT_MARGIN, LIBRARY_FOLDER_SVG, LIBRARY_RECENT_SVG, LIBRARY_SEARCH_SVG, LIBRARY_SIDEBAR_SVG,
+    LIBRARY_SORT_SVG, LIBRARY_STARRED_SVG, LIST_BULLET_SVG, MODE_PAGES_SVG, PLACEHOLDER_SVG,
+    SIDEBAR_MAX, SIDEBAR_MIN, SIDEBAR_WIDTH, STAR_FILL_SVG, STAR_SVG, TOOLBAR_HEIGHT,
+    TOOLS_BATCH_SVG,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -22,7 +25,7 @@ enum LibrarySource {
 impl LibrarySource {
     fn title(self) -> &'static str {
         match self {
-            Self::Recent => "Recently Opened",
+            Self::Recent => "Recents",
             Self::Starred => "Starred",
         }
     }
@@ -127,11 +130,13 @@ impl LibraryWindow {
 
     fn select_source(&mut self, source: LibrarySource, cx: &mut Context<Self>) {
         self.source = source;
+        self.sort_menu_open = false;
         cx.notify();
     }
 
     fn toggle_sidebar(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
+        self.sort_menu_open = false;
         cx.notify();
     }
 
@@ -140,6 +145,7 @@ impl LibraryWindow {
             ViewStyle::Gallery => ViewStyle::List,
             ViewStyle::List => ViewStyle::Gallery,
         };
+        self.sort_menu_open = false;
         cx.notify();
     }
 
@@ -149,6 +155,7 @@ impl LibraryWindow {
     }
 
     fn open_pdf(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.sort_menu_open = false;
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -156,20 +163,34 @@ impl LibraryWindow {
             prompt: Some("Choose a File".into()),
             extensions: Some(vec!["pdf".into()]),
         });
-        cx.spawn_in(window, async move |_, cx| {
+        let current_window = window.window_handle();
+        cx.spawn(async move |_, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 if let Some(path) = paths.into_iter().next() {
-                    cx.update(|_, app| {
+                    cx.update(|app| {
+                        let _ = current_window.update(app, |_, window, _| {
+                            window.remove_window();
+                        });
                         app.open_window(WindowOptions::default(), |_window, cx| {
                             cx.new(|cx| PdfWindow::new(path.clone(), cx))
                         })
                         .ok();
-                    })?;
+                    });
                 }
             }
             Ok::<(), gpui::private::anyhow::Error>(())
         })
         .detach();
+    }
+
+    fn open_document(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.sort_menu_open = false;
+        self.add_document(path.clone());
+        window.remove_window();
+        cx.open_window(WindowOptions::default(), |_window, cx| {
+            cx.new(|cx| PdfWindow::new(path.clone(), cx))
+        })
+        .ok();
     }
 
     fn is_dark(&self) -> bool {
@@ -218,10 +239,12 @@ impl LibraryWindow {
         entries
     }
 
+    fn icon_tinted(icon: &'static [u8], color: impl Into<Hsla>, size: Pixels) -> Svg {
+        svg().data(icon).size(size).text_color(color.into())
+    }
+
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let dark = self.is_dark();
-        // The native NSGlassEffectView sits behind GPUI on macOS 26+; a
-        // translucent fill keeps the sidebar distinct on older systems.
         #[cfg(target_os = "macos")]
         let sidebar_bg = if crate::native_sidebar::NativeSidebarGlass::supported() {
             hsla(0.0, 0.0, 0.0, 0.0)
@@ -231,8 +254,8 @@ impl LibraryWindow {
         #[cfg(not(target_os = "macos"))]
         let sidebar_bg = if dark { rgb(0x232325) } else { rgb(0xECECEE) };
         let fg = if dark { rgb(0xE7E7E7) } else { rgb(0x1D1D1F) };
-        let muted = if dark { rgb(0x98989D) } else { rgb(0x6E6E73) };
-        let accent = if dark { rgb(0x0A84FF) } else { rgb(0x007AFF) };
+        let muted: Hsla = if dark { rgb(0x98989D).into() } else { rgb(0x6E6E73).into() };
+        let accent: Hsla = if dark { rgb(0x0A84FF).into() } else { rgb(0x007AFF).into() };
         let selected_bg = if dark {
             hsla(0.60, 0.95, 0.55, 0.15)
         } else {
@@ -241,21 +264,26 @@ impl LibraryWindow {
         let starred_count = self.entries.iter().filter(|entry| entry.starred).count();
 
         let mut rows = Vec::new();
-        for (source, label, count, id) in [
+        for (source, label, count, id, icon) in [
             (
                 LibrarySource::Recent,
-                "Recent",
+                "Recents",
                 self.entries.len(),
                 "library-source-recent",
+                LIBRARY_RECENT_SVG,
             ),
             (
                 LibrarySource::Starred,
                 "Starred",
                 starred_count,
                 "library-source-starred",
+                LIBRARY_STARRED_SVG,
             ),
         ] {
             let selected = self.source == source;
+            let icon_color = if selected { accent } else { muted };
+            let text_color = if selected { accent } else { fg.into() };
+            let count_color = if selected { accent } else { muted };
             rows.push(
                 div()
                     .id(id)
@@ -267,28 +295,16 @@ impl LibraryWindow {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .text_size(px(13.))
-                    .when(selected, |d| {
-                        d.bg(selected_bg)
-                            .text_color(accent)
-                            .font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .when(!selected, |d| d.text_color(fg))
-                    .child(
-                        div().w(px(16.)).flex_none().text_center().child(
-                            if source == LibrarySource::Recent {
-                                "◷"
-                            } else {
-                                "★"
-                            }
-                            .to_string(),
-                        ),
-                    )
+                    .text_color(text_color)
+                    .when(selected, |d| d.bg(selected_bg).font_weight(FontWeight::SEMIBOLD))
+                    .when(!selected, |d| d.hover(|s| s.bg(hsla(0., 0., 0., 0.06))))
+                    .child(Self::icon_tinted(icon, icon_color, px(16.)))
                     .child(div().flex_1().child(label.to_string()))
                     .when(count > 0, |d| {
                         d.child(
                             div()
                                 .text_size(px(12.))
-                                .text_color(if selected { accent } else { muted })
+                                .text_color(count_color)
                                 .child(count.to_string()),
                         )
                     })
@@ -305,28 +321,29 @@ impl LibraryWindow {
             .flex_none()
             .bg(sidebar_bg)
             .text_color(fg)
+            // quiet-md keeps the collapse button in the sidebar header, clear
+            // of the traffic lights, so the pane's title can sit by the split.
+            .child(
+                div()
+                    .h(TOOLBAR_HEIGHT)
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .pl(px(92.))
+                    .pr(px(10.))
+                    .child(
+                        toolbar_icon_button("library-sidebar-collapse", LIBRARY_SIDEBAR_SVG, dark)
+                            .text_color(Hsla::from(fg))
+                            .on_click(cx.listener(Self::toggle_sidebar)),
+                    ),
+            )
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .pt(px(52.))
+                    .pt(px(4.))
                     .px(px(10.))
-                    .child(
-                        div()
-                            .id("library-sidebar-toggle")
-                            .h(px(26.))
-                            .flex()
-                            .items_center()
-                            .px(px(4.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .text_size(px(12.))
-                            .text_color(muted)
-                            .hover(|d| d.bg(hsla(0.0, 0.0, 0.0, 0.06)))
-                            .child("‹  Hide Sidebar")
-                            .on_click(cx.listener(Self::toggle_sidebar)),
-                    )
                     .children(rows),
             )
     }
@@ -334,42 +351,75 @@ impl LibraryWindow {
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let dark = self.is_dark();
         let fg = if dark { rgb(0xE7E7E7) } else { rgb(0x1D1D1F) };
-        let toolbar_bg = if dark { rgb(0x242426) } else { rgb(0xF2F2F2) };
+        let muted: Hsla = if dark { rgb(0x98989D).into() } else { rgb(0x6E6E73).into() };
         let border = if dark { rgb(0x3B3B3D) } else { rgb(0xD6D6D8) };
+        let icon_color: Hsla = fg.into();
+        let view_style_icon = if self.style == ViewStyle::Gallery {
+            MODE_PAGES_SVG
+        } else {
+            LIST_BULLET_SVG
+        };
 
+        // Like quiet-md's top bar: no fill of its own and no hairline below.
+        // The header shares the browser pane's surface, so the area left of the
+        // title cannot show a separate colour block over the native glass.
         div()
             .h(TOOLBAR_HEIGHT)
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(10.))
-            .px(px(14.))
-            .bg(toolbar_bg)
-            .border_b_1()
-            .border_color(border)
+            .gap(px(8.))
+            .px(px(10.))
             .text_color(fg)
+            .when(!self.sidebar_open, |d| {
+                d.child(
+                    toolbar_icon_button("library-sidebar-toggle", LIBRARY_SIDEBAR_SVG, dark)
+                        .text_color(icon_color)
+                        .on_click(cx.listener(Self::toggle_sidebar)),
+                )
+            })
             .child(
                 div()
+                    .when(!self.sidebar_open, |d| d.pl(px(8.)))
                     .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.source.title().to_string()),
             )
             .child(div().flex_1())
             .child(
+                toolbar_icon_button("library-open-file", LIBRARY_FOLDER_SVG, dark)
+                    .text_color(icon_color)
+                    .on_click(cx.listener(Self::open_pdf)),
+            )
+            .child(
                 div()
                     .relative()
                     .child(
-                        action_button("library-sort", "Sort ▾")
-                            .border_color(border)
+                        toolbar_icon_button("library-sort", LIBRARY_SORT_SVG, dark)
+                            .text_color(icon_color)
                             .on_click(cx.listener(Self::toggle_sort_menu)),
                     )
                     .when(self.sort_menu_open, |d| {
-                        d.child(
+                        d.child(deferred(
+                            div()
+                                .id("library-sort-dismiss")
+                                .absolute()
+                                .top(px(0.))
+                                .left(px(0.))
+                                .size(px(0.))
+                                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                    if this.sort_menu_open {
+                                        this.sort_menu_open = false;
+                                        cx.notify();
+                                    }
+                                })),
+                        ))
+                        .child(
                             div()
                                 .absolute()
                                 .top(px(32.))
                                 .right(px(0.))
-                                .w(px(160.))
+                                .w(px(180.))
                                 .flex()
                                 .flex_col()
                                 .p(px(4.))
@@ -378,7 +428,9 @@ impl LibraryWindow {
                                 .border_1()
                                 .border_color(border)
                                 .shadow(small_shadow())
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .children(SortOption::ALL.into_iter().map(|option| {
+                                    let selected = self.sort == option;
                                     div()
                                         .id(ElementId::Name(
                                             format!("library-sort-{:?}", option).into(),
@@ -389,11 +441,11 @@ impl LibraryWindow {
                                         .px(px(8.))
                                         .rounded(px(4.))
                                         .cursor_pointer()
-                                        .child(
-                                            if self.sort == option { "✓ " } else { "   " }
-                                                .to_string(),
-                                        )
+                                        .text_size(px(13.))
+                                        .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
+                                        .child(if selected { "✓ " } else { "   " }.to_string())
                                         .child(option.title().to_string())
+                                        .hover(|d| d.bg(hsla(0., 0., 0., 0.06)))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.sort = option;
                                             this.sort_menu_open = false;
@@ -405,29 +457,25 @@ impl LibraryWindow {
                     }),
             )
             .child(
-                action_button(
-                    "library-view-style",
-                    if self.style == ViewStyle::Gallery {
-                        "☷"
-                    } else {
-                        "☰"
-                    },
-                )
-                .border_color(border)
-                .on_click(cx.listener(Self::toggle_style)),
+                toolbar_icon_button("library-view-style", view_style_icon, dark)
+                    .text_color(icon_color)
+                    .on_click(cx.listener(Self::toggle_style)),
             )
             .child(
                 div()
                     .id("library-search")
                     .w(px(180.))
-                    .h(px(26.))
+                    .h(px(28.))
                     .flex()
                     .items_center()
+                    .gap(px(6.))
                     .px(px(8.))
                     .rounded(px(6.))
                     .border_1()
                     .border_color(border)
                     .text_size(px(12.))
+                    .text_color(muted)
+                    .child(Self::icon_tinted(LIBRARY_SEARCH_SVG, muted, px(14.)))
                     .child(if self.search.is_empty() {
                         "Search Documents".to_string()
                     } else {
@@ -439,22 +487,31 @@ impl LibraryWindow {
     fn render_card(&self, entry: &RecentEntry, cx: &mut Context<Self>) -> impl IntoElement {
         let dark = self.is_dark();
         let fg = if dark { rgb(0xE7E7E7) } else { rgb(0x1D1D1F) };
-        let muted = if dark { rgb(0x98989D) } else { rgb(0x6E6E73) };
+        let muted: Hsla = if dark { rgb(0x98989D).into() } else { rgb(0x6E6E73).into() };
         let surface = if dark { rgb(0x2C2C2E) } else { rgb(0xFFFFFF) };
         let border = if dark { rgb(0x3B3B3D) } else { rgb(0xD6D6D8) };
-        let accent = if dark { rgb(0x0A84FF) } else { rgb(0x007AFF) };
+        let accent: Hsla = if dark { rgb(0x0A84FF).into() } else { rgb(0x007AFF).into() };
         let name = entry
             .path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("Untitled")
             .to_string();
-        let path = entry.path.clone();
+        let open_path = entry.path.clone();
+        let star_path = entry.path.clone();
         let size = std::fs::metadata(&entry.path)
-            .map(|m| format!("{} KB", m.len() / 1024))
-            .unwrap_or_else(|_| "Unknown Size".to_string());
+            .map(|m| {
+                let bytes = m.len();
+                if bytes >= 1024 * 1024 {
+                    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+                } else {
+                    format!("{} KB", bytes / 1024)
+                }
+            })
+            .unwrap_or_else(|_| "Unknow size".to_string());
 
         div()
+            .id(ElementId::Name(format!("library-card-{}", open_path.display()).into()))
             .w(CARD_WIDTH)
             .h(CARD_HEIGHT)
             .flex_none()
@@ -463,6 +520,7 @@ impl LibraryWindow {
             .border_1()
             .border_color(border)
             .shadow(small_shadow())
+            .cursor_pointer()
             .child(
                 div()
                     .h(px(210.))
@@ -473,7 +531,7 @@ impl LibraryWindow {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(svg().data(PLACEHOLDER_SVG).size(px(72.)).text_color(muted)),
+                    .child(Self::icon_tinted(PLACEHOLDER_SVG, muted, px(72.))),
             )
             .child(
                 div()
@@ -499,17 +557,20 @@ impl LibraryWindow {
                     .child(div().flex_1())
                     .child(
                         div()
-                            .id(ElementId::Name(format!("star-{}", path.display()).into()))
+                            .id(ElementId::Name(format!("star-{}", star_path.display()).into()))
                             .w(px(24.))
                             .h(px(24.))
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .text_color(if entry.starred { accent } else { muted })
-                            .child(if entry.starred { "★" } else { "☆" }.to_string())
+                            .child(Self::icon_tinted(
+                                if entry.starred { STAR_FILL_SVG } else { STAR_SVG },
+                                if entry.starred { accent } else { muted },
+                                px(14.),
+                            ))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let path = path.clone();
+                                let path = star_path.clone();
                                 if let Some(entry) =
                                     this.entries.iter_mut().find(|e| e.path == path)
                                 {
@@ -519,14 +580,16 @@ impl LibraryWindow {
                             })),
                     ),
             )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_document(open_path.clone(), window, cx);
+            }))
     }
 
     fn render_browser(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let dark = self.is_dark();
-        let bg = if dark { rgb(0x1C1C1E) } else { rgb(0xF7F7F7) };
         let fg = if dark { rgb(0xE7E7E7) } else { rgb(0x1D1D1F) };
-        let muted = if dark { rgb(0x98989D) } else { rgb(0x6E6E73) };
-        let border = if dark { rgb(0x3B3B3D) } else { rgb(0xD6D6D8) };
+        let muted: Hsla = if dark { rgb(0x98989D).into() } else { rgb(0x6E6E73).into() };
+        let accent: Hsla = if dark { rgb(0x0A84FF).into() } else { rgb(0x007AFF).into() };
         let entries = self.visible_entries();
 
         let content = if entries.is_empty() {
@@ -535,7 +598,7 @@ impl LibraryWindow {
             } else if self.source == LibrarySource::Starred {
                 "No starred files".to_string()
             } else {
-                "No recently opened files".to_string()
+                "No Recents".to_string()
             };
             div()
                 .flex_1()
@@ -567,19 +630,55 @@ impl LibraryWindow {
                         .and_then(|n| n.to_str())
                         .unwrap_or("Untitled")
                         .to_string();
+                    let open_path = entry.path.clone();
+                    let star_path = entry.path.clone();
+                    let size = std::fs::metadata(&entry.path)
+                        .map(|m| {
+                            let bytes = m.len();
+                            if bytes >= 1024 * 1024 {
+                                format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+                            } else {
+                                format!("{} KB", bytes / 1024)
+                            }
+                        })
+                        .unwrap_or_else(|_| "Unknow size".to_string());
                     div()
+                        .id(ElementId::Name(format!("library-list-{}", open_path.display()).into()))
                         .h(px(56.))
                         .flex()
                         .items_center()
                         .gap(px(8.))
                         .px(px(6.))
                         .rounded(px(4.))
+                        .cursor_pointer()
                         .text_size(px(13.))
                         .text_color(fg)
                         .hover(|d| d.bg(if dark { rgb(0x2C2C2E) } else { rgb(0xE5E5EA) }))
-                        .child(svg().data(PLACEHOLDER_SVG).size(px(40.)).text_color(muted))
-                        .when(entry.starred, |d| d.child("★"))
-                        .child(div().flex_1().child(name))
+                        .child(Self::icon_tinted(PLACEHOLDER_SVG, muted, px(40.)))
+                        .child(
+                            div()
+                                .id(ElementId::Name(format!("star-list-{}", star_path.display()).into()))
+                                .w(px(20.))
+                                .h(px(20.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(Self::icon_tinted(
+                                    if entry.starred { STAR_FILL_SVG } else { STAR_SVG },
+                                    if entry.starred { accent } else { muted },
+                                    px(14.),
+                                ))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let path = star_path.clone();
+                                    if let Some(entry) =
+                                        this.entries.iter_mut().find(|e| e.path == path)
+                                    {
+                                        entry.starred = !entry.starred;
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .child(div().flex_1().min_w_0().child(name))
                         .child(
                             div()
                                 .w(px(80.))
@@ -588,6 +687,17 @@ impl LibraryWindow {
                                 .text_color(muted)
                                 .child("1/1"),
                         )
+                        .child(
+                            div()
+                                .w(px(80.))
+                                .text_right()
+                                .text_size(px(12.))
+                                .text_color(muted)
+                                .child(size),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_document(open_path.clone(), window, cx);
+                        }))
                         .into_any_element()
                 }))
                 .into_any_element()
@@ -599,27 +709,8 @@ impl LibraryWindow {
             .h_full()
             .flex()
             .flex_col()
-            .bg(bg)
             .text_color(fg)
             .child(content)
-            .child(
-                div()
-                    .h(BOTTOM_BAR_HEIGHT)
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(12.))
-                    .px(px(24.))
-                    .border_t_1()
-                    .border_color(border)
-                    .child(action_button("library-tools", "Tools").border_color(border))
-                    .child(
-                        action_button("library-open-file", "Open File")
-                            .border_color(border)
-                            .on_click(cx.listener(Self::open_pdf)),
-                    ),
-            )
     }
 }
 
@@ -644,9 +735,11 @@ impl Render for LibraryWindow {
             dark,
         );
 
-        // quiet-md app.rs: the sidebar spans the full window height (including
-        // the title bar); the top bar belongs only to the right pane, with a
-        // left inset that clears the traffic lights when the sidebar is hidden.
+        let muted: Hsla = if dark { rgb(0x98989D).into() } else { rgb(0x6E6E73).into() };
+        // One opaque plane under the header and the browser, as quiet-md's note
+        // plane: the glass underlap no longer shows through beside the title.
+        let pane_bg = if dark { rgb(0x1C1C1E) } else { rgb(0xF7F7F7) };
+
         let right_pane = div()
             .relative()
             .flex_1()
@@ -654,11 +747,12 @@ impl Render for LibraryWindow {
             .h_full()
             .flex()
             .flex_col()
+            .bg(pane_bg)
             .child(
                 div()
                     .h(TOOLBAR_HEIGHT)
                     .flex_none()
-                    .pl(if self.sidebar_open { px(18.) } else { px(92.) })
+                    .pl(if self.sidebar_open { px(10.) } else { px(92.) })
                     .child(self.render_toolbar(cx)),
             )
             .child(self.render_browser(cx));
@@ -671,10 +765,35 @@ impl Render for LibraryWindow {
             .size_full()
             .flex()
             .flex_row()
-            // Transparent so the native glass beneath the GPUI surface is visible.
             .bg(hsla(0.0, 0.0, 0.0, 0.0))
             .when(self.sidebar_open, |d| d.child(self.render_sidebar(cx)))
             .child(right_pane);
+
+        if self.sidebar_open {
+            let (batch_bg, batch_fg, batch_hover_bg): (Hsla, Hsla, Hsla) =
+                (hsla(0., 0., 0., 0.0), muted, hsla(0., 0., 0., 0.06));
+            root = root.child(
+                div()
+                    .id("library-batch-tools")
+                    .absolute()
+                    .left(px(10.))
+                    .bottom(px(8.))
+                    .w(self.sidebar_width - px(20.))
+                    .h(px(30.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(10.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .bg(batch_bg)
+                    .text_color(batch_fg)
+                    .text_size(px(13.))
+                    .hover(move |s| s.bg(batch_hover_bg))
+                    .child(Self::icon_tinted(TOOLS_BATCH_SVG, batch_fg, px(16.)))
+                    .child("Tools".to_string()),
+            );
+        }
 
         if self.sidebar_open {
             root = root.child(
