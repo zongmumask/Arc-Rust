@@ -1,12 +1,9 @@
 name: CI
 
 on:
-  # TEMPORARY (until cross-platform builds are proven): every push triggers
-  # the full Windows/Linux/macOS PDFium build matrix.
+  # Lightweight source checks run on every push/PR; PDFium builds are monthly/on-demand.
   push:
   pull_request:
-  # Full PDFium builds run monthly and on demand; they are expensive and only
-  # needed when the pinned revision changes.
   schedule:
     - cron: '0 0 1 * *'   # 1st of each month, 00:00 UTC (08:00 Beijing)
   workflow_dispatch:
@@ -71,6 +68,7 @@ jobs:
   # its own runner. Artifacts are uploaded for downstream compile gates.
   pdfium-artifacts:
     name: Build PDFium (${{ matrix.target }})
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'build-pdfium')
     runs-on: ${{ matrix.os }}
     env:
       PYTHONIOENCODING: utf-8
@@ -78,9 +76,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # TEMPORARY: validate one platform at a time (Windows second).
+          - os: macos-15
+            target: macos_arm64
           - os: windows-2022
             target: windows_x86_64
+          - os: ubuntu-22.04
+            target: linux_x86_64
+          - os: ubuntu-22.04
+            target: linux_arm64
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -168,7 +171,7 @@ jobs:
   cross-platform-check:
     name: Rust compile gate (${{ matrix.target }})
     needs: pdfium-artifacts
-    if: false  # TEMPORARY: disabled while validating PDFium build one OS at a time
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'build-pdfium')
     runs-on: ${{ matrix.os }}
     env:
       PYTHONIOENCODING: utf-8

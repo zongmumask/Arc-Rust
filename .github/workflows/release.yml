@@ -1,0 +1,238 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0). Required for workflow_dispatch.'
+        required: true
+        type: string
+      create_release:
+        description: 'Create a draft GitHub Release with uploaded assets'
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  prepare:
+    name: Prepare release metadata
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      release_notes: ${{ steps.meta.outputs.release_notes }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version and tag
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            tag="${{ inputs.tag }}"
+          else
+            tag="${GITHUB_REF_NAME}"
+          fi
+          [[ "$tag" =~ ^v[0-9]+(\.[0-9]+)*([-.][0-9A-Za-z.]+)?$ ]] || {
+            echo "Invalid tag: $tag" >&2
+            exit 1
+          }
+          version="${tag#v}"
+          cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$version" != "$cargo_version" ]; then
+            echo "::warning::Tag version $version differs from workspace Cargo.toml version $cargo_version"
+          fi
+          notes_file="docs/releases/${tag}.md"
+          if [ -f "$notes_file" ]; then
+            echo "release_notes=$notes_file" >> "$GITHUB_OUTPUT"
+          else
+            echo "release_notes=" >> "$GITHUB_OUTPUT"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Resolved tag=$tag version=$version"
+
+  build:
+    name: Build package (${{ matrix.target }})
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: macos_arm64
+            rust_target: aarch64-apple-darwin
+            package_script: scripts/package-macos.sh
+            archive_glob: dist/release/*
+          - os: windows-2022
+            target: windows_x86_64
+            rust_target: x86_64-pc-windows-msvc
+            package_script: scripts/package-windows.ps1
+            archive_glob: dist/release/*
+          - os: ubuntu-22.04
+            target: linux_x86_64
+            rust_target: x86_64-unknown-linux-gnu
+            package_script: scripts/package-linux.sh
+            archive_glob: dist/release/*
+    env:
+      ARCPDF_PDFIUM_TARGET: ${{ matrix.target }}
+      RUST_TARGET: ${{ matrix.rust_target }}
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.100.0'
+          targets: ${{ matrix.rust_target }}
+
+      - name: Install macOS build tools
+        if: runner.os == 'macOS'
+        run: |
+          brew install ninja python@3.12
+          echo "$(brew --prefix python@3.12)/libexec/bin" >> "$GITHUB_PATH"
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential gn ninja-build pkg-config cmake \
+            libclang-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libfontconfig1-dev libfreetype6-dev libwayland-dev \
+            libx11-xcb-dev libvulkan-dev libssl-dev
+
+      - name: Restore PDFium source cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/depot_tools
+            build/pdfium
+          key: ${{ runner.os }}-pdfium-source-${{ hashFiles('pdfium/pdfium-revision.toml', 'scripts/build-pdfium') }}
+
+      - name: Sync pinned PDFium source
+        shell: bash
+        run: python3 scripts/build-pdfium --target ${{ matrix.target }} sync
+
+      - name: Add depot_tools to PATH
+        shell: bash
+        run: echo "$PWD/build/depot_tools" >> "$GITHUB_PATH"
+
+      - name: Install Linux PDFium sysroot
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: build/pdfium
+        run: |
+          case '${{ matrix.target }}' in
+            linux_x86_64) arch=amd64 ;;
+            linux_arm64) arch=arm64 ;;
+          esac
+          python3 build/linux/sysroot_scripts/install-sysroot.py --arch="$arch"
+          ./build/install-build-deps.sh --no-prompt
+
+      - name: Build PDFium target
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            GN_PATH="$(cygpath -w "$PWD/build/depot_tools/gn.bat")"
+            python3 scripts/build-pdfium --gn "$GN_PATH" --target ${{ matrix.target }}
+          else
+            python3 scripts/build-pdfium --target ${{ matrix.target }}
+          fi
+
+      - name: Verify PDFium artifact manifest
+        shell: bash
+        run: python3 tools/check-pdfium-manifest.py --target ${{ matrix.target }}
+
+      - name: Build release binary
+        shell: bash
+        run: cargo build --release -p arc-pdf-app --locked --target ${{ matrix.rust_target }}
+
+      - name: Package release (macOS/Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          MACOS_NOTARY_PROFILE: ${{ secrets.MACOS_NOTARY_PROFILE }}
+        run: bash ${{ matrix.package_script }}
+
+      - name: Package release (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_CERT_THUMBPRINT: ${{ secrets.WINDOWS_CERT_THUMBPRINT }}
+          WINDOWS_TIMESTAMP_URL: ${{ secrets.WINDOWS_TIMESTAMP_URL }}
+        run: ./scripts/package-windows.ps1
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: arc-pdf-${{ needs.prepare.outputs.version }}-${{ matrix.target }}
+          path: ${{ matrix.archive_glob }}
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Create draft GitHub release
+    needs: [prepare, build]
+    if: github.event_name == 'push' || inputs.create_release
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download package artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist/release-assets
+          merge-multiple: true
+
+      - name: List release assets
+        run: ls -la dist/release-assets
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          NOTES_FILE: ${{ needs.prepare.outputs.release_notes }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG exists; uploading assets with --clobber"
+          else
+            args=(release create "$TAG" --draft --title "$TAG")
+            if [ -n "$NOTES_FILE" ] && [ -f "$NOTES_FILE" ]; then
+              args+=(--notes-file "$NOTES_FILE")
+            else
+              args+=(--generate-notes)
+            fi
+            gh "${args[@]}"
+          fi
+          gh release upload "$TAG" dist/release-assets/* --clobber
