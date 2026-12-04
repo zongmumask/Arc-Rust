@@ -4,7 +4,10 @@
 //! inspector are structural placeholders; the center pane hosts the reader.
 
 use crate::i18n::tr;
-use crate::style::action_button;
+use crate::style::{
+    toolbar_label_button, PDF_HOME_SVG, PDF_INSPECTOR_SVG, PDF_READ_SVG, PDF_SAVE_SVG,
+    PDF_SIDEBAR_SVG, PDF_TEXT_SVG, PDF_WATERMARK_SVG,
+};
 
 // Mirrors PDFWorkspaceSplitViewController split items (Swift baseline).
 const PDF_SIDEBAR_MIN: Pixels = px(250.);
@@ -569,6 +572,15 @@ impl Render for PdfWindow {
         );
         let path = self.path.clone();
         let reader = self.reader.clone();
+        let dark = matches!(
+            window.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        let icon_color: Hsla = if dark {
+            rgb(0xE7E7E7).into()
+        } else {
+            rgb(0x1D1D1F).into()
+        };
 
         div()
             .key_context("pdf")
@@ -598,25 +610,88 @@ impl Render for PdfWindow {
                     .px(px(10.))
                     .border_b_1()
                     .border_color(rgb(0x33_333333))
-                    .child(action_button("pdf-sidebar-toggle", tr("Sidebar").as_ref()).on_click(cx.listener(Self::toggle_sidebar)))
                     .child(
-                        action_button("pdf-save", tr("Save").as_ref())
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.save(window, cx);
-                            })),
+                        toolbar_label_button(
+                            "pdf-sidebar-toggle",
+                            PDF_SIDEBAR_SVG,
+                            tr("Sidebar").as_ref(),
+                            dark,
+                            icon_color,
+                        )
+                        .on_click(cx.listener(Self::toggle_sidebar)),
                     )
-                    .child(action_button("pdf-tool-read", tr("Read").as_ref()).on_click(cx.listener(Self::set_read_tool)))
-                    .child(action_button("pdf-tool-watermark", tr("Watermark").as_ref()).on_click(cx.listener(Self::set_watermark_tool)))
-                    .child(action_button("pdf-tool-text", tr("Text").as_ref()).on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.begin_text_edit(window, cx);
-                    })))
+                    .child(
+                        toolbar_label_button(
+                            "pdf-home",
+                            PDF_HOME_SVG,
+                            tr("Home").as_ref(),
+                            dark,
+                            icon_color,
+                        )
+                        .on_click(cx.listener(|_, _, window, _| {
+                            window.remove_window();
+                        })),
+                    )
+                    .child(
+                        toolbar_label_button(
+                            "pdf-save",
+                            PDF_SAVE_SVG,
+                            tr("Save").as_ref(),
+                            dark,
+                            icon_color,
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.save(window, cx);
+                        })),
+                    )
+                    .child(
+                        toolbar_label_button(
+                            "pdf-tool-read",
+                            PDF_READ_SVG,
+                            tr("Read").as_ref(),
+                            dark,
+                            icon_color,
+                        )
+                        .on_click(cx.listener(Self::set_read_tool)),
+                    )
+                    .child(
+                        toolbar_label_button(
+                            "pdf-tool-watermark",
+                            PDF_WATERMARK_SVG,
+                            tr("Watermark").as_ref(),
+                            dark,
+                            icon_color,
+                        )
+                        .on_click(cx.listener(Self::set_watermark_tool)),
+                    )
+                    .child(
+                        toolbar_label_button(
+                            "pdf-tool-text",
+                            PDF_TEXT_SVG,
+                            tr("Text").as_ref(),
+                            dark,
+                            icon_color,
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.begin_text_edit(window, cx);
+                        })),
+                    )
                     .child(
                         div()
                             .text_xs()
                             .text_color(rgb(0x99_999999))
                             .child(self.reader.read(cx).work_mode().label().to_string()),
                     )
-                    .child(action_button("pdf-inspector-toggle", tr("Inspector").as_ref()).on_click(cx.listener(Self::toggle_inspector)))
+                    .child(
+                        toolbar_label_button(
+                            "pdf-inspector-toggle",
+                            PDF_INSPECTOR_SVG,
+                            tr("Inspector").as_ref(),
+                            dark,
+                            icon_color,
+                        )
+                        .on_click(cx.listener(Self::toggle_inspector)),
+                    )
                     .child(
                         div()
                             .flex_1()

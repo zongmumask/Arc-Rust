@@ -5,17 +5,39 @@
 
 use gpui::prelude::*;
 use gpui::*;
-use std::path::PathBuf;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::i18n::tr;
 use crate::pdf::PdfWindow;
+use crate::recents::RecentEntry;
+use crate::thumbnails::{self, ThumbnailKey, ThumbnailKind};
 use crate::style::{
     small_shadow, toolbar_icon_button, BROWSER_MIN, CARD_GAP, CARD_HEIGHT, CARD_WIDTH,
     CONTENT_MARGIN, LIBRARY_FOLDER_SVG, LIBRARY_RECENT_SVG, LIBRARY_SEARCH_SVG, LIBRARY_SIDEBAR_SVG,
     LIBRARY_SORT_SVG, LIBRARY_STARRED_SVG, LIST_BULLET_SVG, MODE_PAGES_SVG, PLACEHOLDER_SVG,
     SIDEBAR_MAX, SIDEBAR_MIN, SIDEBAR_WIDTH, STAR_FILL_SVG, STAR_SVG, TOOLBAR_HEIGHT,
-    TOOLS_BATCH_SVG,
+    TOOLBAR_ICON_SIZE, TOOLS_BATCH_SVG,
 };
+
+fn pdf_window_options() -> WindowOptions {
+    #[allow(unused_mut)]
+    let mut options = WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some("Arc PDF".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    #[cfg(target_os = "linux")]
+    {
+        options.icon = crate::window_icon();
+        options.app_id = Some("arc-pdf".into());
+    }
+    options
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LibrarySource {
@@ -67,13 +89,6 @@ impl SortOption {
     }
 }
 
-#[derive(Clone)]
-struct RecentEntry {
-    path: PathBuf,
-    starred: bool,
-    opened_order: usize,
-}
-
 pub struct LibraryWindow {
     appearance: WindowAppearance,
     focus: FocusHandle,
@@ -85,7 +100,8 @@ pub struct LibraryWindow {
     sidebar_open: bool,
     sidebar_width: Pixels,
     entries: Vec<RecentEntry>,
-    next_order: usize,
+    thumbnails: HashMap<ThumbnailKey, Arc<Image>>,
+    thumbnail_pending: RefCell<HashSet<ThumbnailKey>>,
     sidebar_drag: bool,
     #[cfg(target_os = "macos")]
     glass: crate::native_sidebar::NativeSidebarGlass,
@@ -106,8 +122,9 @@ impl LibraryWindow {
             search: String::new(),
             sidebar_open: true,
             sidebar_width: SIDEBAR_WIDTH,
-            entries: Vec::new(),
-            next_order: 0,
+            entries: crate::recents::load(),
+            thumbnails: HashMap::new(),
+            thumbnail_pending: RefCell::new(HashSet::new()),
             sidebar_drag: false,
             #[cfg(target_os = "macos")]
             glass: crate::native_sidebar::NativeSidebarGlass::default(),
@@ -117,16 +134,8 @@ impl LibraryWindow {
     /// Add a document to the library, matching RecentDocumentsStore's
     /// "most recent first, deduplicated" semantics.
     pub fn add_document(&mut self, path: PathBuf) {
-        self.entries.retain(|entry| entry.path != path);
-        self.entries.insert(
-            0,
-            RecentEntry {
-                path,
-                starred: false,
-                opened_order: self.next_order,
-            },
-        );
-        self.next_order += 1;
+        crate::recents::record(&path);
+        self.entries = crate::recents::load();
     }
 
     fn select_source(&mut self, source: LibrarySource, cx: &mut Context<Self>) {
@@ -168,14 +177,18 @@ impl LibraryWindow {
         cx.spawn(async move |_, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 if let Some(path) = paths.into_iter().next() {
+                    crate::recents::record(&path);
                     cx.update(|app| {
-                        let _ = current_window.update(app, |_, window, _| {
-                            window.remove_window();
-                        });
-                        app.open_window(WindowOptions::default(), |_window, cx| {
+                        // Open first: removing the Library window while no
+                        // other window exists would fire the app's
+                        // "last window closed -> reopen library" observer.
+                        app.open_window(pdf_window_options(), |_window, cx| {
                             cx.new(|cx| PdfWindow::new(path.clone(), cx))
                         })
                         .ok();
+                        let _ = current_window.update(app, |_, window, _| {
+                            window.remove_window();
+                        });
                     });
                 }
             }
@@ -187,11 +200,11 @@ impl LibraryWindow {
     fn open_document(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.sort_menu_open = false;
         self.add_document(path.clone());
-        window.remove_window();
-        cx.open_window(WindowOptions::default(), |_window, cx| {
+        cx.open_window(pdf_window_options(), |_window, cx| {
             cx.new(|cx| PdfWindow::new(path.clone(), cx))
         })
         .ok();
+        window.remove_window();
     }
 
     fn is_dark(&self) -> bool {
@@ -228,7 +241,7 @@ impl LibraryWindow {
                 entries.sort_by(|a, b| a.path.file_name().cmp(&b.path.file_name()))
             }
             SortOption::CreatedDate | SortOption::ModifiedDate => {
-                entries.sort_by_key(|a| std::cmp::Reverse(a.opened_order))
+                entries.sort_by_key(|a| std::cmp::Reverse(a.last_opened))
             }
             SortOption::Size => entries.sort_by(|a, b| {
                 std::fs::metadata(&b.path)
@@ -242,6 +255,42 @@ impl LibraryWindow {
 
     fn icon_tinted(icon: &'static [u8], color: impl Into<Hsla>, size: Pixels) -> Svg {
         svg().data(icon).size(size).text_color(color.into())
+    }
+
+    /// Cached thumbnail for a document, requesting generation on a miss.
+    fn thumbnail(
+        &self,
+        path: &Path,
+        kind: ThumbnailKind,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<Image>> {
+        let key = thumbnails::key_for(path, kind)?;
+        if let Some(image) = self.thumbnails.get(&key) {
+            return Some(image.clone());
+        }
+        if !self.thumbnail_pending.borrow_mut().insert(key.clone()) {
+            return None;
+        }
+        let render_path = path.to_path_buf();
+        let task = cx
+            .background_executor()
+            .spawn(async move { thumbnails::generate(&render_path, kind) });
+        cx.spawn(async move |this, cx| {
+            let image = task.await;
+            this.update(cx, |this, cx| {
+                this.thumbnail_pending.borrow_mut().remove(&key);
+                if let Some(image) = image {
+                    if this.thumbnails.len() > 200 {
+                        this.thumbnails.clear();
+                    }
+                    this.thumbnails.insert(key, image);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        None
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -333,7 +382,7 @@ impl LibraryWindow {
                     .pl(px(92.))
                     .pr(px(10.))
                     .child(
-                        toolbar_icon_button("library-sidebar-collapse", LIBRARY_SIDEBAR_SVG, dark)
+                        toolbar_icon_button("library-sidebar-collapse", LIBRARY_SIDEBAR_SVG, dark, Hsla::from(fg))
                             .text_color(Hsla::from(fg))
                             .on_click(cx.listener(Self::toggle_sidebar)),
                     ),
@@ -374,7 +423,7 @@ impl LibraryWindow {
             .text_color(fg)
             .when(!self.sidebar_open, |d| {
                 d.child(
-                    toolbar_icon_button("library-sidebar-toggle", LIBRARY_SIDEBAR_SVG, dark)
+                    toolbar_icon_button("library-sidebar-toggle", LIBRARY_SIDEBAR_SVG, dark, icon_color)
                         .text_color(icon_color)
                         .on_click(cx.listener(Self::toggle_sidebar)),
                 )
@@ -388,7 +437,7 @@ impl LibraryWindow {
             )
             .child(div().flex_1())
             .child(
-                toolbar_icon_button("library-open-file", LIBRARY_FOLDER_SVG, dark)
+                toolbar_icon_button("library-open-file", LIBRARY_FOLDER_SVG, dark, icon_color)
                     .text_color(icon_color)
                     .on_click(cx.listener(Self::open_pdf)),
             )
@@ -396,7 +445,7 @@ impl LibraryWindow {
                 div()
                     .relative()
                     .child(
-                        toolbar_icon_button("library-sort", LIBRARY_SORT_SVG, dark)
+                        toolbar_icon_button("library-sort", LIBRARY_SORT_SVG, dark, icon_color)
                             .text_color(icon_color)
                             .on_click(cx.listener(Self::toggle_sort_menu)),
                     )
@@ -458,7 +507,7 @@ impl LibraryWindow {
                     }),
             )
             .child(
-                toolbar_icon_button("library-view-style", view_style_icon, dark)
+                toolbar_icon_button("library-view-style", view_style_icon, dark, icon_color)
                     .text_color(icon_color)
                     .on_click(cx.listener(Self::toggle_style)),
             )
@@ -476,7 +525,7 @@ impl LibraryWindow {
                     .border_color(border)
                     .text_size(px(12.))
                     .text_color(muted)
-                    .child(Self::icon_tinted(LIBRARY_SEARCH_SVG, muted, px(14.)))
+                    .child(Self::icon_tinted(LIBRARY_SEARCH_SVG, muted, TOOLBAR_ICON_SIZE))
                     .child(if self.search.is_empty() {
                         tr("Search Documents").into_owned()
                     } else {
@@ -500,6 +549,24 @@ impl LibraryWindow {
             .to_string();
         let open_path = entry.path.clone();
         let star_path = entry.path.clone();
+        let thumbnail = self.thumbnail(&entry.path, ThumbnailKind::Gallery, cx);
+        let cover: AnyElement = if let Some(image) = thumbnail {
+            img(image)
+                .w(px(148.))
+                .h(px(210.))
+                .object_fit(ObjectFit::Contain)
+                .rounded(px(5.))
+                .into_any_element()
+        } else {
+            div()
+                .w(px(148.))
+                .h(px(210.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Self::icon_tinted(PLACEHOLDER_SVG, muted, px(72.)))
+                .into_any_element()
+        };
         let size = std::fs::metadata(&entry.path)
             .map(|m| {
                 let bytes = m.len();
@@ -527,12 +594,7 @@ impl LibraryWindow {
                     .h(px(210.))
                     .mx(px(16.))
                     .mt(px(10.))
-                    .rounded(px(5.))
-                    .bg(if dark { rgb(0x1C1C1E) } else { rgb(0xF2F2F2) })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(Self::icon_tinted(PLACEHOLDER_SVG, muted, px(72.))),
+                    .child(cover),
             )
             .child(
                 div()
@@ -576,6 +638,7 @@ impl LibraryWindow {
                                     this.entries.iter_mut().find(|e| e.path == path)
                                 {
                                     entry.starred = !entry.starred;
+                                    crate::recents::set_starred(&path, entry.starred);
                                     cx.notify();
                                 }
                             })),
@@ -633,6 +696,17 @@ impl LibraryWindow {
                         .to_string();
                     let open_path = entry.path.clone();
                     let star_path = entry.path.clone();
+                    let thumbnail = self.thumbnail(&entry.path, ThumbnailKind::List, cx);
+                    let cover: AnyElement = if let Some(image) = thumbnail {
+                        img(image)
+                            .w(px(40.))
+                            .h(px(40.))
+                            .object_fit(ObjectFit::Contain)
+                            .rounded(px(3.))
+                            .into_any_element()
+                    } else {
+                        Self::icon_tinted(PLACEHOLDER_SVG, muted, px(40.)).into_any_element()
+                    };
                     let size = std::fs::metadata(&entry.path)
                         .map(|m| {
                             let bytes = m.len();
@@ -655,7 +729,7 @@ impl LibraryWindow {
                         .text_size(px(13.))
                         .text_color(fg)
                         .hover(|d| d.bg(if dark { rgb(0x2C2C2E) } else { rgb(0xE5E5EA) }))
-                        .child(Self::icon_tinted(PLACEHOLDER_SVG, muted, px(40.)))
+                        .child(cover)
                         .child(
                             div()
                                 .id(ElementId::Name(format!("star-list-{}", star_path.display()).into()))
@@ -675,6 +749,7 @@ impl LibraryWindow {
                                         this.entries.iter_mut().find(|e| e.path == path)
                                     {
                                         entry.starred = !entry.starred;
+                                        crate::recents::set_starred(&path, entry.starred);
                                         cx.notify();
                                     }
                                 })),
@@ -792,7 +867,7 @@ impl Render for LibraryWindow {
                     .text_size(px(13.))
                     .hover(move |s| s.bg(batch_hover_bg))
                     .child(Self::icon_tinted(TOOLS_BATCH_SVG, batch_fg, px(16.)))
-                    .child(tr("Tools").into_owned()),
+                    .child(tr("Batch Processing").into_owned()),
             );
         }
 

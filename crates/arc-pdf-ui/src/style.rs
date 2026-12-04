@@ -15,6 +15,15 @@ pub(super) const LIST_BULLET_SVG: &[u8] = include_bytes!("../../../assets/svg/li
 pub(super) const STAR_SVG: &[u8] = include_bytes!("../../../assets/svg/star.svg");
 pub(super) const STAR_FILL_SVG: &[u8] = include_bytes!("../../../assets/svg/star_fill.svg");
 
+// PDF window toolbar icons, ported from Arc-macOS Quill/Resources/SVG.
+pub(super) const PDF_SIDEBAR_SVG: &[u8] = include_bytes!("../../../assets/svg/toolbar_sidebar.svg");
+pub(super) const PDF_HOME_SVG: &[u8] = include_bytes!("../../../assets/svg/toolbar_home.svg");
+pub(super) const PDF_INSPECTOR_SVG: &[u8] = include_bytes!("../../../assets/svg/toolbar_inspector.svg");
+pub(super) const PDF_SAVE_SVG: &[u8] = include_bytes!("../../../assets/svg/export.svg");
+pub(super) const PDF_READ_SVG: &[u8] = include_bytes!("../../../assets/svg/cursor_arrow.svg");
+pub(super) const PDF_WATERMARK_SVG: &[u8] = include_bytes!("../../../assets/svg/edit_watermark.svg");
+pub(super) const PDF_TEXT_SVG: &[u8] = include_bytes!("../../../assets/svg/text.svg");
+
 /// Arc-macOS LibraryWindowController-aligned layout constants.
 pub const LIBRARY_DEFAULT_SIZE: Size<Pixels> = Size {
     width: px(1200.),
@@ -36,11 +45,15 @@ pub(super) const CARD_WIDTH: Pixels = px(180.);
 pub(super) const CARD_HEIGHT: Pixels = px(270.);
 pub(super) const CARD_GAP: Pixels = px(20.);
 pub(super) const TOOLBAR_HEIGHT: Pixels = px(52.);
+/// Shared icon metrics for every toolbar icon button in the app.
+pub(super) const TOOLBAR_ICON_SIZE: Pixels = px(18.);
+pub(super) const TOOLBAR_BUTTON_SIZE: Pixels = px(30.);
 
 pub(super) fn toolbar_icon_button(
     id: &'static str,
     icon: &'static [u8],
     dark: bool,
+    color: Hsla,
 ) -> Stateful<Div> {
     // Quiet.md's ghost buttons: no fill at rest, a quiet wash under the pointer.
     let hover_bg = if dark {
@@ -50,25 +63,44 @@ pub(super) fn toolbar_icon_button(
     };
     div()
         .id(id)
-        .size(px(28.))
+        .size(TOOLBAR_BUTTON_SIZE)
         .flex()
         .items_center()
         .justify_center()
         .rounded(px(6.))
         .cursor_pointer()
         .hover(move |d| d.bg(hover_bg))
-        .child(svg().data(icon).size(px(16.)))
+        // GPUI paints an SVG only when the svg element itself has a text
+        // colour; a colour set on the parent button is not enough.
+        .child(svg().data(icon).size(TOOLBAR_ICON_SIZE).text_color(color))
 }
 
-pub(super) fn action_button(id: &'static str, label: &str) -> Stateful<Div> {
+/// macOS workspace-toolbar style: shared toolbar icon plus a 13pt label.
+pub(super) fn toolbar_label_button(
+    id: &'static str,
+    icon: &'static [u8],
+    label: &str,
+    dark: bool,
+    color: Hsla,
+) -> Stateful<Div> {
+    let hover_bg = if dark {
+        hsla(1., 1., 1., 0.08)
+    } else {
+        hsla(0., 0., 0., 0.04)
+    };
     div()
         .id(id)
-        .px(px(10.))
-        .py(px(6.))
+        .h(px(30.))
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
         .rounded(px(6.))
-        .border_1()
-        .border_color(rgb(0x0088_8888))
         .cursor_pointer()
+        .text_size(px(13.))
+        .text_color(color)
+        .hover(move |d| d.bg(hover_bg))
+        .child(svg().data(icon).size(TOOLBAR_ICON_SIZE).text_color(color))
         .child(label.to_string())
 }
 

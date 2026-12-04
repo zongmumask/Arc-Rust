@@ -11,5 +11,8 @@ gpui_platform = { path = "../../vendor/zed/crates/gpui_platform", features = ["f
 arc-pdf-ui = { path = "../arc-pdf-ui" }
 arc-pdf-log = { path = "../arc-pdf-log" }
 
+[target.'cfg(target_os = "windows")'.build-dependencies]
+embed-resource = "3"
+
 [lints]
 workspace = true
