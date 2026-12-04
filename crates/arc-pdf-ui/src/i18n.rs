@@ -71,6 +71,7 @@ mod tests {
         assert_eq!(tr("Save").as_ref(), "保存");
         assert_eq!(tr("Recents").as_ref(), "最近打开");
         assert_eq!(tr("No Recents").as_ref(), "没有最近打开的文件");
+        assert_eq!(tr("Batch Processing").as_ref(), "批处理");
         assert_eq!(tr("No such key").as_ref(), "No such key");
     }
 }

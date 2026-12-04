@@ -192,6 +192,7 @@ version = "0.1.0"
 dependencies = [
  "arc-pdf-log",
  "arc-pdf-ui",
+ "embed-resource",
  "gpui",
  "gpui_platform",
 ]
@@ -251,6 +252,8 @@ dependencies = [
  "objc2 0.5.3",
  "objc2-foundation 0.2.2",
  "raw-window-handle",
+ "serde",
+ "serde_json",
  "sys-locale",
 ]
 

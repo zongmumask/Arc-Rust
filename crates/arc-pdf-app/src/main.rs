@@ -16,6 +16,8 @@ fn main() {
     // was opened with a file. quiet-md main.rs: open the workspace window
     // from `app.run` with configured titlebar/min-size options.
     app.run(move |cx: &mut App| {
+        #[cfg(target_os = "macos")]
+        arc_pdf_ui::set_dock_icon();
         // Global PDF actions: key bindings dispatch into PdfWindow's
         // on_action listeners; the window key handler remains a fallback.
         let save_key = if cfg!(target_os = "macos") {
@@ -34,6 +36,7 @@ fn main() {
         })
         .detach();
         if let Some(path) = initial_pdf.clone() {
+            arc_pdf_ui::record_recent_document(&path);
             open_pdf_window(path, cx);
         } else {
             open_library(cx);
@@ -43,7 +46,8 @@ fn main() {
 
 fn open_library(cx: &mut App) {
     let bounds = WindowBounds::centered(None, LIBRARY_DEFAULT_SIZE, cx);
-    let options = WindowOptions {
+    #[allow(unused_mut)]
+    let mut options = WindowOptions {
         window_bounds: Some(bounds),
         window_min_size: Some(LIBRARY_MIN_SIZE),
         // quiet-md theme::window_background(): Blurred lets the native glass
@@ -54,14 +58,19 @@ fn open_library(cx: &mut App) {
             WindowBackgroundAppearance::Opaque
         },
         titlebar: Some(TitlebarOptions {
-            // LibraryWindowController hides the native title; the visible
-            // title is the toolbar's dynamic source label.
-            title: Default::default(),
+            // The native title is hidden on macOS; this name is what Windows
+            // taskbar and Linux window lists show.
+            title: Some("Arc PDF".into()),
             appears_transparent: true,
             traffic_light_position: Some(point(px(20.), px(14.))),
         }),
         ..Default::default()
     };
+    #[cfg(target_os = "linux")]
+    {
+        options.icon = arc_pdf_ui::window_icon();
+        options.app_id = Some("arc-pdf".into());
+    }
     cx.open_window(options, |window, cx| {
         cx.new(|cx| LibraryWindow::new(window, cx))
     })
@@ -69,7 +78,20 @@ fn open_library(cx: &mut App) {
 }
 
 fn open_pdf_window(path: PathBuf, cx: &mut App) {
-    cx.open_window(WindowOptions::default(), |_window, cx| {
+    #[allow(unused_mut)]
+    let mut options = WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some("Arc PDF".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    #[cfg(target_os = "linux")]
+    {
+        options.icon = arc_pdf_ui::window_icon();
+        options.app_id = Some("arc-pdf".into());
+    }
+    cx.open_window(options, |_window, cx| {
         cx.new(|cx| PdfWindow::new(path.clone(), cx))
     })
     .unwrap();

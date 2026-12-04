@@ -22,6 +22,17 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE/bin" "$STAGE/share/doc/arc-pdf"
 install -m755 "$BIN_SRC" "$STAGE/bin/$BIN_NAME"
 [ -f LICENSE ] && install -m644 LICENSE "$STAGE/share/doc/arc-pdf/" || true
+mkdir -p "$STAGE/share/applications" "$STAGE/share/icons/hicolor/512x512/apps"
+install -m644 assets/AppIcon.png "$STAGE/share/icons/hicolor/512x512/apps/arc-pdf.png"
+cat > "$STAGE/share/applications/arc-pdf.desktop" <<'DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=Arc PDF
+Comment=PDF reader and editor
+Exec=arc-pdf-app
+Icon=arc-pdf
+Categories=Office;Viewer;
+DESKTOP
 
 cat > "$STAGE/README.txt" <<TXT
 Arc PDF ${RELEASE_VERSION} (${ARCPDF_PDFIUM_TARGET})
