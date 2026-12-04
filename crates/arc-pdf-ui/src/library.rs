@@ -7,6 +7,7 @@ use gpui::prelude::*;
 use gpui::*;
 use std::path::PathBuf;
 
+use crate::i18n::tr;
 use crate::pdf::PdfWindow;
 use crate::style::{
     small_shadow, toolbar_icon_button, BROWSER_MIN, CARD_GAP, CARD_HEIGHT, CARD_WIDTH,
@@ -23,10 +24,10 @@ enum LibrarySource {
 }
 
 impl LibrarySource {
-    fn title(self) -> &'static str {
+    fn title(self) -> String {
         match self {
-            Self::Recent => "Recents",
-            Self::Starred => "Starred",
+            Self::Recent => tr("Recents").into_owned(),
+            Self::Starred => tr("Starred").into_owned(),
         }
     }
 }
@@ -55,13 +56,13 @@ impl SortOption {
         Self::Kind,
     ];
 
-    fn title(self) -> &'static str {
+    fn title(self) -> String {
         match self {
-            Self::Name => "Name",
-            Self::CreatedDate => "Created Date",
-            Self::ModifiedDate => "Modified Date",
-            Self::Size => "Size",
-            Self::Kind => "Kind",
+            Self::Name => tr("Name").into_owned(),
+            Self::CreatedDate => tr("Created Date").into_owned(),
+            Self::ModifiedDate => tr("Modified Date").into_owned(),
+            Self::Size => tr("Size").into_owned(),
+            Self::Kind => tr("Kind").into_owned(),
         }
     }
 }
@@ -160,7 +161,7 @@ impl LibraryWindow {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose a File".into()),
+            prompt: Some(tr("Choose a File").into_owned().into()),
             extensions: Some(vec!["pdf".into()]),
         });
         let current_window = window.window_handle();
@@ -299,7 +300,7 @@ impl LibraryWindow {
                     .when(selected, |d| d.bg(selected_bg).font_weight(FontWeight::SEMIBOLD))
                     .when(!selected, |d| d.hover(|s| s.bg(hsla(0., 0., 0., 0.06))))
                     .child(Self::icon_tinted(icon, icon_color, px(16.)))
-                    .child(div().flex_1().child(label.to_string()))
+                    .child(div().flex_1().child(tr(label).into_owned()))
                     .when(count > 0, |d| {
                         d.child(
                             div()
@@ -383,7 +384,7 @@ impl LibraryWindow {
                     .when(!self.sidebar_open, |d| d.pl(px(8.)))
                     .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.source.title().to_string()),
+                    .child(self.source.title()),
             )
             .child(div().flex_1())
             .child(
@@ -444,7 +445,7 @@ impl LibraryWindow {
                                         .text_size(px(13.))
                                         .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
                                         .child(if selected { "✓ " } else { "   " }.to_string())
-                                        .child(option.title().to_string())
+                                        .child(option.title())
                                         .hover(|d| d.bg(hsla(0., 0., 0., 0.06)))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.sort = option;
@@ -477,7 +478,7 @@ impl LibraryWindow {
                     .text_color(muted)
                     .child(Self::icon_tinted(LIBRARY_SEARCH_SVG, muted, px(14.)))
                     .child(if self.search.is_empty() {
-                        "Search Documents".to_string()
+                        tr("Search Documents").into_owned()
                     } else {
                         self.search.clone()
                     }),
@@ -508,7 +509,7 @@ impl LibraryWindow {
                     format!("{} KB", bytes / 1024)
                 }
             })
-            .unwrap_or_else(|_| "Unknow size".to_string());
+            .unwrap_or_else(|_| tr("Unknow size").into_owned());
 
         div()
             .id(ElementId::Name(format!("library-card-{}", open_path.display()).into()))
@@ -596,9 +597,9 @@ impl LibraryWindow {
             let message = if !self.search.is_empty() {
                 format!("No results for \"{}\"", self.search)
             } else if self.source == LibrarySource::Starred {
-                "No starred files".to_string()
+                tr("No starred files").into_owned()
             } else {
-                "No Recents".to_string()
+                tr("No Recents").into_owned()
             };
             div()
                 .flex_1()
@@ -641,7 +642,7 @@ impl LibraryWindow {
                                 format!("{} KB", bytes / 1024)
                             }
                         })
-                        .unwrap_or_else(|_| "Unknow size".to_string());
+                        .unwrap_or_else(|_| tr("Unknow size").into_owned());
                     div()
                         .id(ElementId::Name(format!("library-list-{}", open_path.display()).into()))
                         .h(px(56.))
@@ -791,7 +792,7 @@ impl Render for LibraryWindow {
                     .text_size(px(13.))
                     .hover(move |s| s.bg(batch_hover_bg))
                     .child(Self::icon_tinted(TOOLS_BATCH_SVG, batch_fg, px(16.)))
-                    .child("Tools".to_string()),
+                    .child(tr("Tools").into_owned()),
             );
         }
 

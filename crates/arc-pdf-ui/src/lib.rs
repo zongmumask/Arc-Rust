@@ -1,5 +1,6 @@
 //! Minimal GPUI views for the Arc PDF reader.
 
+mod i18n;
 mod library;
 #[cfg(target_os = "macos")]
 mod native_sidebar;
