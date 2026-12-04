@@ -3,6 +3,7 @@
 //! First migration slice: the three-pane workspace shell. Sidebar and
 //! inspector are structural placeholders; the center pane hosts the reader.
 
+use crate::i18n::tr;
 use crate::style::action_button;
 
 // Mirrors PDFWorkspaceSplitViewController split items (Swift baseline).
@@ -597,16 +598,16 @@ impl Render for PdfWindow {
                     .px(px(10.))
                     .border_b_1()
                     .border_color(rgb(0x33_333333))
-                    .child(action_button("pdf-sidebar-toggle", "Sidebar").on_click(cx.listener(Self::toggle_sidebar)))
+                    .child(action_button("pdf-sidebar-toggle", tr("Sidebar").as_ref()).on_click(cx.listener(Self::toggle_sidebar)))
                     .child(
-                        action_button("pdf-save", "Save")
+                        action_button("pdf-save", tr("Save").as_ref())
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.save(window, cx);
                             })),
                     )
-                    .child(action_button("pdf-tool-read", "Read").on_click(cx.listener(Self::set_read_tool)))
-                    .child(action_button("pdf-tool-watermark", "Watermark").on_click(cx.listener(Self::set_watermark_tool)))
-                    .child(action_button("pdf-tool-text", "Text").on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    .child(action_button("pdf-tool-read", tr("Read").as_ref()).on_click(cx.listener(Self::set_read_tool)))
+                    .child(action_button("pdf-tool-watermark", tr("Watermark").as_ref()).on_click(cx.listener(Self::set_watermark_tool)))
+                    .child(action_button("pdf-tool-text", tr("Text").as_ref()).on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.begin_text_edit(window, cx);
                     })))
                     .child(
@@ -615,7 +616,7 @@ impl Render for PdfWindow {
                             .text_color(rgb(0x99_999999))
                             .child(self.reader.read(cx).work_mode().label().to_string()),
                     )
-                    .child(action_button("pdf-inspector-toggle", "Inspector").on_click(cx.listener(Self::toggle_inspector)))
+                    .child(action_button("pdf-inspector-toggle", tr("Inspector").as_ref()).on_click(cx.listener(Self::toggle_inspector)))
                     .child(
                         div()
                             .flex_1()
