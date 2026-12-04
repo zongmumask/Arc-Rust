@@ -442,6 +442,10 @@ def git_dirty_files(source_dir: Path) -> list[str]:
 
 
 def main() -> int:
+    if sys.platform.startswith("win"):
+        # Use the runner's installed Visual Studio / Windows SDK instead of
+        # downloading a specific Chromium toolchain during gn gen.
+        os.environ.setdefault("DEPOT_TOOLS_WIN_TOOLCHAIN", "0")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--list-targets", action="store_true")
     parser.add_argument("--target", help="target name from pdfium-revision.toml")
@@ -556,9 +560,18 @@ def main() -> int:
         if bundled.exists():
             gn = str(bundled)
     if not gn and sys.platform.startswith("win"):
-        # On Windows the extensionless `gn` is a Python/bash wrapper that
-        # cannot be exec'd from Python; `gn.bat` is the correct entry point.
-        gn = shutil.which("gn.bat")
+        # Prefer the CIPD-installed real gn.exe under the PDFium checkout's
+        # buildtools. gn.bat/gn.py wrappers resolve buildtools via cwd and
+        # fail when invoked from the repo root on CI.
+        for rel in ("buildtools/win/gn/gn.exe", "buildtools/win/gn.exe"):
+            cand = source_dir / rel
+            if cand.exists():
+                gn = str(cand)
+                break
+        if not gn:
+            # Fall back to the depot_tools gn.bat wrapper. It must be run with
+            # cwd=source_dir so gn.py can locate buildtools.
+            gn = shutil.which("gn.bat")
     gn = gn or shutil.which("gn")
     if not gn or not Path(gn).exists():
         fail("gn not found; pass --gn or install in PATH")
@@ -603,9 +616,9 @@ def main() -> int:
     # 步骤 7：gn gen + ninja pdfium。
     args_string = str(plan["gn_args_string"])
     step(f"gn gen -> {out_dir}", "⚙️")
-    run([gn, "gen", str(out_dir), f"--root={source_dir}", f"--args={args_string}"])
+    run([gn, "gen", str(out_dir), f"--root={source_dir}", f"--args={args_string}"], cwd=source_dir)
     step("ninja pdfium", "🔨")
-    run([ninja, "-C", str(out_dir), "pdfium"])
+    run([ninja, "-C", str(out_dir), "pdfium"], cwd=source_dir)
 
     # 步骤 8：收集 lib/headers 并写出机器可读 manifest。
     step("收集产物并写入 manifest", "📦")

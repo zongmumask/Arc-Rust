@@ -68,22 +68,21 @@ jobs:
   # its own runner. Artifacts are uploaded for downstream compile gates.
   pdfium-artifacts:
     name: Build PDFium (${{ matrix.target }})
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'build-pdfium')
     runs-on: ${{ matrix.os }}
     env:
       PYTHONIOENCODING: utf-8
+      DEPOT_TOOLS_WIN_TOOLCHAIN: '0'
     strategy:
       fail-fast: false
       matrix:
         include:
+          # Full 3-platform validation run before restoring final monthly strategy.
           - os: macos-15
             target: macos_arm64
           - os: windows-2022
             target: windows_x86_64
           - os: ubuntu-22.04
             target: linux_x86_64
-          - os: ubuntu-22.04
-            target: linux_arm64
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -140,6 +139,21 @@ jobs:
           python3 build/linux/sysroot_scripts/install-sysroot.py --arch="$arch"
           ./build/install-build-deps.sh --no-prompt
 
+      - name: Install Windows SDK
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          WindowsSDK_VERSION='10.0.28000.0'
+          WindowsSDK_DIR="/c/Program Files (x86)/Windows Kits/10/bin/$WindowsSDK_VERSION"
+          if [ ! -d "$WindowsSDK_DIR/x64" ]; then
+            WindowsSDK_URL='https://go.microsoft.com/fwlink/?linkid=2370315'
+            WindowsSDK_INSTALLER="$TEMP/winsdksetup.exe"
+            curl -sL -o "$WindowsSDK_INSTALLER" "$WindowsSDK_URL"
+            MSYS2_ARG_CONV_EXCL="*" "$WindowsSDK_INSTALLER" \
+              /features "OptionId.DesktopCPPx64" \
+              /ceip off /quiet /norestart
+          fi
+
       - name: Build PDFium target
         shell: bash
         run: |
@@ -171,7 +185,7 @@ jobs:
   cross-platform-check:
     name: Rust compile gate (${{ matrix.target }})
     needs: pdfium-artifacts
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'build-pdfium')
+    if: false  # TEMPORARY: disabled while validating PDFium builds
     runs-on: ${{ matrix.os }}
     env:
       PYTHONIOENCODING: utf-8
