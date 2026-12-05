@@ -1,6 +1,4 @@
-use arc_pdf_ui::{
-    CancelTool, LibraryWindow, PdfWindow, Save, LIBRARY_DEFAULT_SIZE, LIBRARY_MIN_SIZE,
-};
+use arc_pdf_ui::{pdf_window_options, CancelTool, PdfWindow, Save};
 use gpui::*;
 use std::path::PathBuf;
 
@@ -45,52 +43,11 @@ fn main() {
 }
 
 fn open_library(cx: &mut App) {
-    let bounds = WindowBounds::centered(None, LIBRARY_DEFAULT_SIZE, cx);
-    #[allow(unused_mut)]
-    let mut options = WindowOptions {
-        window_bounds: Some(bounds),
-        window_min_size: Some(LIBRARY_MIN_SIZE),
-        // quiet-md theme::window_background(): Blurred lets the native glass
-        // material show through the transparent GPUI surface.
-        window_background: if cfg!(target_os = "macos") {
-            WindowBackgroundAppearance::Blurred
-        } else {
-            WindowBackgroundAppearance::Opaque
-        },
-        titlebar: Some(TitlebarOptions {
-            // The native title is hidden on macOS; this name is what Windows
-            // taskbar and Linux window lists show.
-            title: Some("Arc PDF".into()),
-            appears_transparent: true,
-            traffic_light_position: Some(point(px(20.), px(14.))),
-        }),
-        ..Default::default()
-    };
-    #[cfg(target_os = "linux")]
-    {
-        options.icon = arc_pdf_ui::window_icon();
-        options.app_id = Some("arc-pdf".into());
-    }
-    cx.open_window(options, |window, cx| {
-        cx.new(|cx| LibraryWindow::new(window, cx))
-    })
-    .unwrap();
+    arc_pdf_ui::open_library_window(cx);
 }
 
 fn open_pdf_window(path: PathBuf, cx: &mut App) {
-    #[allow(unused_mut)]
-    let mut options = WindowOptions {
-        titlebar: Some(TitlebarOptions {
-            title: Some("Arc PDF".into()),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    #[cfg(target_os = "linux")]
-    {
-        options.icon = arc_pdf_ui::window_icon();
-        options.app_id = Some("arc-pdf".into());
-    }
+    let options = pdf_window_options(cx);
     cx.open_window(options, |_window, cx| {
         cx.new(|cx| PdfWindow::new(path.clone(), cx))
     })

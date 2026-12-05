@@ -1,6 +1,6 @@
 //! Navigation tab implementation; mirrors one Swift child controller.
 
-use super::NavigationEvent;
+use super::{NavColors, NavigationEvent};
 use gpui::{AppContext, Context};
 use gpui::{div, px, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled};
 
@@ -23,8 +23,11 @@ impl super::NavigationPanelController {
         .detach();
     }
 
-    pub(crate) fn render_search(&self, cx: &Context<Self>) -> gpui::AnyElement {
-        let query = self.search_query.clone();
+    pub(crate) fn render_search(
+        &self,
+        cx: &Context<Self>,
+        colors: &NavColors,
+    ) -> gpui::AnyElement {
         let rows = self
             .search_hits
             .iter()
@@ -34,41 +37,46 @@ impl super::NavigationPanelController {
                 let rect = hit.rect;
                 div()
                     .id(format!("search-row-{}-{}", page, hit.start))
-                    .py(px(4.))
-                    .px(px(8.))
-                    .text_sm()
+                    .mx(px(10.))
+                    .mb(px(4.))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(4.))
+                    .bg(colors.surface)
+                    .text_size(px(12.))
+                    .text_color(colors.text)
                     .cursor_pointer()
+                    .hover(move |d| d.bg(colors.hover))
                     .child(format!("p.{} {}", page + 1, snippet))
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(NavigationEvent::SearchHighlight { page, rect });
                     }))
             })
             .collect::<Vec<_>>();
+        let results = if rows.is_empty() {
+            div()
+                .h(px(100.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(15.))
+                .text_color(colors.muted)
+                .child("No Results Found")
+                .into_any_element()
+        } else {
+            div()
+                .id("search-results")
+                .size_full()
+                .overflow_y_scroll()
+                .pt(px(20.))
+                .children(rows)
+                .into_any_element()
+        };
         div()
             .size_full()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .id("search-field")
-                    .p(px(8.))
-                    .child(format!("Search: {} ({} hits)", query, self.search_hits.len()))
-                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                        let mut changed = false;
-                        if event.keystroke.key == "Backspace" {
-                            this.search_query.pop();
-                            changed = true;
-                        } else if let Some(ch) = &event.keystroke.key_char {
-                            this.search_query.push_str(ch);
-                            changed = true;
-                        }
-                        if changed {
-                            this.run_search(cx);
-                        }
-                    }))
-                    .track_focus(&self.focus),
-            )
-            .child(div().id("search-results").flex_1().overflow_y_scroll().children(rows))
+            .child(results)
             .into_any_element()
     }
 

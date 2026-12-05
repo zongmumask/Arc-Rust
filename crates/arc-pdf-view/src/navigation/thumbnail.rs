@@ -1,12 +1,12 @@
 //! Navigation tab implementation; mirrors one Swift child controller.
 
-use super::NavigationEvent;
+use super::{NavColors, NavigationEvent};
 use arc_pdf_core::PageId;
 use arc_pdf_engine::Raster;
 use arc_pdf_viewer::{PdfiumActor, RenderGuard};
 use gpui::{
-    div, img, px, AppContext, Context, ImageSource, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled,
+    div, img, px, AppContext, Context, ImageSource, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, StatefulInteractiveElement, Styled, StyledImage,
 };
 use std::sync::Arc;
 
@@ -58,12 +58,32 @@ impl super::NavigationPanelController {
         .detach();
     }
 
-    pub(crate) fn render_thumbnail_row(&self, index: usize, width: f32, cx: &Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_thumbnail_row(
+        &self,
+        index: usize,
+        width: f32,
+        cx: &Context<Self>,
+        colors: &NavColors,
+    ) -> impl IntoElement {
         let selected = index == self.current_page;
         let thumb = &self.thumbnails[index];
-        let ratio = 792.0 / 612.0;
-        let height = width * ratio + 20.0;
-        let mut row = div()
+        let ratio = self
+            .pdf_view
+            .as_ref()
+            .and_then(|view| view.read(cx).page_size(index))
+            .map(|size| {
+                if size.width > 0.0 {
+                    size.height / size.width
+                } else if size.height > 0.0 {
+                    1.0
+                } else {
+                    1.4
+                }
+            })
+            .unwrap_or(1.4);
+        let height = (ratio * width + 20.0 + 1.0).max(24.0);
+        let page_height = height - 20.0 - 1.0 - 16.0;
+        let row = div()
             .id(("thumbnail", index))
             .w(px(width))
             .h(px(height))
@@ -71,28 +91,47 @@ impl super::NavigationPanelController {
             .flex_col()
             .items_center()
             .justify_center()
-            .rounded(px(4.))
-            .bg(if selected { gpui::rgb(0x2A_4A78) } else { gpui::rgb(0x1E_1E1E) })
+            .rounded(px(6.))
+            .border(px(if selected { 5. } else { 0. }))
+            .border_color(colors.accent)
+            .bg(if selected { colors.hover } else { colors.surface })
             .on_click(cx.listener(move |_this, _, _, cx| {
                 cx.emit(NavigationEvent::SelectPage(index));
-            }));
-        row = row.child(
-            div()
-                .w(px(width - 16.0))
-                .h(px(height - 22.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(if let Some(image) = &thumb.image {
-                    img(ImageSource::Render(image.clone()))
-                        .w_full()
-                        .h_full()
-                        .into_any_element()
-                } else {
-                    div().child(format!("Page {}", index + 1)).into_any_element()
-                }),
-        );
-        row.child(div().child(format!("{}", index + 1)))
+            }))
+            .child(
+                div()
+                    .w(px(width - 16.0))
+                    .h(px(page_height))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .bg(colors.surface)
+                    .child(if let Some(image) = &thumb.image {
+                        img(ImageSource::Render(image.clone()))
+                            .w_full()
+                            .h_full()
+                            .object_fit(ObjectFit::Cover)
+                            .into_any_element()
+                    } else {
+                        div()
+                            .text_size(px(11.))
+                            .text_color(colors.muted)
+                            .child(format!("Page {}", index + 1))
+                            .into_any_element()
+                    }),
+            )
+            .child(
+                div()
+                    .h(px(20.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(13.))
+                    .text_color(colors.text)
+                    .child(format!("{}", index + 1)),
+            );
+        row
     }
 
 }
