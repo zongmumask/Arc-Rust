@@ -6,10 +6,61 @@
 use crate::pdf_view::VisiblePageChanged;
 use arc_pdf_viewer::PdfiumActor;
 use gpui::{
-    div, px, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollHandle,
-    StatefulInteractiveElement, Styled, Subscription, Window,
+    div, px, svg, AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
 };
+
+const NAV_THUMBNAIL_SVG: &[u8] = include_bytes!("../../../../assets/svg/nav_thumbnail.svg");
+const NAV_OUTLINE_SVG: &[u8] = include_bytes!("../../../../assets/svg/nav_outline.svg");
+const NAV_BOOKMARK_SVG: &[u8] = include_bytes!("../../../../assets/svg/nav_bookmark.svg");
+const NAV_LAYERS_SVG: &[u8] = include_bytes!("../../../../assets/svg/nav_layers.svg");
+const NAV_ANNOTATIONS_SVG: &[u8] = include_bytes!("../../../../assets/svg/nav_annotations.svg");
+const NAV_SEARCH_SVG: &[u8] = include_bytes!("../../../../assets/svg/nav_search.svg");
+
+/// Theme tokens mirrored from Arc-macOS FPDFLightTheme / FPDFDarkTheme.
+pub(crate) struct NavColors {
+    pub(crate) bg: gpui::Hsla,
+    pub(crate) segmented_bg: gpui::Hsla,
+    pub(crate) indicator: gpui::Hsla,
+    pub(crate) border: gpui::Hsla,
+    pub(crate) text: gpui::Hsla,
+    pub(crate) muted: gpui::Hsla,
+    pub(crate) accent: gpui::Hsla,
+    pub(crate) hover: gpui::Hsla,
+    pub(crate) surface: gpui::Hsla,
+}
+
+impl NavColors {
+    pub(crate) fn new(dark: bool) -> Self {
+        let rgb = |v: u32| -> gpui::Hsla { gpui::rgb(v).into() };
+        if dark {
+            Self {
+                bg: rgb(0x282828),
+                segmented_bg: rgb(0x323232),
+                indicator: gpui::hsla(0., 0., 1., 0.15),
+                border: rgb(0x434343),
+                text: rgb(0xE7E7E7),
+                muted: rgb(0x98989D),
+                accent: rgb(0x0A84FF),
+                hover: gpui::hsla(0.60, 0.95, 0.55, 0.18),
+                surface: rgb(0x2E2E2E),
+            }
+        } else {
+            Self {
+                bg: rgb(0xE9E9E9),
+                segmented_bg: rgb(0xEFEFEF),
+                indicator: rgb(0xFFFFFF),
+                border: rgb(0xC9CDD4),
+                text: rgb(0x1D1D1F),
+                muted: rgb(0x6E6E73),
+                accent: rgb(0x007AFF),
+                hover: gpui::hsla(0.60, 0.95, 0.50, 0.18),
+                surface: rgb(0xFFFFFF),
+            }
+        }
+    }
+}
 
 /// All panels in Swift `PDFNavigationType` order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,17 +83,27 @@ impl NavigationPanel {
         Self::Search,
     ];
 
-    fn glyph(self) -> &'static str {
+    fn icon(self) -> &'static [u8] {
         match self {
-            Self::Thumbnail => "▤",
-            Self::Outline => "☰",
-            Self::Bookmark => "⚑",
-            Self::Layers => "▧",
-            Self::Annotations => "✎",
-            Self::Search => "⌕",
+            Self::Thumbnail => NAV_THUMBNAIL_SVG,
+            Self::Outline => NAV_OUTLINE_SVG,
+            Self::Bookmark => NAV_BOOKMARK_SVG,
+            Self::Layers => NAV_LAYERS_SVG,
+            Self::Annotations => NAV_ANNOTATIONS_SVG,
+            Self::Search => NAV_SEARCH_SVG,
         }
     }
 
+    fn label(self) -> &'static str {
+        match self {
+            Self::Thumbnail => "Thumbnail",
+            Self::Outline => "Outline",
+            Self::Bookmark => "Bookmark",
+            Self::Layers => "Layers",
+            Self::Annotations => "Annotations",
+            Self::Search => "Search",
+        }
+    }
 }
 
 pub enum NavigationEvent {
@@ -71,6 +132,8 @@ pub struct NavigationPanelController {
     pub(crate) scroll_handle: ScrollHandle,
     pub(crate) focus: FocusHandle,
     pub(crate) page_subscription: Option<Subscription>,
+    pub(crate) pdf_view: Option<Entity<crate::PdfView>>,
+    pub(crate) sidebar_width: Pixels,
     pub(crate) outline: super::outline::OutlinePanel,
     pub(crate) user_bookmarks: Vec<arc_pdf_engine::UserBookmark>,
     pub(crate) bookmarks_loaded: bool,
@@ -78,6 +141,9 @@ pub struct NavigationPanelController {
     pub(crate) layers_loaded: bool,
     pub(crate) annotations: Vec<arc_pdf_engine::AnnotationSnapshot>,
     pub(crate) annotations_loaded: bool,
+    pub(crate) outline_query: String,
+    pub(crate) bookmark_query: String,
+    pub(crate) annotation_query: String,
     pub(crate) search_query: String,
     pub(crate) search_hits: Vec<arc_pdf_engine::TextSearchHit>,
     pub(crate) search_loaded: bool,
@@ -95,6 +161,8 @@ impl NavigationPanelController {
             scroll_handle: ScrollHandle::new(),
             focus: cx.focus_handle(),
             page_subscription: None,
+            pdf_view: None,
+            sidebar_width: px(250.),
             outline: super::outline::OutlinePanel::new(),
             user_bookmarks: Vec::new(),
             bookmarks_loaded: false,
@@ -102,6 +170,9 @@ impl NavigationPanelController {
             layers_loaded: false,
             annotations: Vec::new(),
             annotations_loaded: false,
+            outline_query: String::new(),
+            bookmark_query: String::new(),
+            annotation_query: String::new(),
             search_query: String::new(),
             search_hits: Vec::new(),
             search_loaded: false,
@@ -114,6 +185,7 @@ impl NavigationPanelController {
         pdf_view: &Entity<crate::PdfView>,
         cx: &mut Context<Self>,
     ) {
+        self.pdf_view = Some(pdf_view.clone());
         self.page_count = pdf_view.read(cx).page_count();
         self.current_page = pdf_view.read(cx).current_page();
         let count = self.page_count;
@@ -132,6 +204,11 @@ impl NavigationPanelController {
         }));
         self.ensure_visible_thumbnail(self.current_page, cx);
         cx.notify();
+    }
+
+    /// Called by the PDF window on every frame; only stores the real pane width.
+    pub fn set_sidebar_width(&mut self, width: Pixels) {
+        self.sidebar_width = width;
     }
 
     fn select_panel(&mut self, panel: NavigationPanel, cx: &mut Context<Self>) {
@@ -161,12 +238,12 @@ impl NavigationPanelController {
         cx.notify();
     }
 
-    fn render_panel_content(&self, cx: &Context<Self>, width: Pixels) -> AnyElement {
+    fn render_panel_content(&self, cx: &Context<Self>, width: Pixels, colors: &NavColors) -> AnyElement {
         match self.selected {
             NavigationPanel::Thumbnail => {
                 let width = (width.as_f32() - 20.0).max(40.0);
                 let rows = (0..self.page_count)
-                    .map(|i| self.render_thumbnail_row(i, width, cx))
+                    .map(|i| self.render_thumbnail_row(i, width, cx, colors))
                     .collect::<Vec<_>>();
                 div()
                     .id("thumbnail-list")
@@ -174,17 +251,154 @@ impl NavigationPanelController {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
                     .p(px(10.))
-                    .flex().flex_col()
+                    .flex()
+                    .flex_col()
                     .gap(px(10.))
                     .children(rows)
                     .into_any_element()
             }
-            NavigationPanel::Outline => self.outline.render(cx),
-            NavigationPanel::Bookmark => self.render_bookmarks(cx),
-            NavigationPanel::Layers => self.render_layers(cx),
-            NavigationPanel::Annotations => self.render_annotations(cx),
-            NavigationPanel::Search => self.render_search(cx),
+            NavigationPanel::Outline => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(self.render_nav_search(
+                    "outline-search",
+                    "Search Outline",
+                    NavSearchKind::Outline,
+                    colors,
+                    cx,
+                ))
+                .child(self.outline.render(cx, self.outline_query.as_str(), colors))
+                .into_any_element(),
+            NavigationPanel::Bookmark => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(self.render_nav_search(
+                    "bookmark-search",
+                    "Search Bookmark",
+                    NavSearchKind::Bookmark,
+                    colors,
+                    cx,
+                ))
+                .child(self.render_bookmarks(cx, colors))
+                .into_any_element(),
+            NavigationPanel::Layers => self.render_layers(cx, colors),
+            NavigationPanel::Annotations => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(self.render_nav_search(
+                    "annotation-search",
+                    "Search Annotations",
+                    NavSearchKind::Annotation,
+                    colors,
+                    cx,
+                ))
+                .child(self.render_annotations(cx, colors))
+                .into_any_element(),
+            NavigationPanel::Search => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(self.render_nav_search(
+                    "search-field",
+                    "Search",
+                    NavSearchKind::Search,
+                    colors,
+                    cx,
+                ))
+                .child(self.render_search(cx, colors))
+                .into_any_element(),
         }
+    }
+
+    /// Shared Swift-style search field for the outline/bookmark/annotation/search panes.
+    pub(crate) fn render_nav_search(
+        &self,
+        id: &'static str,
+        placeholder: &'static str,
+        kind: NavSearchKind,
+        colors: &NavColors,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let query = match kind {
+            NavSearchKind::Outline => self.outline_query.as_str(),
+            NavSearchKind::Bookmark => self.bookmark_query.as_str(),
+            NavSearchKind::Annotation => self.annotation_query.as_str(),
+            NavSearchKind::Search => self.search_query.as_str(),
+        };
+        div()
+            .id(id)
+            .h(px(28.))
+            .mx(px(10.))
+            .mt(px(10.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.surface)
+            .text_size(px(12.))
+            .text_color(if query.is_empty() { colors.muted } else { colors.text })
+            .child(if query.is_empty() {
+                placeholder.to_string()
+            } else {
+                query.to_string()
+            })
+            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                let changed = {
+                    let field = match kind {
+                        NavSearchKind::Outline => &mut this.outline_query,
+                        NavSearchKind::Bookmark => &mut this.bookmark_query,
+                        NavSearchKind::Annotation => &mut this.annotation_query,
+                        NavSearchKind::Search => &mut this.search_query,
+                    };
+                    if event.keystroke.key == "Backspace" {
+                        field.pop().is_some()
+                    } else if let Some(ch) =
+                        event.keystroke.key_char.as_ref().and_then(|s| s.chars().next())
+                    {
+                        field.push(ch);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    if kind == NavSearchKind::Search {
+                        this.run_search(cx);
+                    }
+                    cx.notify();
+                }
+            }))
+            .into_any_element()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NavSearchKind {
+    Outline,
+    Bookmark,
+    Annotation,
+    Search,
+}
+
+struct NavTooltip {
+    label: SharedString,
+}
+
+impl Render for NavTooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .bg(gpui::rgb(0x2C2C2E))
+            .text_size(px(12.))
+            .text_color(gpui::rgb(0xFFFFFF))
+            .child(self.label.clone())
     }
 }
 
@@ -198,38 +412,58 @@ impl Focusable for NavigationPanelController {
 
 impl Render for NavigationPanelController {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let width = window.viewport_size().width;
+        let width = self.sidebar_width;
+        let colors = NavColors::new(matches!(
+            window.appearance(),
+            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+        ));
         div()
             .size_full()
             .flex()
             .flex_col()
-            .bg(gpui::rgb(0x18_18_18))
+            .bg(colors.bg)
             .child(
                 div()
-                    .h(px(40.))
+                    .h(px(38.))
+                    .flex_none()
                     .flex()
                     .items_center()
-                    .justify_around()
-                    .border_b_1()
-                    .border_color(gpui::rgb(0x33_333333))
+                    .mx(px(8.))
+                    .mt(px(4.))
+                    .rounded(px(16.))
+                    .bg(colors.segmented_bg)
                     .children(NavigationPanel::ALL.into_iter().map(|panel| {
                         div()
                             .id(("nav-tab", panel as usize))
-                            .px(px(8.))
-                            .py(px(6.))
-                            .rounded(px(4.))
+                            .h(px(32.))
+                            .mt(px(3.))
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(14.))
                             .bg(if panel == self.selected {
-                                gpui::hsla(0.0, 0.0, 0.16, 1.0)
+                                colors.indicator
                             } else {
-                                gpui::hsla(0.0, 0.0, 0.0, 0.0)
+                                gpui::hsla(0., 0., 0., 0.)
                             })
                             .cursor_pointer()
-                            .child(panel.glyph().to_string())
+                            .tooltip_show_delay(std::time::Duration::ZERO)
+                            .tooltip(move |_, cx| {
+                                let label = SharedString::from(panel.label());
+                                cx.new(|_| NavTooltip { label }).into()
+                            })
+                            .child(
+                                svg()
+                                    .data(panel.icon())
+                                    .size(px(16.))
+                                    .text_color(colors.text),
+                            )
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.select_panel(panel, cx);
                             }))
                     })),
             )
-            .child(div().flex_1().min_h(px(0.)).child(self.render_panel_content(cx, width)))
+            .child(div().flex_1().min_h(px(0.)).child(self.render_panel_content(cx, width, &colors)))
     }
 }

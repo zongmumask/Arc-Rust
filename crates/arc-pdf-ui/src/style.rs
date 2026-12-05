@@ -17,12 +17,15 @@ pub(super) const STAR_FILL_SVG: &[u8] = include_bytes!("../../../assets/svg/star
 
 // PDF window toolbar icons, ported from Arc-macOS Quill/Resources/SVG.
 pub(super) const PDF_SIDEBAR_SVG: &[u8] = include_bytes!("../../../assets/svg/toolbar_sidebar.svg");
+pub(super) const PDF_AI_SVG: &[u8] = include_bytes!("../../../assets/svg/toolbar_ai.svg");
 pub(super) const PDF_HOME_SVG: &[u8] = include_bytes!("../../../assets/svg/toolbar_home.svg");
-pub(super) const PDF_INSPECTOR_SVG: &[u8] = include_bytes!("../../../assets/svg/toolbar_inspector.svg");
-pub(super) const PDF_SAVE_SVG: &[u8] = include_bytes!("../../../assets/svg/export.svg");
-pub(super) const PDF_READ_SVG: &[u8] = include_bytes!("../../../assets/svg/cursor_arrow.svg");
-pub(super) const PDF_WATERMARK_SVG: &[u8] = include_bytes!("../../../assets/svg/edit_watermark.svg");
-pub(super) const PDF_TEXT_SVG: &[u8] = include_bytes!("../../../assets/svg/text.svg");
+pub(super) const PDF_MARKUP_SVG: &[u8] = include_bytes!("../../../assets/svg/markup_note.svg");
+pub(super) const PDF_EDIT_SVG: &[u8] = include_bytes!("../../../assets/svg/mode_edit.svg");
+pub(super) const PDF_FILLSIGN_SVG: &[u8] = include_bytes!("../../../assets/svg/mode_fillsign.svg");
+pub(super) const PDF_PAGES_SVG: &[u8] = include_bytes!("../../../assets/svg/mode_pages.svg");
+pub(super) const PDF_TOOLS_SVG: &[u8] = include_bytes!("../../../assets/svg/mode_tools.svg");
+pub(super) const PDF_SHARE_SVG: &[u8] = include_bytes!("../../../assets/svg/toolbar_share.svg");
+pub(super) const PDF_CHEVRON_SVG: &[u8] = include_bytes!("../../../assets/svg/arrow_down.svg");
 
 /// Arc-macOS LibraryWindowController-aligned layout constants.
 pub const LIBRARY_DEFAULT_SIZE: Size<Pixels> = Size {
@@ -46,8 +49,45 @@ pub(super) const CARD_HEIGHT: Pixels = px(270.);
 pub(super) const CARD_GAP: Pixels = px(20.);
 pub(super) const TOOLBAR_HEIGHT: Pixels = px(52.);
 /// Shared icon metrics for every toolbar icon button in the app.
-pub(super) const TOOLBAR_ICON_SIZE: Pixels = px(18.);
+pub(super) const TOOLBAR_ICON_SIZE: Pixels = px(22.);
 pub(super) const TOOLBAR_BUTTON_SIZE: Pixels = px(30.);
+
+// quiet-md's titlebar geometry: the sidebar header owns the traffic-light
+// clearance while it is open; the document header starts just inside it.
+#[cfg(target_os = "macos")]
+pub(super) const TRAFFIC_LIGHTS_W: Pixels = px(92.);
+#[cfg(not(target_os = "macos"))]
+pub(super) const TRAFFIC_LIGHTS_W: Pixels = px(12.);
+pub(super) const HEADER_CONTENT_INSET: Pixels = px(18.);
+
+/// Window chrome that behaves like a native titlebar (quiet-md's model):
+/// a press drags the window, a double press zooms it; controls opt out.
+pub(super) trait TitleBarExt: InteractiveElement + Sized {
+    fn title_bar(self) -> Self {
+        #[cfg(target_os = "windows")]
+        {
+            self.occlude().window_control_area(WindowControlArea::Drag)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            self.on_mouse_down(MouseButton::Left, |ev, window, _| match ev.click_count {
+                1 => window.start_window_move(),
+                2 => window.titlebar_double_click(),
+                _ => {}
+            })
+        }
+    }
+
+    fn no_drag(self) -> Self {
+        #[cfg(target_os = "windows")]
+        let element = self.occlude();
+        #[cfg(not(target_os = "windows"))]
+        let element = self;
+        element.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    }
+}
+
+impl<E: InteractiveElement> TitleBarExt for E {}
 
 pub(super) fn toolbar_icon_button(
     id: &'static str,
@@ -75,33 +115,24 @@ pub(super) fn toolbar_icon_button(
         .child(svg().data(icon).size(TOOLBAR_ICON_SIZE).text_color(color))
 }
 
-/// macOS workspace-toolbar style: shared toolbar icon plus a 13pt label.
-pub(super) fn toolbar_label_button(
+/// Toolbar toggle with the selected wash used by macOS work-mode buttons.
+pub(super) fn toolbar_toggle_button(
     id: &'static str,
     icon: &'static [u8],
-    label: &str,
     dark: bool,
     color: Hsla,
+    active: bool,
 ) -> Stateful<Div> {
-    let hover_bg = if dark {
-        hsla(1., 1., 1., 0.08)
+    let button = toolbar_icon_button(id, icon, dark, color);
+    if active {
+        button.bg(if dark {
+            hsla(1., 1., 1., 0.12)
+        } else {
+            hsla(0., 0., 0., 0.08)
+        })
     } else {
-        hsla(0., 0., 0., 0.04)
-    };
-    div()
-        .id(id)
-        .h(px(30.))
-        .px(px(8.))
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .rounded(px(6.))
-        .cursor_pointer()
-        .text_size(px(13.))
-        .text_color(color)
-        .hover(move |d| d.bg(hover_bg))
-        .child(svg().data(icon).size(TOOLBAR_ICON_SIZE).text_color(color))
-        .child(label.to_string())
+        button
+    }
 }
 
 pub(super) fn small_shadow() -> Vec<BoxShadow> {

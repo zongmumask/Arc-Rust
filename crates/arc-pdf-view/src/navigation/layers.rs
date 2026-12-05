@@ -1,6 +1,6 @@
 //! Navigation tab implementation; mirrors one Swift child controller.
 
-use super::NavigationEvent;
+use super::{NavColors, NavigationEvent};
 use gpui::{AppContext, Context};
 use gpui::{div, px, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled};
 
@@ -17,21 +17,36 @@ impl super::NavigationPanelController {
         .detach();
     }
 
-    pub(crate) fn render_layers(&self, cx: &Context<Self>) -> gpui::AnyElement {
+    pub(crate) fn render_layers(
+        &self,
+        cx: &Context<Self>,
+        colors: &NavColors,
+    ) -> gpui::AnyElement {
+        let selected = self.layers.len().saturating_sub(1);
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
-        rows.push(div().py(px(4.)).px(px(8.)).child("General").into_any_element());
         for (index, layer) in self.layers.iter().enumerate() {
             let name = layer.name.clone();
             let visible = layer.visible;
-            let label = format!("{} {}", if visible { "◉" } else { "○" }, name);
+            let active = index == selected;
             rows.push(
                 div()
                     .id(("layer-row", index))
-                    .py(px(4.))
+                    .h(px(32.))
+                    .flex()
+                    .items_center()
                     .px(px(8.))
-                    .text_sm()
+                    .gap(px(8.))
+                    .rounded(px(6.))
+                    .bg(if active { colors.accent } else { colors.segmented_bg })
+                    .text_size(px(13.))
+                    .text_color(if active {
+                        gpui::Hsla::from(gpui::rgb(0xFFFFFF))
+                    } else {
+                        colors.text
+                    })
                     .cursor_pointer()
-                    .child(label)
+                    .child(if visible { "◉" } else { "○" }.to_string())
+                    .child(name)
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(NavigationEvent::ToggleLayer {
                             index,
@@ -41,7 +56,16 @@ impl super::NavigationPanelController {
                     .into_any_element(),
             );
         }
-        div().id("layer-list").size_full().overflow_y_scroll().children(rows).into_any_element()
+        div()
+            .id("layer-list")
+            .size_full()
+            .overflow_y_scroll()
+            .p(px(8.))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .children(rows)
+            .into_any_element()
     }
 
 }

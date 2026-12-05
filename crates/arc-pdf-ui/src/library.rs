@@ -22,12 +22,22 @@ use crate::style::{
     TOOLBAR_ICON_SIZE, TOOLS_BATCH_SVG,
 };
 
-fn pdf_window_options() -> WindowOptions {
+/// Window options for documents: draw the toolbar in the macOS titlebar row,
+/// clear of the traffic lights, just like the library window.
+pub fn pdf_window_options(cx: &App) -> WindowOptions {
     #[allow(unused_mut)]
     let mut options = WindowOptions {
+        window_bounds: Some(WindowBounds::centered(
+            None,
+            size(px(1200.), px(800.)),
+            cx,
+        )),
         titlebar: Some(TitlebarOptions {
+            // The native title is hidden on macOS; this name is what Windows
+            // taskbar and Linux window lists show.
             title: Some("Arc PDF".into()),
-            ..Default::default()
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(20.), px(14.))),
         }),
         ..Default::default()
     };
@@ -37,6 +47,38 @@ fn pdf_window_options() -> WindowOptions {
         options.app_id = Some("arc-pdf".into());
     }
     options
+}
+
+/// Open the library in its own window. Callers that are about to close the
+/// last PDF window must open this first, otherwise the app's
+/// `on_window_closed` observer reopens it while AppKit is still tearing down.
+pub fn open_library_window(cx: &mut App) {
+    let bounds = WindowBounds::centered(None, crate::LIBRARY_DEFAULT_SIZE, cx);
+    #[allow(unused_mut)]
+    let mut options = WindowOptions {
+        window_bounds: Some(bounds),
+        window_min_size: Some(crate::LIBRARY_MIN_SIZE),
+        window_background: if cfg!(target_os = "macos") {
+            WindowBackgroundAppearance::Blurred
+        } else {
+            WindowBackgroundAppearance::Opaque
+        },
+        titlebar: Some(TitlebarOptions {
+            title: Some("Arc PDF".into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(20.), px(14.))),
+        }),
+        ..Default::default()
+    };
+    #[cfg(target_os = "linux")]
+    {
+        options.icon = crate::window_icon();
+        options.app_id = Some("arc-pdf".into());
+    }
+    cx.open_window(options, |window, cx| {
+        cx.new(|cx| LibraryWindow::new(window, cx))
+    })
+    .unwrap();
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -178,16 +220,19 @@ impl LibraryWindow {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 if let Some(path) = paths.into_iter().next() {
                     crate::recents::record(&path);
+                    // Open first: removing the Library window while no
+                    // other window exists would fire the app's
+                    // "last window closed -> reopen library" observer.
                     cx.update(|app| {
-                        // Open first: removing the Library window while no
-                        // other window exists would fire the app's
-                        // "last window closed -> reopen library" observer.
-                        app.open_window(pdf_window_options(), |_window, cx| {
+                        let options = pdf_window_options(app);
+                        app.open_window(options, |_window, cx| {
                             cx.new(|cx| PdfWindow::new(path.clone(), cx))
                         })
                         .ok();
+                    });
+                    cx.update(|app| {
                         let _ = current_window.update(app, |_, window, _| {
-                            window.remove_window();
+                            crate::native_window::native_close(window);
                         });
                     });
                 }
@@ -200,11 +245,12 @@ impl LibraryWindow {
     fn open_document(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.sort_menu_open = false;
         self.add_document(path.clone());
-        cx.open_window(pdf_window_options(), |_window, cx| {
+        let options = pdf_window_options(cx);
+        cx.open_window(options, |_window, cx| {
             cx.new(|cx| PdfWindow::new(path.clone(), cx))
         })
         .ok();
-        window.remove_window();
+        crate::native_window::native_close(window);
     }
 
     fn is_dark(&self) -> bool {

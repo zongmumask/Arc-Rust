@@ -9,3 +9,4 @@ mod search;
 mod thumbnail;
 
 pub use panel::{NavigationEvent, NavigationPanel, NavigationPanelController};
+pub(crate) use panel::NavColors;

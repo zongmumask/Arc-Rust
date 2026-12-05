@@ -3,10 +3,10 @@
 //! First migration slice: the three-pane workspace shell. Sidebar and
 //! inspector are structural placeholders; the center pane hosts the reader.
 
-use crate::i18n::tr;
 use crate::style::{
-    toolbar_label_button, PDF_HOME_SVG, PDF_INSPECTOR_SVG, PDF_READ_SVG, PDF_SAVE_SVG,
-    PDF_SIDEBAR_SVG, PDF_TEXT_SVG, PDF_WATERMARK_SVG,
+    small_shadow, toolbar_icon_button, toolbar_toggle_button, TitleBarExt, HEADER_CONTENT_INSET,
+    PDF_AI_SVG, PDF_CHEVRON_SVG, PDF_EDIT_SVG, PDF_FILLSIGN_SVG, PDF_HOME_SVG, PDF_MARKUP_SVG,
+    PDF_PAGES_SVG, PDF_SHARE_SVG, PDF_SIDEBAR_SVG, PDF_TOOLS_SVG, TOOLBAR_HEIGHT, TRAFFIC_LIGHTS_W,
 };
 
 // Mirrors PDFWorkspaceSplitViewController split items (Swift baseline).
@@ -14,7 +14,8 @@ const PDF_SIDEBAR_MIN: Pixels = px(250.);
 const PDF_SIDEBAR_MAX: Pixels = px(400.);
 const PDF_INSPECTOR_MIN: Pixels = px(250.);
 const PDF_INSPECTOR_MAX: Pixels = px(400.);
-const PDF_PANE_WIDTH: Pixels = px(250.);
+const PDF_SIDEBAR_WIDTH: Pixels = px(250.);
+const PDF_INSPECTOR_WIDTH: Pixels = px(250.);
 const PDF_CENTER_MIN: Pixels = px(400.);
 use arc_pdf_view::{
     AnnotationSelected, NavigationPanelController, PdfView, ToolKind, WorkMode,
@@ -66,6 +67,7 @@ pub struct PdfWindow {
     navigation: Entity<NavigationPanelController>,
     focus: FocusHandle,
     save_status: SaveStatus,
+    title_menu_open: bool,
     selected_annotation: Option<arc_pdf_view::AnnotationSelection>,
     /// Active text-edit session, created from an async `TextModel` snapshot.
     text_session: Option<arc_pdf_view::TextEditSession>,
@@ -106,14 +108,15 @@ impl PdfWindow {
             path,
             sidebar_open: false,
             inspector_open: false,
-            sidebar_width: PDF_PANE_WIDTH,
-            inspector_width: PDF_PANE_WIDTH,
+            sidebar_width: PDF_SIDEBAR_WIDTH,
+            inspector_width: PDF_INSPECTOR_WIDTH,
             sidebar_drag: None,
             actor,
             reader,
             navigation,
             focus: cx.focus_handle(),
             save_status: SaveStatus::Idle,
+            title_menu_open: false,
             selected_annotation: None,
             text_session: None,
             text_session_id: None,
@@ -353,6 +356,19 @@ impl PdfWindow {
         self.switch_tool(WorkMode::Edit, ToolKind::Watermark, window, cx);
     }
 
+    fn set_markup_tool(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.switch_tool(WorkMode::Markup, ToolKind::Read, window, cx);
+    }
+
+    fn set_fillsign_tool(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.switch_tool(WorkMode::FillSign, ToolKind::Read, window, cx);
+    }
+
+    fn toggle_title_menu(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.title_menu_open = !self.title_menu_open;
+        cx.notify();
+    }
+
     /// Commit any still-active session without writing. Used before tool
     /// changes and when the view leaves the work area.
     pub fn commit_active_sessions(&mut self, cx: &mut Context<Self>) {
@@ -380,11 +396,6 @@ impl PdfWindow {
 
     fn toggle_sidebar(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
-        cx.notify();
-    }
-
-    fn toggle_inspector(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        self.inspector_open = !self.inspector_open;
         cx.notify();
     }
 
@@ -541,6 +552,303 @@ impl PdfWindow {
                 .into_any_element(),
         )
     }
+
+    /// Header over the sidebar: owns the traffic-light clearance while the
+    /// sidebar is open, and pins Sidebar/AI to its right edge like macOS Notes
+    /// (quiet-md's `sidebar_header` model).
+    fn render_sidebar_header(&self, dark: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let icon_color: Hsla = if dark {
+            rgb(0xE7E7E7).into()
+        } else {
+            rgb(0x1D1D1F).into()
+        };
+        div()
+            .w(self.sidebar_width)
+            .h_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .pl(TRAFFIC_LIGHTS_W)
+            .pr(px(10.))
+            .child(div().flex_1().title_bar())
+            .child(
+                toolbar_icon_button("pdf-sidebar-collapse", PDF_SIDEBAR_SVG, dark, icon_color)
+                    .no_drag()
+                    .on_click(cx.listener(Self::toggle_sidebar)),
+            )
+            .child(
+                toolbar_icon_button("pdf-ai", PDF_AI_SVG, dark, icon_color)
+                    .no_drag()
+                    .opacity(0.5),
+            )
+    }
+
+    /// Document toolbar, matching Swift's default item order:
+    /// Sidebar/AI | separator | Home/Title | Markup/Edit/FillSign/Pages/Tools | Share.
+    fn render_toolbar(&self, dark: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let icon_color: Hsla = if dark {
+            rgb(0xE7E7E7).into()
+        } else {
+            rgb(0x1D1D1F).into()
+        };
+        let muted: Hsla = if dark {
+            rgb(0x98989D).into()
+        } else {
+            rgb(0x6E6E73).into()
+        };
+        let border = if dark { rgb(0x3B3B3D) } else { rgb(0xD6D6D8) };
+        let work_mode = self.reader.read(cx).work_mode();
+        let title = self
+            .path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("Untitled")
+            .to_string();
+        let status = match &self.save_status {
+            SaveStatus::Idle => String::new(),
+            SaveStatus::Saving => "Saving…".to_string(),
+            SaveStatus::Saved(count) => format!("Saved ({count} sessions)"),
+            SaveStatus::Failed(error) => format!("Save failed: {error}"),
+        };
+        let finder_path = self.path.clone();
+        let menu_row = |id: &'static str, label: String| {
+            div()
+                .id(ElementId::Name(id.into()))
+                .h(px(26.))
+                .flex()
+                .items_center()
+                .px(px(8.))
+                .rounded(px(4.))
+                .cursor_pointer()
+                .text_size(px(13.))
+                .hover(|d| d.bg(hsla(0., 0., 0., 0.06)))
+                .child(label)
+        };
+
+        div()
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .pl(if self.sidebar_open {
+                HEADER_CONTENT_INSET
+            } else {
+                TRAFFIC_LIGHTS_W
+            })
+            .pr(px(10.))
+            .text_color(icon_color)
+            .when(!self.sidebar_open, |d| {
+                d.child(
+                    toolbar_icon_button("pdf-sidebar-toggle", PDF_SIDEBAR_SVG, dark, icon_color)
+                        .no_drag()
+                        .on_click(cx.listener(Self::toggle_sidebar)),
+                )
+                .child(
+                    toolbar_icon_button("pdf-ai", PDF_AI_SVG, dark, icon_color)
+                        .no_drag()
+                        .opacity(0.5),
+                )
+                .child(div().w(px(1.)).h(px(20.)).mx(px(2.)).bg(border))
+            })
+            .child(
+                toolbar_icon_button("pdf-home", PDF_HOME_SVG, dark, icon_color)
+                    .no_drag()
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        // Home opens the library above this PDF window; the
+                        // PDF stays open underneath.
+                        cx.spawn(async move |_, cx| {
+                            cx.update(|app| crate::open_library_window(app));
+                        })
+                        .detach();
+                    })),
+            )
+            .child(
+                div()
+                    .relative()
+                    .child(
+                        div()
+                            .id("pdf-title")
+                            .h(px(30.))
+                            .max_w(px(280.))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .px(px(8.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .hover(|d| d.bg(hsla(0., 0., 0., 0.05)))
+                            .no_drag()
+                            .on_click(cx.listener(Self::toggle_title_menu))
+                            .child(
+                                div()
+                                    .max_w(px(240.))
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title),
+                            )
+                            .child(
+                                svg()
+                                    .data(PDF_CHEVRON_SVG)
+                                    .size(px(8.))
+                                    .text_color(icon_color),
+                            ),
+                    )
+                    .when(self.title_menu_open, |d| {
+                        d.child(deferred(
+                            div()
+                                .id("pdf-title-dismiss")
+                                .absolute()
+                                .top(px(0.))
+                                .left(px(0.))
+                                .size(px(0.))
+                                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                    if this.title_menu_open {
+                                        this.title_menu_open = false;
+                                        cx.notify();
+                                    }
+                                })),
+                        ))
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(32.))
+                                .left(px(0.))
+                                .w(px(190.))
+                                .flex()
+                                .flex_col()
+                                .p(px(4.))
+                                .rounded(px(6.))
+                                .bg(if dark { rgb(0x2C2C2E) } else { rgb(0xFFFFFF) })
+                                .border_1()
+                                .border_color(border)
+                                .shadow(small_shadow())
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .when(!status.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .px(px(8.))
+                                            .py(px(4.))
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .child(status),
+                                    )
+                                })
+                                .child(
+                                    menu_row("pdf-title-finder", "Show in Finder".to_string())
+                                        .no_drag()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.title_menu_open = false;
+                                            let dir = finder_path.parent().unwrap_or(&finder_path);
+                                            cx.open_url(&format!("file://{}", dir.display()));
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    menu_row("pdf-title-save", "Save".to_string())
+                                        .no_drag()
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.title_menu_open = false;
+                                            this.save(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    menu_row("pdf-title-save-as", "Save As…".to_string())
+                                        .no_drag()
+                                        .opacity(0.5),
+                                )
+                                .child(
+                                    menu_row("pdf-title-print", "Print…".to_string())
+                                        .no_drag()
+                                        .opacity(0.5),
+                                )
+                                .child(
+                                    menu_row("pdf-title-share", "Share".to_string())
+                                        .no_drag()
+                                        .opacity(0.5),
+                                ),
+                        )
+                    }),
+            )
+            .child(div().flex_1().min_w_0().title_bar())
+            .child(
+                toolbar_toggle_button(
+                    "pdf-markup",
+                    PDF_MARKUP_SVG,
+                    dark,
+                    icon_color,
+                    work_mode == WorkMode::Markup,
+                )
+                .no_drag()
+                .on_click(cx.listener(Self::set_markup_tool)),
+            )
+            .child(
+                toolbar_toggle_button(
+                    "pdf-edit",
+                    PDF_EDIT_SVG,
+                    dark,
+                    icon_color,
+                    work_mode == WorkMode::Edit,
+                )
+                .no_drag()
+                .on_click(cx.listener(Self::set_watermark_tool)),
+            )
+            .child(
+                toolbar_toggle_button(
+                    "pdf-fillsign",
+                    PDF_FILLSIGN_SVG,
+                    dark,
+                    icon_color,
+                    work_mode == WorkMode::FillSign,
+                )
+                .no_drag()
+                .on_click(cx.listener(Self::set_fillsign_tool)),
+            )
+            .child(
+                toolbar_icon_button("pdf-pages", PDF_PAGES_SVG, dark, icon_color)
+                    .no_drag()
+                    .opacity(0.5),
+            )
+            .child(
+                toolbar_icon_button("pdf-tools", PDF_TOOLS_SVG, dark, icon_color)
+                    .no_drag()
+                    .opacity(0.5),
+            )
+            .child(div().flex_1().min_w_0().title_bar())
+            .child(
+                toolbar_icon_button("pdf-share", PDF_SHARE_SVG, dark, icon_color)
+                    .no_drag()
+                    .opacity(0.5),
+            )
+    }
+
+    /// Full-width titlebar row. The thin line at the sidebar's right edge is
+    /// the GPUI equivalent of `NSTrackingSeparatorToolbarItem` (divider 0).
+    fn render_chrome(&self, dark: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let border = if dark { rgb(0x3B3B3D) } else { rgb(0xD6D6D8) };
+        div()
+            .h(TOOLBAR_HEIGHT)
+            .flex_none()
+            .relative()
+            .flex()
+            .flex_row()
+            .when(self.sidebar_open, |d| d.child(self.render_sidebar_header(dark, cx)))
+            .child(self.render_toolbar(dark, cx))
+            .when(self.sidebar_open, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(px(0.))
+                        .bottom(px(0.))
+                        .left(self.sidebar_width - px(1.))
+                        .w(px(1.))
+                        .bg(border),
+                )
+            })
+    }
 }
 
 impl Focusable for PdfWindow {
@@ -551,6 +859,8 @@ impl Focusable for PdfWindow {
 
 impl Render for PdfWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let sidebar_width = self.sidebar_width;
+        self.navigation.update(cx, |nav, _| nav.set_sidebar_width(sidebar_width));
         let drag = self.sidebar_drag;
         let left = if self.sidebar_open {
             div()
@@ -570,17 +880,11 @@ impl Render for PdfWindow {
             self.inspector_width,
             self.inspector_open,
         );
-        let path = self.path.clone();
         let reader = self.reader.clone();
         let dark = matches!(
             window.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         );
-        let icon_color: Hsla = if dark {
-            rgb(0xE7E7E7).into()
-        } else {
-            rgb(0x1D1D1F).into()
-        };
 
         div()
             .key_context("pdf")
@@ -601,116 +905,7 @@ impl Render for PdfWindow {
             }))
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .h(px(44.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(10.))
-                    .border_b_1()
-                    .border_color(rgb(0x33_333333))
-                    .child(
-                        toolbar_label_button(
-                            "pdf-sidebar-toggle",
-                            PDF_SIDEBAR_SVG,
-                            tr("Sidebar").as_ref(),
-                            dark,
-                            icon_color,
-                        )
-                        .on_click(cx.listener(Self::toggle_sidebar)),
-                    )
-                    .child(
-                        toolbar_label_button(
-                            "pdf-home",
-                            PDF_HOME_SVG,
-                            tr("Home").as_ref(),
-                            dark,
-                            icon_color,
-                        )
-                        .on_click(cx.listener(|_, _, window, _| {
-                            window.remove_window();
-                        })),
-                    )
-                    .child(
-                        toolbar_label_button(
-                            "pdf-save",
-                            PDF_SAVE_SVG,
-                            tr("Save").as_ref(),
-                            dark,
-                            icon_color,
-                        )
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.save(window, cx);
-                        })),
-                    )
-                    .child(
-                        toolbar_label_button(
-                            "pdf-tool-read",
-                            PDF_READ_SVG,
-                            tr("Read").as_ref(),
-                            dark,
-                            icon_color,
-                        )
-                        .on_click(cx.listener(Self::set_read_tool)),
-                    )
-                    .child(
-                        toolbar_label_button(
-                            "pdf-tool-watermark",
-                            PDF_WATERMARK_SVG,
-                            tr("Watermark").as_ref(),
-                            dark,
-                            icon_color,
-                        )
-                        .on_click(cx.listener(Self::set_watermark_tool)),
-                    )
-                    .child(
-                        toolbar_label_button(
-                            "pdf-tool-text",
-                            PDF_TEXT_SVG,
-                            tr("Text").as_ref(),
-                            dark,
-                            icon_color,
-                        )
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.begin_text_edit(window, cx);
-                        })),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(0x99_999999))
-                            .child(self.reader.read(cx).work_mode().label().to_string()),
-                    )
-                    .child(
-                        toolbar_label_button(
-                            "pdf-inspector-toggle",
-                            PDF_INSPECTOR_SVG,
-                            tr("Inspector").as_ref(),
-                            dark,
-                            icon_color,
-                        )
-                        .on_click(cx.listener(Self::toggle_inspector)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(path.display().to_string()),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(0x99_999999))
-                            .child(match &self.save_status {
-                                SaveStatus::Idle => String::new(),
-                                SaveStatus::Saving => "Saving…".to_string(),
-                                SaveStatus::Saved(count) => format!("Saved ({count} sessions)"),
-                                SaveStatus::Failed(error) => format!("Save failed: {error}"),
-                            }),
-                    ),
-            )
+            .child(self.render_chrome(dark, cx))
             .child(
                 div()
                     .id("pdf-workspace")

@@ -84,6 +84,17 @@ impl<'doc> Page<'doc> {
         }
         let _bitmap_guard = BitmapGuard(bitmap);
 
+        // Stable pseudo-random fill so adjacent render regions are visually
+        // distinguishable while a given tile keeps the same colour on redraw.
+        let seed = (self.id.0 as u32)
+            .wrapping_add(x_pt.to_bits())
+            .wrapping_add(y_pt.to_bits().rotate_left(7))
+            .wrapping_add((width as u32).wrapping_mul(2_654_435_761))
+            .wrapping_add((height as u32).wrapping_mul(1_597_334_677));
+        let r = 96 + (seed & 0x7F);
+        let g = 96 + ((seed >> 8) & 0x7F);
+        let b = 96 + ((seed >> 16) & 0x7F);
+        let background = 0xFF00_0000 | (r << 16) | (g << 8) | b;
         serial::with_pdfium(|| unsafe {
             sys::FPDFBitmap_FillRect(
                 bitmap,
@@ -91,7 +102,7 @@ impl<'doc> Page<'doc> {
                 0,
                 width as std::os::raw::c_int,
                 height as std::os::raw::c_int,
-                0xFFFFFFFF,
+                background as u64,
             );
         });
         let matrix = sys::FS_MATRIX {
