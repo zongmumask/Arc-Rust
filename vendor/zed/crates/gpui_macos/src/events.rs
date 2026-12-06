@@ -255,6 +255,8 @@ pub(crate) unsafe fn platform_input_from_native(
                 };
 
                 let magnification = native_event.magnification() as f32;
+                #[cfg(debug_assertions)]
+                println!("[Render][Mac] NSEventType::Magnify magnification={}", magnification);
 
                 PlatformInput::Pinch(PinchEvent {
                     position: point(

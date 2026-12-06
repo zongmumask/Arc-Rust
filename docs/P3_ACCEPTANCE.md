@@ -143,10 +143,11 @@ cargo test -p arc-pdf-view --locked text_edit_session
 - The full P3 acceptance wording includes "scroll → zoom → select annotation
   → text edit → commit → save → reopen". This slice covers commit → save →
   reopen, generation-aware scroll/zoom rendering, and the minimal
-  Read/Watermark tool/session loop, and annotation selection with AP raster
-  rendering. A minimal text-edit slice is wired, but the full caret/selection
-  editor, hit-testing to choose the edited paragraph, font metrics and reflow
-  are still pending, as is the drawn vector layer.
+  Read/Watermark tool/session loop, and annotation selection with both AP
+  raster rendering and native vector rendering (ink/shape geometry from the
+  annotation dictionary/AP, rebuilt per zoom). A minimal text-edit slice is
+  wired, but the full caret/selection editor, hit-testing to choose the edited
+  paragraph, font metrics and reflow are still pending.
 - Tool switching exposes Read, Watermark and Text; markup, FillSign, redact,
   and prepare-form modes have enum values but no concrete tools or sessions.
 - The text-edit UI currently edits the first glyph of the current page's
