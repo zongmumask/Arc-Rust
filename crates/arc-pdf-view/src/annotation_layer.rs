@@ -40,6 +40,22 @@ pub enum AnnotationRepresentation {
     Vector,
 }
 
+/// Whether the annotation layer must let the page content show through.
+/// Mirrors Swift `AnnotationLayer.usesMultiplyBlend`: markup annotations and
+/// widgets are composited with multiply so text under a highlight stays
+/// legible. GPUI has no multiply blend mode, so the view approximates it with
+/// a reduced layer opacity until the renderer gains a blend primitive.
+pub fn uses_multiply_blend(subtype: AnnotationSubtype) -> bool {
+    matches!(
+        subtype,
+        AnnotationSubtype::Highlight
+            | AnnotationSubtype::Underline
+            | AnnotationSubtype::Squiggly
+            | AnnotationSubtype::Strikeout
+            | AnnotationSubtype::Widget
+    )
+}
+
 impl AnnotationRepresentation {
     /// Subtype + lifecycle dispatch. A draft annotation is always vector so
     /// editing can use live geometry; committed markup uses its AP raster.
@@ -92,10 +108,19 @@ fn rgba(color: Rgb) -> gpui::Rgba {
     }
 }
 
-fn map_point(value: Vec2, origin_x: f32, origin_y: f32, zoom: f32, inset: f32) -> gpui::Point<Pixels> {
+/// Annotation geometry is in PDF page space (bottom-left origin); the page
+/// view is top-left. Flip once here so vector layers align with AP bitmaps.
+fn map_point(
+    value: Vec2,
+    origin_x: f32,
+    origin_y: f32,
+    page_height: f32,
+    zoom: f32,
+    inset: f32,
+) -> gpui::Point<Pixels> {
     gpui::point(
         px((value.x + origin_x) * zoom + inset),
-        px((value.y + origin_y) * zoom),
+        px((page_height - value.y + origin_y) * zoom),
     )
 }
 
@@ -104,6 +129,7 @@ fn append_ops(
     path: &AppearancePath,
     origin_x: f32,
     origin_y: f32,
+    page_height: f32,
     zoom: f32,
     inset: f32,
 ) {
@@ -112,7 +138,7 @@ fn append_ops(
         match op {
             PathOp::Move | PathOp::Line => {
                 if let Some(p) = path.points.get(cursor) {
-                    let mapped = map_point(*p, origin_x, origin_y, zoom, inset);
+                    let mapped = map_point(*p, origin_x, origin_y, page_height, zoom, inset);
                     if *op == PathOp::Move {
                         builder.move_to(mapped);
                     } else {
@@ -128,9 +154,9 @@ fn append_ops(
                     path.points.get(cursor + 2),
                 ) {
                     builder.cubic_bezier_to(
-                        map_point(*c, origin_x, origin_y, zoom, inset),
-                        map_point(*a, origin_x, origin_y, zoom, inset),
-                        map_point(*b, origin_x, origin_y, zoom, inset),
+                        map_point(*c, origin_x, origin_y, page_height, zoom, inset),
+                        map_point(*a, origin_x, origin_y, page_height, zoom, inset),
+                        map_point(*b, origin_x, origin_y, page_height, zoom, inset),
                     );
                     cursor += 3;
                 }
@@ -147,6 +173,7 @@ pub(crate) fn build_vector_paths(
     snapshot: &AnnotationVectorSnapshot,
     origin_x: f32,
     origin_y: f32,
+    page_height: f32,
     zoom: f32,
     inset: f32,
 ) -> Vec<VectorPaintPath> {
@@ -160,7 +187,7 @@ pub(crate) fn build_vector_paths(
             let mut builder = PathBuilder::stroke(px((*line_width * zoom).max(0.5)));
             for stroke_points in strokes {
                 for (index, p) in stroke_points.iter().enumerate() {
-                    let mapped = map_point(*p, origin_x, origin_y, zoom, inset);
+                    let mapped = map_point(*p, origin_x, origin_y, page_height, zoom, inset);
                     if index == 0 {
                         builder.move_to(mapped);
                     } else {
@@ -185,7 +212,7 @@ pub(crate) fn build_vector_paths(
                             FillRule::NonZero
                         },
                     }));
-                    append_ops(&mut builder, path, origin_x, origin_y, zoom, inset);
+                    append_ops(&mut builder, path, origin_x, origin_y, page_height, zoom, inset);
                     if let (Ok(gpui_path), Some(color)) = (builder.build(), path.fill) {
                         out.push(VectorPaintPath {
                             path: gpui_path,
@@ -216,7 +243,7 @@ pub(crate) fn build_vector_paths(
                     let mut builder = PathBuilder::stroke(px(options.line_width))
                         .with_style(PathStyle::Stroke(options))
                         .dash_array(&dash);
-                    append_ops(&mut builder, path, origin_x, origin_y, zoom, inset);
+                    append_ops(&mut builder, path, origin_x, origin_y, page_height, zoom, inset);
                     if let (Ok(gpui_path), Some(color)) = (builder.build(), path.stroke) {
                         out.push(VectorPaintPath {
                             path: gpui_path,
@@ -302,6 +329,29 @@ mod tests {
     }
 
     #[test]
+    fn markup_and_widget_layers_request_multiply_blend() {
+        for subtype in [
+            AnnotationSubtype::Highlight,
+            AnnotationSubtype::Underline,
+            AnnotationSubtype::Squiggly,
+            AnnotationSubtype::Strikeout,
+            AnnotationSubtype::Widget,
+        ] {
+            assert!(uses_multiply_blend(subtype), "{subtype:?} must blend");
+        }
+        for subtype in [
+            AnnotationSubtype::Ink,
+            AnnotationSubtype::Square,
+            AnnotationSubtype::Circle,
+            AnnotationSubtype::Stamp,
+            AnnotationSubtype::FreeText,
+            AnnotationSubtype::Link,
+        ] {
+            assert!(!uses_multiply_blend(subtype), "{subtype:?} must not blend");
+        }
+    }
+
+    #[test]
     fn vector_paths_are_built_from_ink_and_appearance_geometry() {
         let base = AnnotationVectorSnapshot {
             subtype: AnnotationSubtype::Ink,
@@ -316,7 +366,7 @@ mod tests {
                 line_width: 2.0,
             },
         };
-        assert_eq!(build_vector_paths(&base, 0.0, 0.0, 2.0, 0.0).len(), 1);
+        assert_eq!(build_vector_paths(&base, 0.0, 0.0, 200.0, 2.0, 0.0).len(), 1);
 
         let shape = AnnotationVectorSnapshot {
             subtype: AnnotationSubtype::Square,
@@ -344,6 +394,6 @@ mod tests {
                 }],
             },
         };
-        assert_eq!(build_vector_paths(&shape, 0.0, 0.0, 2.0, 0.0).len(), 1);
+        assert_eq!(build_vector_paths(&shape, 0.0, 0.0, 200.0, 2.0, 0.0).len(), 1);
     }
 }

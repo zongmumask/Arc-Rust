@@ -7,11 +7,6 @@ use arc_pdf_core::PageId;
 use arc_pdfium_sys as sys;
 use std::ptr::NonNull;
 
-/// Temporary visual-debug switch: colour each rendered rectangle with a stable
-/// pseudo-random tint so preview/tile coverage is obvious. Set this to `false`
-/// (or replace the block in `render_region`) to restore white paper.
-pub(crate) const DEBUG_RANDOM_BACKGROUND: bool = true;
-
 /// A loaded `FPDF_PAGE`. The borrow of `Document` keeps the owner alive.
 pub struct Page<'doc> {
     pub(crate) handle: NonNull<sys::fpdf_page_t__>,
@@ -35,6 +30,13 @@ impl<'doc> Page<'doc> {
 
     pub fn id(&self) -> PageId {
         self.id
+    }
+
+    /// Page size in PDF points, needed to map bottom-origin annotation rects
+    /// into the top-origin render device.
+    pub fn size(&self) -> Result<arc_pdf_core::Size> {
+        let (width, height) = self._doc.page_size(self.id)?;
+        Ok(arc_pdf_core::Size::new(width, height))
     }
 
     pub(crate) fn document_handle(&self) -> sys::FPDF_DOCUMENT {
@@ -100,22 +102,9 @@ impl<'doc> Page<'doc> {
         }
         let _bitmap_guard = BitmapGuard(bitmap);
 
-        // Temporary debug tint. A full-page preview and each 128pt tile get a
-        // different stable colour, making coverage and grid boundaries visible.
-        // Set DEBUG_RANDOM_BACKGROUND to false to restore white paper.
-        let background: u64 = if DEBUG_RANDOM_BACKGROUND {
-            let seed = (self.id.0 as u32)
-                .wrapping_add(x_pt.to_bits())
-                .wrapping_add(y_pt.to_bits().rotate_left(7))
-                .wrapping_add((width as u32).wrapping_mul(2_654_435_761))
-                .wrapping_add((height as u32).wrapping_mul(1_597_334_677));
-            let r = 96 + (seed & 0x7F);
-            let g = 96 + ((seed >> 8) & 0x7F);
-            let b = 96 + ((seed >> 16) & 0x7F);
-            0xFF00_0000u64 | ((r as u64) << 16) | ((g as u64) << 8) | b as u64
-        } else {
-            0xFFFF_FFFF
-        };
+        // Opaque white paper, matching PDF page semantics. Tile/preview
+        // coverage is verified by tests, not by diagnostic tinting.
+        let background: u64 = 0xFFFF_FFFF;
         serial::with_pdfium(|| unsafe {
             sys::FPDFBitmap_FillRect(
                 bitmap,

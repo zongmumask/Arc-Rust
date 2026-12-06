@@ -1,16 +1,648 @@
 • lib.rs:41 [Log] debug file sink ready: "/Users/Daniel/Projects/Arc-Rust/.codebuddy/render-debug.log"
-• page.rs:70 [Render] page: 0 scale: 0.625 rect: (0.0, 0.0, 576.0, 720.0)
-• page.rs:70 [Render] page: 0 scale: 0.5882353 rect: (0.0, 0.0, 612.0, 792.0)
-• page.rs:70 [Render] page: 0 scale: 0.625 rect: (0.0, 0.0, 576.0, 720.0)
-• page.rs:70 [Render] page: 0 scale: 0.675 rect: (0.0, 0.0, 400.0, 800.0)
-• page.rs:70 [Render] page: 0 scale: 0.5882353 rect: (0.0, 0.0, 612.0, 792.0)
-• page.rs:150 [Render] FPDF page: 0 scale: 0.5882353 rect: (0.0, 0.0, 612.0, 792.0) bitmap: 360x466
-• page.rs:150 [Render] FPDF page: 0 scale: 0.675 rect: (0.0, 0.0, 400.0, 800.0) bitmap: 270x540
-• page.rs:150 [Render] FPDF page: 0 scale: 0.625 rect: (0.0, 0.0, 576.0, 720.0) bitmap: 360x450
-• page.rs:150 [Render] FPDF page: 0 scale: 0.625 rect: (0.0, 0.0, 576.0, 720.0) bitmap: 360x450
-• page.rs:150 [Render] FPDF page: 0 scale: 0.5882353 rect: (0.0, 0.0, 612.0, 792.0) bitmap: 360x466
-• page.rs:166 [Render] done page: 0 rect: (0.0, 0.0, 400.0, 800.0) raster: 270x540
-• page.rs:166 [Render] done page: 0 rect: (0.0, 0.0, 612.0, 792.0) raster: 360x466
-• page.rs:166 [Render] done page: 0 rect: (0.0, 0.0, 576.0, 720.0) raster: 360x450
-• page.rs:166 [Render] done page: 0 rect: (0.0, 0.0, 576.0, 720.0) raster: 360x450
-• page.rs:166 [Render] done page: 0 rect: (0.0, 0.0, 612.0, 792.0) raster: 360x466
+• page.rs:72 [Render] page: 0 scale: 0.675 rect: (0.0, 0.0, 400.0, 800.0)
+• page.rs:72 [Render] page: 0 scale: 0.625 rect: (0.0, 0.0, 576.0, 720.0)
+• page.rs:72 [Render] page: 0 scale: 0.625 rect: (0.0, 0.0, 576.0, 720.0)
+• page.rs:72 [Render] page: 0 scale: 0.5882353 rect: (0.0, 0.0, 612.0, 792.0)
+• page.rs:139 [Render] FPDF page: 0 scale: 0.675 rect: (0.0, 0.0, 400.0, 800.0) bitmap: 270x540
+• page.rs:139 [Render] FPDF page: 0 scale: 0.625 rect: (0.0, 0.0, 576.0, 720.0) bitmap: 360x450
+• page.rs:72 [Render] page: 0 scale: 0.5882353 rect: (0.0, 0.0, 612.0, 792.0)
+• page.rs:139 [Render] FPDF page: 0 scale: 0.625 rect: (0.0, 0.0, 576.0, 720.0) bitmap: 360x450
+• page.rs:139 [Render] FPDF page: 0 scale: 0.5882353 rect: (0.0, 0.0, 612.0, 792.0) bitmap: 360x466
+• page.rs:139 [Render] FPDF page: 0 scale: 0.5882353 rect: (0.0, 0.0, 612.0, 792.0) bitmap: 360x466
+• page.rs:155 [Render] done page: 0 rect: (0.0, 0.0, 400.0, 800.0) raster: 270x540
+• page.rs:155 [Render] done page: 0 rect: (0.0, 0.0, 576.0, 720.0) raster: 360x450
+• page.rs:155 [Render] done page: 0 rect: (0.0, 0.0, 612.0, 792.0) raster: 360x466
+• page.rs:155 [Render] done page: 0 rect: (0.0, 0.0, 612.0, 792.0) raster: 360x466
+• page.rs:155 [Render] done page: 0 rect: (0.0, 0.0, 576.0, 720.0) raster: 360x450
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: -0.0 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:820 [Render] submit preview page: 0 scale: 2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -0.0 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 0 row: 0 rect: (0.0, 0.0, 128.0, 128.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 1 row: 0 rect: (128.0, 0.0, 128.0, 128.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 2 row: 0 rect: (256.0, 0.0, 128.0, 128.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 3 row: 0 rect: (384.0, 0.0, 128.0, 128.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 4 row: 0 rect: (512.0, 0.0, 64.0, 128.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 0 row: 1 rect: (0.0, 128.0, 128.0, 128.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 1 row: 1 rect: (128.0, 128.0, 128.0, 128.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 2 row: 1 rect: (256.0, 128.0, 128.0, 128.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 3 row: 1 rect: (384.0, 128.0, 128.0, 128.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 4 row: 1 rect: (512.0, 128.0, 64.0, 128.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 0 row: 2 rect: (0.0, 256.0, 128.0, 128.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 1 row: 2 rect: (128.0, 256.0, 128.0, 128.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 2 row: 2 rect: (256.0, 256.0, 128.0, 128.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 3 row: 2 rect: (384.0, 256.0, 128.0, 128.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 4 row: 2 rect: (512.0, 256.0, 64.0, 128.0) scale: 4
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(0), page: PageId(0), role: Thumbnail, tile: Some(TileCoord { col: 0, row: 0 }), bucket: ScaleBucket(4), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: Thumbnail
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(0), page: PageId(0), role: Thumbnail, tile: Some(TileCoord { col: 0, row: 0 }), bucket: ScaleBucket(4), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(0), page: PageId(0), role: Thumbnail, tile: Some(TileCoord { col: 0, row: 0 }), bucket: ScaleBucket(4), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 0 scale: 2 rect: (0.0, 0.0, 576.0, 720.0)
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: -0.0 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• page.rs:139 [Render] FPDF page: 0 scale: 2 rect: (0.0, 0.0, 576.0, 720.0) bitmap: 1152x1440
+• page.rs:155 [Render] done page: 0 rect: (0.0, 0.0, 576.0, 720.0) raster: 1152x1440
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(0), page: PageId(1), role: Thumbnail, tile: Some(TileCoord { col: 1, row: 0 }), bucket: ScaleBucket(4), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: Thumbnail
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(0), page: PageId(1), role: Thumbnail, tile: Some(TileCoord { col: 1, row: 0 }), bucket: ScaleBucket(4), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(0), page: PageId(1), role: Thumbnail, tile: Some(TileCoord { col: 1, row: 0 }), bucket: ScaleBucket(4), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 1 scale: 2 rect: (0.0, 0.0, 576.0, 720.0)
+• page.rs:139 [Render] FPDF page: 1 scale: 2 rect: (0.0, 0.0, 576.0, 720.0) bitmap: 1152x1440
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: -0.0 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• page.rs:155 [Render] done page: 1 rect: (0.0, 0.0, 576.0, 720.0) raster: 1152x1440
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Preview, tile: None, bucket: ScaleBucket(4), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: Preview
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Preview, tile: None, bucket: ScaleBucket(4), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Preview, tile: None, bucket: ScaleBucket(4), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: -0.0 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• page.rs:72 [Render] page: 0 scale: 2 rect: (0.0, 0.0, 576.0, 720.0)
+• page.rs:139 [Render] FPDF page: 0 scale: 2 rect: (0.0, 0.0, 576.0, 720.0) bitmap: 1152x1440
+• page.rs:155 [Render] done page: 0 rect: (0.0, 0.0, 576.0, 720.0) raster: 1152x1440
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 0, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• pdf_view.rs:844 [Render] preview result page: 0 raster: Some((1152, 1440))
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 0, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 0, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 0 scale: 4 rect: (0.0, 0.0, 128.0, 128.0)
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (0.0, 0.0, 128.0, 128.0) bitmap: 512x512
+• page.rs:155 [Render] done page: 0 rect: (0.0, 0.0, 128.0, 128.0) raster: 512x512
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 1, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 1, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 1, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 0 scale: 4 rect: (128.0, 0.0, 128.0, 128.0)
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (128.0, 0.0, 128.0, 128.0) bitmap: 512x512
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: -0.0 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• page.rs:155 [Render] done page: 0 rect: (128.0, 0.0, 128.0, 128.0) raster: 512x512
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 2, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 2, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 2, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 0 scale: 4 rect: (256.0, 0.0, 128.0, 128.0)
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (256.0, 0.0, 128.0, 128.0) bitmap: 512x512
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: -0.0 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• page.rs:155 [Render] done page: 0 rect: (256.0, 0.0, 128.0, 128.0) raster: 512x512
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 3, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 3, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 3, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 0 scale: 4 rect: (384.0, 0.0, 128.0, 128.0)
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (384.0, 0.0, 128.0, 128.0) bitmap: 512x512
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: -0.0 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• page.rs:155 [Render] done page: 0 rect: (384.0, 0.0, 128.0, 128.0) raster: 512x512
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 4, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 4, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 4, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 0 scale: 4 rect: (512.0, 0.0, 64.0, 128.0)
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (512.0, 0.0, 64.0, 128.0) bitmap: 256x512
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: -0.0 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• page.rs:155 [Render] done page: 0 rect: (512.0, 0.0, 64.0, 128.0) raster: 256x512
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 0, row: 1 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 0, row: 1 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 0, row: 1 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 0 scale: 4 rect: (0.0, 128.0, 128.0, 128.0)
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (0.0, 128.0, 128.0, 128.0) bitmap: 512x512
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: -0.0 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• page.rs:155 [Render] done page: 0 rect: (0.0, 128.0, 128.0, 128.0) raster: 512x512
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 1, row: 1 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 1, row: 1 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 1, row: 1 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 0 scale: 4 rect: (128.0, 128.0, 128.0, 128.0)
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (128.0, 128.0, 128.0, 128.0) bitmap: 512x512
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: -0.0 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• page.rs:155 [Render] done page: 0 rect: (128.0, 128.0, 128.0, 128.0) raster: 512x512
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 2, row: 1 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 2, row: 1 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 2, row: 1 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 0 scale: 4 rect: (256.0, 128.0, 128.0, 128.0)
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (256.0, 128.0, 128.0, 128.0) bitmap: 512x512
+• page.rs:155 [Render] done page: 0 rect: (256.0, 128.0, 128.0, 128.0) raster: 512x512
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: -0.0 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 3, row: 1 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 3, row: 1 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 3, row: 1 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 0 scale: 4 rect: (384.0, 128.0, 128.0, 128.0)
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (384.0, 128.0, 128.0, 128.0) bitmap: 512x512
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: -0.0 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• page.rs:155 [Render] done page: 0 rect: (384.0, 128.0, 128.0, 128.0) raster: 512x512
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 4, row: 1 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 4, row: 1 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 4, row: 1 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 0 scale: 4 rect: (512.0, 128.0, 64.0, 128.0)
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (512.0, 128.0, 64.0, 128.0) bitmap: 256x512
+• page.rs:155 [Render] done page: 0 rect: (512.0, 128.0, 64.0, 128.0) raster: 256x512
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 0, row: 2 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 0, row: 2 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 0, row: 2 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: -0.0 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• page.rs:72 [Render] page: 0 scale: 4 rect: (0.0, 256.0, 128.0, 128.0)
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (0.0, 256.0, 128.0, 128.0) bitmap: 512x512
+• page.rs:155 [Render] done page: 0 rect: (0.0, 256.0, 128.0, 128.0) raster: 512x512
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 1, row: 2 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 1, row: 2 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 1, row: 2 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 0 scale: 4 rect: (128.0, 256.0, 128.0, 128.0)
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (128.0, 256.0, 128.0, 128.0) bitmap: 512x512
+• page.rs:155 [Render] done page: 0 rect: (128.0, 256.0, 128.0, 128.0) raster: 512x512
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 2, row: 2 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 2, row: 2 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 2, row: 2 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: -0.0 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• page.rs:72 [Render] page: 0 scale: 4 rect: (256.0, 256.0, 128.0, 128.0)
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (256.0, 256.0, 128.0, 128.0) bitmap: 512x512
+• page.rs:155 [Render] done page: 0 rect: (256.0, 256.0, 128.0, 128.0) raster: 512x512
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 3, row: 2 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 3, row: 2 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 3, row: 2 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 0 scale: 4 rect: (384.0, 256.0, 128.0, 128.0)
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (384.0, 256.0, 128.0, 128.0) bitmap: 512x512
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: -0.0 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• page.rs:155 [Render] done page: 0 rect: (384.0, 256.0, 128.0, 128.0) raster: 512x512
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 4, row: 2 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 4, row: 2 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 4, row: 2 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 0 scale: 4 rect: (512.0, 256.0, 64.0, 128.0)
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (512.0, 256.0, 64.0, 128.0) bitmap: 256x512
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: -0.0 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• page.rs:155 [Render] done page: 0 rect: (512.0, 256.0, 64.0, 128.0) raster: 256x512
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Annotation, tile: Some(TileCoord { col: 0, row: -1 }), bucket: ScaleBucket(4), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Annotation, tile: Some(TileCoord { col: 0, row: -1 }), bucket: ScaleBucket(4), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Annotation, tile: Some(TileCoord { col: 0, row: -1 }), bucket: ScaleBucket(4), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: -0.0 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: -0.0 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: -0.0 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: -0.0 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 0.48333335 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 0.48333335 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 0.48333335 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 2.9 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 2.9 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 2.9 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 6.283334 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 6.283334 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 6.283334 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 13.533334 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 13.533334 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 13.533334 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 26.1 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 26.1 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 26.1 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 42.050003 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 42.050003 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 20 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 0 row: 3 rect: (0.0, 384.0, 128.0, 128.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 1 row: 3 rect: (128.0, 384.0, 128.0, 128.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 2 row: 3 rect: (256.0, 384.0, 128.0, 128.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 3 row: 3 rect: (384.0, 384.0, 128.0, 128.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 4 row: 3 rect: (512.0, 384.0, 64.0, 128.0) scale: 4
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 0, row: 3 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 0, row: 3 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 0, row: 3 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 0 scale: 4 rect: (0.0, 384.0, 128.0, 128.0)
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (0.0, 384.0, 128.0, 128.0) bitmap: 512x512
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 42.050003 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 59.933334 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 59.933334 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 20 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• page.rs:155 [Render] done page: 0 rect: (0.0, 384.0, 128.0, 128.0) raster: 512x512
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 1, row: 3 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 1, row: 3 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 1, row: 3 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 0 scale: 4 rect: (128.0, 384.0, 128.0, 128.0)
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (128.0, 384.0, 128.0, 128.0) bitmap: 512x512
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 59.933334 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 75.4 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 75.4 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 20 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• page.rs:155 [Render] done page: 0 rect: (128.0, 384.0, 128.0, 128.0) raster: 512x512
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 75.4 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 2, row: 3 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 2, row: 3 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 2, row: 3 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 0 scale: 4 rect: (256.0, 384.0, 128.0, 128.0)
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (256.0, 384.0, 128.0, 128.0) bitmap: 512x512
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 88.450005 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 88.450005 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 20 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 88.450005 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• page.rs:155 [Render] done page: 0 rect: (256.0, 384.0, 128.0, 128.0) raster: 512x512
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 3, row: 3 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 3, row: 3 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 3, row: 3 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 88.450005 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 110.200005 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 110.200005 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 20 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:820 [Render] submit preview page: 1 scale: 2
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -613.8 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 0 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• page.rs:72 [Render] page: 0 scale: 4 rect: (384.0, 384.0, 128.0, 128.0)
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (384.0, 384.0, 128.0, 128.0) bitmap: 512x512
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 110.200005 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 135.33334 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 135.33334 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -588.6666 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 0 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• page.rs:155 [Render] done page: 0 rect: (384.0, 384.0, 128.0, 128.0) raster: 512x512
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 4, row: 3 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 135.33334 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 4, row: 3 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 4, row: 3 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 0 scale: 4 rect: (512.0, 384.0, 64.0, 128.0)
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 161.43333 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (512.0, 384.0, 64.0, 128.0) bitmap: 256x512
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 161.43333 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 20 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 0 row: 4 rect: (0.0, 512.0, 128.0, 128.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 1 row: 4 rect: (128.0, 512.0, 128.0, 128.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 2 row: 4 rect: (256.0, 512.0, 128.0, 128.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 3 row: 4 rect: (384.0, 512.0, 128.0, 128.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 4 row: 4 rect: (512.0, 512.0, 64.0, 128.0) scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -562.56665 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 0 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• page.rs:155 [Render] done page: 0 rect: (512.0, 384.0, 64.0, 128.0) raster: 256x512
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(1), role: Preview, tile: None, bucket: ScaleBucket(4), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: Prefetch
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(1), role: Preview, tile: None, bucket: ScaleBucket(4), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 161.43333 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 187.53334 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 187.53334 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 20 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -536.4667 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 0 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(1), role: Preview, tile: None, bucket: ScaleBucket(4), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 1 scale: 2 rect: (0.0, 0.0, 576.0, 720.0)
+• page.rs:139 [Render] FPDF page: 1 scale: 2 rect: (0.0, 0.0, 576.0, 720.0) bitmap: 1152x1440
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 187.53334 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 212.66667 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 212.66667 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 20 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -511.3333 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 0 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 212.66667 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 236.83334 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 236.83334 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 20 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -487.16666 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 0 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 236.83334 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 262.45 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 262.45 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -461.55 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 0 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 262.45 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 287.1 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 287.1 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -436.9 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 0 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 287.1 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 309.81668 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 309.81668 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 20 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 0 row: 5 rect: (0.0, 640.0, 128.0, 80.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 1 row: 5 rect: (128.0, 640.0, 128.0, 80.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 2 row: 5 rect: (256.0, 640.0, 128.0, 80.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 3 row: 5 rect: (384.0, 640.0, 128.0, 80.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 0 col: 4 row: 5 rect: (512.0, 640.0, 64.0, 80.0) scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -414.18332 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 0 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 309.81668 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 330.6 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 330.6 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 20 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -393.4 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 0 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 367.81668 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 367.81668 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 20 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -356.18332 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 0 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 367.81668 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 367.81668 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 367.81668 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 369.2667 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 369.2667 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 20 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -354.7333 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 0 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 374.1 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 374.1 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 20 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -349.9 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 5 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• page_view.rs:218 [Render] submit tile page: 1 col: 0 row: 0 rect: (0.0, 0.0, 128.0, 128.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 1 col: 1 row: 0 rect: (128.0, 0.0, 128.0, 128.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 1 col: 2 row: 0 rect: (256.0, 0.0, 128.0, 128.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 1 col: 3 row: 0 rect: (384.0, 0.0, 128.0, 128.0) scale: 4
+• page_view.rs:218 [Render] submit tile page: 1 col: 4 row: 0 rect: (512.0, 0.0, 64.0, 128.0) scale: 4
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 426.30002 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 426.30002 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -297.69998 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 5 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 426.30002 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 428.23334 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 428.23334 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -295.76666 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 5 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 428.23334 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 429.2 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 429.2 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -294.8 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 5 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 429.2 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• page.rs:155 [Render] done page: 1 rect: (0.0, 0.0, 576.0, 720.0) raster: 1152x1440
+• pdf_view.rs:844 [Render] preview result page: 1 raster: Some((1152, 1440))
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 0, row: 4 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 0, row: 4 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 0, row: 4 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 429.68335 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 429.68335 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -294.31665 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 5 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• page.rs:72 [Render] page: 0 scale: 4 rect: (0.0, 512.0, 128.0, 128.0)
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (0.0, 512.0, 128.0, 128.0) bitmap: 512x512
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 429.68335 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• page.rs:155 [Render] done page: 0 rect: (0.0, 512.0, 128.0, 128.0) raster: 512x512
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 1, row: 4 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 1, row: 4 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 1, row: 4 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 429.68335 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• page.rs:72 [Render] page: 0 scale: 4 rect: (128.0, 512.0, 128.0, 128.0)
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (128.0, 512.0, 128.0, 128.0) bitmap: 512x512
+• page.rs:155 [Render] done page: 0 rect: (128.0, 512.0, 128.0, 128.0) raster: 512x512
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 2, row: 4 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 2, row: 4 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 429.68335 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 2, row: 4 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 0 scale: 4 rect: (256.0, 512.0, 128.0, 128.0)
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (256.0, 512.0, 128.0, 128.0) bitmap: 512x512
+• page.rs:155 [Render] done page: 0 rect: (256.0, 512.0, 128.0, 128.0) raster: 512x512
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 3, row: 4 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 3, row: 4 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 3, row: 4 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 0 scale: 4 rect: (384.0, 512.0, 128.0, 128.0)
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 429.68335 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (384.0, 512.0, 128.0, 128.0) bitmap: 512x512
+• page.rs:155 [Render] done page: 0 rect: (384.0, 512.0, 128.0, 128.0) raster: 512x512
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 4, row: 4 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 4, row: 4 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 4, row: 4 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 0 scale: 4 rect: (512.0, 512.0, 64.0, 128.0)
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (512.0, 512.0, 64.0, 128.0) bitmap: 256x512
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 429.68335 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• page.rs:155 [Render] done page: 0 rect: (512.0, 512.0, 64.0, 128.0) raster: 256x512
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Annotation, tile: Some(TileCoord { col: 1, row: -1 }), bucket: ScaleBucket(4), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Annotation, tile: Some(TileCoord { col: 1, row: -1 }), bucket: ScaleBucket(4), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Annotation, tile: Some(TileCoord { col: 1, row: -1 }), bucket: ScaleBucket(4), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 429.68335 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 0, row: 5 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 0, row: 5 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 0, row: 5 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 0 scale: 4 rect: (0.0, 640.0, 128.0, 80.0)
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (0.0, 640.0, 128.0, 80.0) bitmap: 512x320
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 429.68335 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• page.rs:155 [Render] done page: 0 rect: (0.0, 640.0, 128.0, 80.0) raster: 512x320
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 1, row: 5 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 1, row: 5 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 1, row: 5 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 0 scale: 4 rect: (128.0, 640.0, 128.0, 80.0)
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 429.2 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 429.2 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -294.8 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 5 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 429.2 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 428.71667 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 428.71667 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -295.28333 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 5 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (128.0, 640.0, 128.0, 80.0) bitmap: 512x320
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 428.71667 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 428.23334 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 428.23334 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -295.76666 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 5 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• page.rs:155 [Render] done page: 0 rect: (128.0, 640.0, 128.0, 80.0) raster: 512x320
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 2, row: 5 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 428.23334 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 427.75003 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 427.75003 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 2, row: 5 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -296.24997 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 5 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 2, row: 5 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 0 scale: 4 rect: (256.0, 640.0, 128.0, 80.0)
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 427.75003 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (256.0, 640.0, 128.0, 80.0) bitmap: 512x320
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 426.78336 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 426.78336 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -297.21664 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 5 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• page.rs:155 [Render] done page: 0 rect: (256.0, 640.0, 128.0, 80.0) raster: 512x320
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 426.78336 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 424.85 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 424.85 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -299.15 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 5 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 424.85 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 421.95 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 421.95 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -302.05 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 3, row: 5 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• page_view.rs:176 [Render] tile candidates page: 1 count: 5 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 3, row: 5 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 3, row: 5 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 0 scale: 4 rect: (384.0, 640.0, 128.0, 80.0)
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (384.0, 640.0, 128.0, 80.0) bitmap: 512x320
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 421.95 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 418.08334 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 418.08334 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -305.91666 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 5 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• page.rs:155 [Render] done page: 0 rect: (384.0, 640.0, 128.0, 80.0) raster: 512x320
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 4, row: 5 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 4, row: 5 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(0), role: Tile, tile: Some(TileCoord { col: 4, row: 5 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 0 scale: 4 rect: (512.0, 640.0, 64.0, 80.0)
+• page.rs:139 [Render] FPDF page: 0 scale: 4 rect: (512.0, 640.0, 64.0, 80.0) bitmap: 256x320
+• page.rs:155 [Render] done page: 0 rect: (512.0, 640.0, 64.0, 80.0) raster: 256x320
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 418.08334 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(1), role: Tile, tile: Some(TileCoord { col: 0, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(1), role: Tile, tile: Some(TileCoord { col: 0, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(1), role: Tile, tile: Some(TileCoord { col: 0, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 414.21667 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 414.21667 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -309.78333 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 5 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 407.93335 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 407.93335 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -316.06665 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 5 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 407.93335 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• page.rs:72 [Render] page: 1 scale: 4 rect: (0.0, 0.0, 128.0, 128.0)
+• page.rs:139 [Render] FPDF page: 1 scale: 4 rect: (0.0, 0.0, 128.0, 128.0) bitmap: 512x512
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 405.5167 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 405.5167 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -318.4833 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 5 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 405.5167 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 403.58334 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 403.58334 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -320.41666 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 5 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• page.rs:155 [Render] done page: 1 rect: (0.0, 0.0, 128.0, 128.0) raster: 512x512
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(1), role: Tile, tile: Some(TileCoord { col: 1, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(1), role: Tile, tile: Some(TileCoord { col: 1, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(1), role: Tile, tile: Some(TileCoord { col: 1, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 1 scale: 4 rect: (128.0, 0.0, 128.0, 128.0)
+• page.rs:139 [Render] FPDF page: 1 scale: 4 rect: (128.0, 0.0, 128.0, 128.0) bitmap: 512x512
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 403.58334 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 401.65002 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 401.65002 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -322.34998 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 5 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 401.65002 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 400.2 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 400.2 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -323.8 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 5 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• page.rs:155 [Render] done page: 1 rect: (128.0, 0.0, 128.0, 128.0) raster: 512x512
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(1), role: Tile, tile: Some(TileCoord { col: 2, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(1), role: Tile, tile: Some(TileCoord { col: 2, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(1), role: Tile, tile: Some(TileCoord { col: 2, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• page.rs:72 [Render] page: 1 scale: 4 rect: (256.0, 0.0, 128.0, 128.0)
+• page.rs:139 [Render] FPDF page: 1 scale: 4 rect: (256.0, 0.0, 128.0, 128.0) bitmap: 512x512
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 400.2 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 399.23334 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 399.23334 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -324.76666 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 5 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 398.75003 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 398.75003 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -325.24997 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 5 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 398.75003 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 398.2667 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 398.2667 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -325.7333 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 5 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• page.rs:155 [Render] done page: 1 rect: (256.0, 0.0, 128.0, 128.0) raster: 512x512
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(1), role: Tile, tile: Some(TileCoord { col: 3, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(1), role: Tile, tile: Some(TileCoord { col: 3, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(1), role: Tile, tile: Some(TileCoord { col: 3, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 398.2667 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• page.rs:72 [Render] page: 1 scale: 4 rect: (384.0, 0.0, 128.0, 128.0)
+• page.rs:139 [Render] FPDF page: 1 scale: 4 rect: (384.0, 0.0, 128.0, 128.0) bitmap: 512x512
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 397.78336 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:886 [Render] request tiles page: 0 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: 397.78336 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 0 count: 15 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:886 [Render] request tiles page: 1 local: Viewport { visible: Rect { origin: Vec2 { x: -2.0, y: -326.21664 }, size: Size { width: 580.0, height: 351.86667 } } } zoom: 2.0689654
+• page_view.rs:176 [Render] tile candidates page: 1 count: 5 zoom: 2.0689654 device: 2 tile_scale: 4.137931 bucket: 8 scale: 4
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 397.78336 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• page.rs:155 [Render] done page: 1 rect: (384.0, 0.0, 128.0, 128.0) raster: 512x512
+• worker.rs:26 [Render][Gate] submit key: RenderKey { document: DocumentId(1), page: PageId(1), role: Tile, tile: Some(TileCoord { col: 4, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } } priority: VisibleTile
+• worker.rs:36 [Render][Gate] queued key: RenderKey { document: DocumentId(1), page: PageId(1), role: Tile, tile: Some(TileCoord { col: 4, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• worker.rs:41 [Render][Gate] entered key: RenderKey { document: DocumentId(1), page: PageId(1), role: Tile, tile: Some(TileCoord { col: 4, row: 0 }), bucket: ScaleBucket(8), generation: ContentGeneration(0), flags: RenderFlags { annotations: false, forms: false, night: false } }
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 397.78336 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 397.78336 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• page.rs:72 [Render] page: 1 scale: 4 rect: (512.0, 0.0, 64.0, 128.0)
+• page.rs:139 [Render] FPDF page: 1 scale: 4 rect: (512.0, 0.0, 64.0, 128.0) bitmap: 256x512
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 397.78336 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• page.rs:155 [Render] done page: 1 rect: (512.0, 0.0, 64.0, 128.0) raster: 256x512
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 397.78336 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 397.78336 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 397.78336 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2
+• pdf_view.rs:703 [Render][Diag] update_viewport enter pages=28 zoom=2.0689654 viewport=Viewport { visible: Rect { origin: Vec2 { x: -0.0, y: 397.78336 }, size: Size { width: 580.0, height: 351.86667 } } } BUILD_MARKER_2
+• pdf_view.rs:709 [Render][Diag] update_viewport coalesced BUILD_MARKER_2

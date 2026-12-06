@@ -70,6 +70,13 @@ pub struct PdfView {
     >,
     pending_annotations: HashSet<crate::annotation_layer::AnnotationLayerKey>,
     pending_vector_annotations: HashSet<crate::annotation_layer::AnnotationLayerKey>,
+    /// Markup/widget layers that must be composited with multiply (§5.6).
+    multiply_annotations: HashSet<crate::annotation_layer::AnnotationLayerKey>,
+    /// All annotations from the engine, indexed by page. Layers are created
+    /// automatically for pages entering the prefetch band, matching Swift's
+    /// `AnnotationCanvasView.renderPreviewIfNeeded` instead of waiting for a
+    /// navigation-panel selection.
+    annotation_snapshots: Vec<arc_pdf_engine::AnnotationSnapshot>,
 }
 
 impl PdfView {
@@ -98,6 +105,8 @@ impl PdfView {
             annotation_vector_layers: HashMap::new(),
             pending_annotations: HashSet::new(),
             pending_vector_annotations: HashSet::new(),
+            multiply_annotations: HashSet::new(),
+            annotation_snapshots: Vec::new(),
         }
     }
 
@@ -198,6 +207,14 @@ impl PdfView {
         if already_requested {
             return;
         }
+        // Engine rectangles use PDF's bottom-left origin; the document view
+        // uses top-left. Convert once so visibility checks and painting agree.
+        let page_height = self
+            .frames
+            .get(snapshot.selection.page.0 as usize)
+            .map(|frame| frame.size_pt.height)
+            .unwrap_or(snapshot.rect.origin.y + snapshot.rect.size.height);
+        let view_rect = annotation_view_rect(snapshot.rect, page_height);
         let generation = self.content_generation;
         let actor = self.actor.clone();
         let view = cx.entity().downgrade();
@@ -233,6 +250,9 @@ impl PdfView {
         }
 
         self.pending_annotations.insert(key);
+        if crate::annotation_layer::uses_multiply_blend(snapshot.subtype) {
+            self.multiply_annotations.insert(key);
+        }
         let annotation_key = RenderKey {
             document: self.document_id,
             page: snapshot.selection.page,
@@ -247,7 +267,7 @@ impl PdfView {
         };
         let guard = RenderGuard::for_tile(
             annotation_key,
-            snapshot.rect,
+            view_rect,
             Priority::VisibleTile,
             RenderScope::VisiblePreview,
             true,
@@ -283,7 +303,7 @@ impl PdfView {
                     if let Some(raster) = raster {
                         view.annotation_layers
                             .insert(key, crate::page_view::image_from_raster(&raster));
-                        view.annotation_rects.insert(key, snapshot.rect);
+                        view.annotation_rects.insert(key, view_rect);
                     }
                     cx.notify();
                 });
@@ -368,7 +388,58 @@ impl PdfView {
         self.page_sizes = sizes;
         self.rebuild_frames();
         self.last_dispatch = None;
+        self.load_annotations(cx);
         cx.notify();
+    }
+
+    /// Read the document's annotation list on the engine actor and request
+    /// layers for pages already in the prefetch band. Mirrors Swift's layout-
+    /// driven `renderPreviewIfNeeded`, so annotations appear without requiring
+    /// a navigation-panel click.
+    fn load_annotations(&mut self, cx: &mut Context<Self>) {
+        let actor = self.actor.clone();
+        let generation = self.content_generation;
+        let view = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let result = actor.annotations().await;
+            if let Some(view) = view.upgrade() {
+                cx.update_entity(&view, |view: &mut Self, cx| {
+                    if view.content_generation != generation {
+                        return;
+                    }
+                    if let Ok(Ok(items)) = result {
+                        view.annotation_snapshots = items;
+                        view.request_visible_annotation_layers(cx);
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Request a layer for every annotation on pages in the prefetch band.
+    /// The per-layer key makes repeated calls idempotent.
+    fn request_visible_annotation_layers(&mut self, cx: &mut Context<Self>) {
+        let wanted: HashSet<usize> = visible_pages(&self.frames, &self.viewport)
+            .into_iter()
+            .collect();
+        let pending: Vec<_> = self
+            .annotation_snapshots
+            .iter()
+            .filter(|item| wanted.contains(&(item.page.0 as usize)))
+            .map(|item| crate::annotation_layer::AnnotationLayerSnapshot {
+                selection: crate::annotation_layer::AnnotationSelection {
+                    page: item.page,
+                    index: item.index,
+                },
+                subtype: item.subtype,
+                rect: item.rect,
+            })
+            .collect();
+        for snapshot in pending {
+            self.request_annotation_layer(snapshot, cx);
+        }
     }
 
     pub fn content_generation(&self) -> ContentGeneration {
@@ -391,9 +462,11 @@ impl PdfView {
         self.annotation_vector_layers.clear();
         self.pending_annotations.clear();
         self.pending_vector_annotations.clear();
+        self.multiply_annotations.clear();
         for page in self.pages.values() {
             page.update(cx, |page, _| page.invalidate_generation(generation));
         }
+        self.load_annotations(cx);
         cx.notify();
     }
 
@@ -842,6 +915,7 @@ impl PdfView {
             });
         }
 
+        self.request_visible_annotation_layers(cx);
         self.removal_task = Some(self.schedule_removal(wanted_set, cx));
         cx.notify();
     }
@@ -922,7 +996,8 @@ impl PdfView {
                     ),
                     size(px(rect.size.width * zoom), px(rect.size.height * zoom)),
                 );
-                annotations.push((bounds, image.clone()));
+                let multiply = self.multiply_annotations.contains(key);
+                annotations.push((bounds, image.clone(), multiply));
             }
         }
         let mut vectors = Vec::new();
@@ -932,6 +1007,7 @@ impl PdfView {
                     snapshot,
                     frame.rect.origin.x,
                     frame.rect.origin.y,
+                    frame.size_pt.height,
                     zoom,
                     inset,
                 ));
@@ -1004,17 +1080,33 @@ impl PdfView {
                         }
                         // Annotation AP layers sit above page content and
                         // below hover/session decorations (§5.7).
-                        for (target, image) in &state.annotations {
+                        for (target, image, multiply) in &state.annotations {
                             let target = *target + bounds.origin;
                             if target.intersects(&bounds) {
-                                let _ = window.paint_image(
-                                    target,
-                                    target,
-                                    Corners::default(),
-                                    image.clone(),
-                                    0,
-                                    false,
-                                );
+                                if *multiply {
+                                    // GPUI has no native multiply blend; reduce
+                                    // opacity so page text remains visible under
+                                    // markup, matching Swift's multiply intent.
+                                    window.with_element_opacity(Some(0.4), |window| {
+                                        let _ = window.paint_image(
+                                            target,
+                                            target,
+                                            Corners::default(),
+                                            image.clone(),
+                                            0,
+                                            false,
+                                        );
+                                    });
+                                } else {
+                                    let _ = window.paint_image(
+                                        target,
+                                        target,
+                                        Corners::default(),
+                                        image.clone(),
+                                        0,
+                                        false,
+                                    );
+                                }
                             }
                         }
                         // Native vector annotations share the same layer slot.
@@ -1034,8 +1126,19 @@ impl PdfView {
 struct PaintState {
     previews: Vec<(Bounds<gpui::Pixels>, std::sync::Arc<gpui::RenderImage>)>,
     tiles: Vec<(Bounds<gpui::Pixels>, std::sync::Arc<gpui::RenderImage>)>,
-    annotations: Vec<(Bounds<gpui::Pixels>, std::sync::Arc<gpui::RenderImage>)>,
+    annotations: Vec<(Bounds<gpui::Pixels>, std::sync::Arc<gpui::RenderImage>, bool)>,
     vectors: Vec<crate::annotation_layer::VectorPaintPath>,
+}
+
+/// PDF annotation rects use a bottom-left origin; the document view uses
+/// top-left. Flip around the page height before any hit test or paint.
+fn annotation_view_rect(rect: Rect, page_height: f32) -> Rect {
+    Rect::new(
+        rect.origin.x,
+        page_height - rect.origin.y - rect.size.height,
+        rect.size.width,
+        rect.size.height,
+    )
 }
 
 fn page_bounds(frame: &PageFrame, zoom: f32, inset: f32) -> Bounds<gpui::Pixels> {
@@ -1074,5 +1177,21 @@ impl Focusable for PdfView {
 impl Render for PdfView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_inner(window, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn annotation_rect_flips_from_pdf_to_view_coordinates() {
+        // A rectangle near the top of a 792pt page: PDF bottom=700, height=30
+        // maps to view top=62 (792 - 700 - 30).
+        let view = annotation_view_rect(Rect::new(10.0, 700.0, 80.0, 30.0), 792.0);
+        assert_eq!(view.origin.x, 10.0);
+        assert_eq!(view.origin.y, 62.0);
+        assert_eq!(view.size.width, 80.0);
+        assert_eq!(view.size.height, 30.0);
     }
 }
