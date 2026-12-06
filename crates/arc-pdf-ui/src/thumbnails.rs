@@ -69,7 +69,7 @@ pub fn generate(path: &Path, kind: ThumbnailKind) -> Option<Arc<Image>> {
     }
     let (target_width, target_height) = kind.target();
     let scale = (target_width as f32 / page_width).min(target_height as f32 / page_height);
-    let raster = document.render_page(PageId(0), scale).ok()?;
+    let raster = document.render_page(PageId(0), scale, &|| true).ok()?;
     let source = image::RgbaImage::from_raw(
         raster.width as u32,
         raster.height as u32,

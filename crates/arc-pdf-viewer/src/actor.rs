@@ -7,7 +7,7 @@ pub(crate) mod session;
 pub(crate) mod types;
 mod worker;
 
-pub use guard::RenderGuard;
+pub use guard::{RenderGuard, RenderScope};
 pub use types::{ActorError, DocumentInfo};
 
 use arc_pdf_core::{PageId, Rect};

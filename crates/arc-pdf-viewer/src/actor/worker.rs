@@ -9,10 +9,38 @@ use super::guard::RenderGuard;
 use super::message::{LayerSnapshot, Request};
 use super::session::{commands_for, WatermarkSession};
 use super::types::{ActorError, DocumentInfo, SaveReport, UndoStatus};
+use crate::pdfium_gate::PdfiumGate;
 use arc_pdf_core::PageId;
 use arc_pdf_engine::{Document, DocumentEditor, PendingSession};
 use futures::StreamExt;
 use std::path::PathBuf;
+
+/// Run one render job inside the single process-wide PDFium slot.
+/// The caller performs the first guard check before calling this; the engine
+/// performs the last check immediately before FPDF.
+fn with_pdfium_slot<T>(
+    guard: &RenderGuard,
+    job: impl FnOnce() -> Result<T, ActorError>,
+) -> Result<T, ActorError> {
+    let key = guard.key();
+    arc_pdf_log::debug!("[Render][Gate] submit key: {:?} priority: {:?}", key, guard.priority());
+    if !guard.valid() {
+        arc_pdf_log::debug!("[Render][Gate] cancelled before enqueue key: {:?}", key);
+        PdfiumGate::cancel(&key);
+        return Err(ActorError::Engine("render cancelled before enqueue".into()));
+    }
+    let ticket = PdfiumGate::submit(key, guard.priority()).map_err(|decision| {
+        arc_pdf_log::debug!("[Render][Gate] rejected key: {:?} decision: {:?}", key, decision);
+        ActorError::Engine(format!("render queue: {decision:?}"))
+    })?;
+    arc_pdf_log::debug!("[Render][Gate] queued key: {:?}", key);
+    let _permit = ticket.enter().ok_or_else(|| {
+        arc_pdf_log::debug!("[Render][Gate] cancelled while waiting key: {:?}", key);
+        ActorError::Engine("render cancelled".into())
+    })?;
+    arc_pdf_log::debug!("[Render][Gate] entered key: {:?}", key);
+    job()
+}
 
 fn document_info(doc: &Document) -> DocumentInfo {
     let page_count = doc.page_count();
@@ -158,7 +186,12 @@ fn handle(
             let result = editor
                 .as_ref()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
-                .and_then(|editor| render_page(editor, page, scale, &guard));
+                .and_then(|editor| {
+                    if !guard.can_render_in_region(editor.content_generation()) {
+                        return Err(ActorError::Engine("stale".into()));
+                    }
+                    with_pdfium_slot(&guard, || render_page(editor, page, scale, &guard))
+                });
             let _ = reply.send(result);
         }
         Request::RenderRegion {
@@ -172,13 +205,17 @@ fn handle(
                 .as_ref()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
                 .and_then(|editor| {
-                    if !guard.can_render(editor.content_generation()) {
+                    if !guard.can_render_in_region(editor.content_generation()) {
                         return Ok(None);
                     }
-                    editor
-                        .document()
-                        .render_region(page, rect, scale, &|| guard.can_render(editor.content_generation()))
-                        .map_err(|error| ActorError::Engine(error.to_string()))
+                    with_pdfium_slot(&guard, || {
+                        editor
+                            .document()
+                            .render_region(page, rect, scale, &|| {
+                                guard.can_render_in_region(editor.content_generation())
+                            })
+                            .map_err(|error| ActorError::Engine(error.to_string()))
+                    })
                 });
             let _ = reply.send(result);
         }
@@ -193,24 +230,26 @@ fn handle(
                 .as_ref()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
                 .and_then(|editor| {
-                    if !guard.can_render(editor.content_generation()) {
+                    if !guard.can_render_in_region(editor.content_generation()) {
                         return Ok(None);
                     }
-                    let document = editor.document();
-                    let page_handle = document
-                        .page(page)
-                        .map_err(|error| ActorError::Engine(error.to_string()))?;
-                    let annotations = page_handle.annotations();
-                    let Some(annotation) = annotations.get(index) else {
-                        return Ok(None);
-                    };
-                    if !guard.can_render(editor.content_generation()) {
-                        return Ok(None);
-                    }
-                    annotation
-                        .render_appearance(&page_handle, scale)
-                        .map(Some)
-                        .map_err(|error| ActorError::Engine(error.to_string()))
+                    with_pdfium_slot(&guard, || {
+                        let document = editor.document();
+                        let page_handle = document
+                            .page(page)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?;
+                        let annotations = page_handle.annotations();
+                        let Some(annotation) = annotations.get(index) else {
+                            return Ok(None);
+                        };
+                        if !guard.can_render_in_region(editor.content_generation()) {
+                            return Ok(None);
+                        }
+                        annotation
+                            .render_appearance(&page_handle, scale)
+                            .map(Some)
+                            .map_err(|error| ActorError::Engine(error.to_string()))
+                    })
                 });
             let _ = reply.send(result);
         }
@@ -337,15 +376,16 @@ fn render_page(
     scale: f32,
     guard: &RenderGuard,
 ) -> Result<arc_pdf_engine::Raster, ActorError> {
-    let current = editor.content_generation();
-    if !guard.can_render(current) {
+    if !guard.can_render_in_region(editor.content_generation()) {
         return Err(ActorError::Engine("stale".into()));
     }
     let raster = editor
         .document()
-        .render_page(page, scale)
+        .render_page(page, scale, &|| {
+            guard.can_render_in_region(editor.content_generation())
+        })
         .map_err(|error| ActorError::Engine(error.to_string()))?;
-    if !guard.can_render(editor.content_generation()) {
+    if !guard.can_render_in_region(editor.content_generation()) {
         return Err(ActorError::Engine("stale".into()));
     }
     Ok(raster)

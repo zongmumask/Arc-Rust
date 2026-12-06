@@ -1,9 +1,10 @@
 //! Navigation tab implementation; mirrors one Swift child controller.
 
 use super::{NavColors, NavigationEvent};
-use arc_pdf_core::PageId;
+use arc_pdf_core::{DocumentId, PageId};
 use arc_pdf_engine::Raster;
-use arc_pdf_viewer::{PdfiumActor, RenderGuard};
+use arc_pdf_render::{Priority, RenderFlags, RenderKey, RenderRole, ScaleBucket, TileCoord};
+use arc_pdf_viewer::{PdfiumActor, RenderGuard, RenderScope};
 use gpui::{
     div, img, px, AppContext, Context, ImageSource, InteractiveElement, IntoElement, ObjectFit,
     ParentElement, StatefulInteractiveElement, Styled, StyledImage,
@@ -33,7 +34,21 @@ impl super::NavigationPanelController {
         if thumb.in_flight || thumb.image.is_some() {
             return;
         }
-        let guard = RenderGuard::new(true);
+        let key = RenderKey {
+            document: DocumentId(0),
+            page: PageId(index as u32),
+            role: RenderRole::Thumbnail,
+            tile: Some(TileCoord { col: index as i32, row: 0 }),
+            bucket: ScaleBucket::from_scale(2.0),
+            generation: arc_pdf_core::ContentGeneration::default(),
+            flags: RenderFlags::default(),
+        };
+        let guard = RenderGuard::for_preview(
+            key,
+            Priority::Thumbnail,
+            RenderScope::Thumbnail,
+            true,
+        );
         thumb.in_flight = true;
         thumb.guard = Some(guard.clone());
         let actor = thumb.actor.clone();
@@ -45,13 +60,14 @@ impl super::NavigationPanelController {
                 _ => None,
             };
             if let Some(this) = this.upgrade() {
-                cx.update_entity(&this, |panel: &mut Self, _| {
+                cx.update_entity(&this, |panel: &mut Self, cx| {
                     if let Some(thumb) = panel.thumbnails.get_mut(page.0 as usize) {
                         thumb.in_flight = false;
                         if let Some(image) = image {
                             thumb.image = Some(image);
                         }
                     }
+                    cx.notify();
                 });
             }
         })

@@ -21,7 +21,7 @@ use self::page_state::PageState;
 use crate::actor::PdfiumActor;
 use crate::cache::{PreviewCache, PreviewKey};
 use crate::geometry::{page_frame, BOTTOM_INSET_PT, PAGE_MARGIN_PT, PageFrame};
-use arc_pdf_core::{ContentGeneration, PageId, Rect, Size as PdfSize};
+use arc_pdf_core::{ContentGeneration, DocumentId, PageId, Rect, Size as PdfSize};
 use arc_pdf_render::{RenderFlags, ScaleBucket, Viewport};
 use gpui::prelude::*;
 use gpui::*;
@@ -167,13 +167,20 @@ impl PdfViewController {
 
     fn update_viewport(&mut self, viewport: Viewport, window: &mut Window, cx: &mut Context<Self>) {
         self.viewport = viewport;
+        let content_height = self
+            .page_frames
+            .last()
+            .map(|frame| frame.rect.origin.y + frame.rect.size.height)
+            .unwrap_or(0.0)
+            + BOTTOM_INSET_PT;
         let wanted = lifecycle::wanted_pages(&viewport, &self.page_frames);
         let wanted_set: std::collections::HashSet<usize> = wanted.iter().copied().collect();
         for index in &wanted {
             self.pages.entry(*index).or_default();
             let frame = self.page_frames[*index];
-            let scale = preview::scale_for(frame.size_pt.width, frame.size_pt.height);
+            let scale = crate::geometry::preview_scale(frame.size_pt);
             let key = PreviewKey::new(
+                DocumentId(0),
                 PageId(*index as u32),
                 ScaleBucket::from_scale(scale),
                 self.render_flags,
@@ -188,6 +195,9 @@ impl PdfViewController {
                 *index,
                 scale,
                 key,
+                &viewport,
+                frame.rect,
+                content_height,
                 self.actor.clone(),
                 window,
                 cx,
@@ -201,6 +211,7 @@ impl PdfViewController {
         tiles::request_tiles(
             &viewport,
             self.zoom,
+            self.content_generation,
             &self.page_frames,
             &self.actor,
             window,

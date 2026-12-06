@@ -7,6 +7,11 @@ use arc_pdf_core::PageId;
 use arc_pdfium_sys as sys;
 use std::ptr::NonNull;
 
+/// Temporary visual-debug switch: colour each rendered rectangle with a stable
+/// pseudo-random tint so preview/tile coverage is obvious. Set this to `false`
+/// (or replace the block in `render_region`) to restore white paper.
+pub(crate) const DEBUG_RANDOM_BACKGROUND: bool = true;
+
 /// A loaded `FPDF_PAGE`. The borrow of `Document` keeps the owner alive.
 pub struct Page<'doc> {
     pub(crate) handle: NonNull<sys::fpdf_page_t__>,
@@ -37,9 +42,12 @@ impl<'doc> Page<'doc> {
     }
 
     /// Render the whole page into a fresh RGBA raster at `scale`.
-    pub fn render_page(&self, scale: f32) -> Result<Raster> {
+    /// `guard` is checked twice by `render_region`, including immediately
+    /// before the FPDF call, so whole-page previews get the same cancellation
+    /// guarantees as tiles.
+    pub fn render_page(&self, scale: f32, guard: &dyn Fn() -> bool) -> Result<Raster> {
         let (width_pt, height_pt) = self._doc.page_size(self.id)?;
-        self.render_region(0.0, 0.0, width_pt, height_pt, scale, &|| true)?
+        self.render_region(0.0, 0.0, width_pt, height_pt, scale, guard)?
             .ok_or_else(|| EngineError::new("render guard rejected whole-page render"))
     }
 
@@ -59,7 +67,15 @@ impl<'doc> Page<'doc> {
         scale: f32,
         guard: &dyn Fn() -> bool,
     ) -> Result<Option<Raster>> {
+        arc_pdf_log::debug!(
+            "[Render] page: {} scale: {} rect: ({:.1}, {:.1}, {:.1}, {:.1})",
+            self.id.0, scale, x_pt, y_pt, width_pt, height_pt
+        );
         if !guard() {
+            arc_pdf_log::debug!(
+                "[Render] skipped by guard before bitmap page: {} rect: ({:.1}, {:.1}, {:.1}, {:.1})",
+                self.id.0, x_pt, y_pt, width_pt, height_pt
+            );
             return Ok(None);
         }
         let width = (width_pt * scale).ceil() as usize;
@@ -84,17 +100,22 @@ impl<'doc> Page<'doc> {
         }
         let _bitmap_guard = BitmapGuard(bitmap);
 
-        // Stable pseudo-random fill so adjacent render regions are visually
-        // distinguishable while a given tile keeps the same colour on redraw.
-        let seed = (self.id.0 as u32)
-            .wrapping_add(x_pt.to_bits())
-            .wrapping_add(y_pt.to_bits().rotate_left(7))
-            .wrapping_add((width as u32).wrapping_mul(2_654_435_761))
-            .wrapping_add((height as u32).wrapping_mul(1_597_334_677));
-        let r = 96 + (seed & 0x7F);
-        let g = 96 + ((seed >> 8) & 0x7F);
-        let b = 96 + ((seed >> 16) & 0x7F);
-        let background = 0xFF00_0000 | (r << 16) | (g << 8) | b;
+        // Temporary debug tint. A full-page preview and each 128pt tile get a
+        // different stable colour, making coverage and grid boundaries visible.
+        // Set DEBUG_RANDOM_BACKGROUND to false to restore white paper.
+        let background: u64 = if DEBUG_RANDOM_BACKGROUND {
+            let seed = (self.id.0 as u32)
+                .wrapping_add(x_pt.to_bits())
+                .wrapping_add(y_pt.to_bits().rotate_left(7))
+                .wrapping_add((width as u32).wrapping_mul(2_654_435_761))
+                .wrapping_add((height as u32).wrapping_mul(1_597_334_677));
+            let r = 96 + (seed & 0x7F);
+            let g = 96 + ((seed >> 8) & 0x7F);
+            let b = 96 + ((seed >> 16) & 0x7F);
+            0xFF00_0000u64 | ((r as u64) << 16) | ((g as u64) << 8) | b as u64
+        } else {
+            0xFFFF_FFFF
+        };
         serial::with_pdfium(|| unsafe {
             sys::FPDFBitmap_FillRect(
                 bitmap,
@@ -102,7 +123,7 @@ impl<'doc> Page<'doc> {
                 0,
                 width as std::os::raw::c_int,
                 height as std::os::raw::c_int,
-                background as u64,
+                background,
             );
         });
         let matrix = sys::FS_MATRIX {
@@ -120,8 +141,16 @@ impl<'doc> Page<'doc> {
             bottom: height as f32,
         };
         if !guard() {
+            arc_pdf_log::debug!(
+                "[Render] skipped by guard before FPDF page: {} rect: ({:.1}, {:.1}, {:.1}, {:.1})",
+                self.id.0, x_pt, y_pt, width_pt, height_pt
+            );
             return Ok(None);
         }
+        arc_pdf_log::debug!(
+            "[Render] FPDF page: {} scale: {} rect: ({:.1}, {:.1}, {:.1}, {:.1}) bitmap: {}x{}",
+            self.id.0, scale, x_pt, y_pt, width_pt, height_pt, width, height
+        );
         serial::with_pdfium(|| unsafe {
             sys::FPDF_RenderPageBitmapWithMatrix(
                 bitmap,
@@ -134,6 +163,10 @@ impl<'doc> Page<'doc> {
         for chunk in pixels.as_chunks_mut::<4>().0 {
             chunk.swap(0, 2);
         }
+        arc_pdf_log::debug!(
+            "[Render] done page: {} rect: ({:.1}, {:.1}, {:.1}, {:.1}) raster: {}x{}",
+            self.id.0, x_pt, y_pt, width_pt, height_pt, width, height
+        );
         Ok(Some(Raster {
             width,
             height,

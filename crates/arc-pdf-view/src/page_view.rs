@@ -5,10 +5,10 @@
 //! actor. The tile map is dropped with this entity when the page leaves the
 //! prefetch band, which bounds tile memory to nearby pages.
 
-use arc_pdf_core::{ContentGeneration, PageId, Rect, Size as PdfSize};
+use arc_pdf_core::{ContentGeneration, DocumentId, PageId, Rect, Size as PdfSize};
 use arc_pdf_engine::Raster;
-use arc_pdf_render::{ScaleBucket, TileGrid, Viewport};
-use arc_pdf_viewer::{PdfiumActor, PreviewCache, RenderGuard, TILE_SIZE_PT};
+use arc_pdf_render::{Priority, RenderFlags, RenderKey, ScaleBucket, TileCoord, TileGrid, Viewport};
+use arc_pdf_viewer::{PdfiumActor, RenderGuard, RenderScope, TILE_SIZE_PT};
 use gpui::{AppContext, Context, RenderImage, Window};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -48,12 +48,6 @@ pub(crate) fn image_from_raster(raster: &Raster) -> Arc<RenderImage> {
 pub(crate) fn image_from_rgba(width: u32, height: u32, bytes: Vec<u8>) -> Arc<RenderImage> {
     let image = image::RgbaImage::from_raw(width, height, bytes).expect("raster buffer size");
     Arc::new(RenderImage::new(vec![image::Frame::new(image)]))
-}
-
-/// Decode a cached WebP preview into a GPUI image.
-pub(crate) fn image_from_compressed(bytes: &[u8]) -> Option<Arc<RenderImage>> {
-    let decoded = PreviewCache::decode(bytes)?;
-    Some(image_from_rgba(decoded.width, decoded.height, decoded.pixels))
 }
 
 pub struct PageView {
@@ -156,22 +150,41 @@ impl PageView {
 
     /// Request high-res tiles intersecting the strict visible region.
     /// `local_visible` is in this page's coordinate space (points).
+    #[allow(clippy::too_many_arguments)]
     pub fn request_tiles(
         &mut self,
         local_visible: Viewport,
         zoom: f32,
         generation: ContentGeneration,
+        document_id: DocumentId,
         actor: &PdfiumActor,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // Match Swift: target scale includes backing ratio, and bucketizing
         // prevents zoom jitter from invalidating the cache on every frame.
-        let bucket = ScaleBucket::from_scale(zoom);
+        // Match macOS CATiledLayer: tile scale is CTM scale, i.e. device
+        // backing scale multiplied by the document zoom. Preview scale is
+        // independent and stays at Constants.previewScale.
+        let device_scale = window.scale_factor();
+        let tile_scale = zoom * device_scale;
+        let bucket = ScaleBucket::from_scale(tile_scale);
         let scale = bucket.scale();
         let page_rect = Rect::new(0.0, 0.0, self.size_pt.width, self.size_pt.height);
+        let page_id = PageId(self.index as u32);
+        let candidates = TileGrid::visible_tiles(page_rect, &local_visible);
+        arc_pdf_log::debug!(
+            "[Render] tile candidates page: {} count: {} zoom: {} device: {} tile_scale: {} bucket: {} scale: {}",
+            self.index,
+            candidates.len(),
+            zoom,
+            device_scale,
+            tile_scale,
+            bucket.0,
+            scale
+        );
         let mut requests = Vec::new();
-        for (coord, rect) in TileGrid::visible_tiles(page_rect, &local_visible) {
+        for (coord, rect) in candidates {
             let key = TileKey {
                 col: coord.col,
                 row: coord.row,
@@ -181,31 +194,53 @@ impl PageView {
             if self.tiles.contains_key(&key) || self.tile_guards.contains_key(&key) {
                 continue;
             }
-            let guard = RenderGuard::with_generation(true, generation);
+            let render_key = RenderKey::tile(
+                document_id,
+                page_id,
+                TileCoord { col: coord.col, row: coord.row },
+                bucket,
+                generation,
+                RenderFlags::default(),
+            );
+            let guard = RenderGuard::for_tile(
+                render_key,
+                rect,
+                Priority::VisibleTile,
+                RenderScope::VisibleTile,
+                true,
+            );
+            guard.set_generation(generation);
+            guard.publish_viewport(&local_visible, page_rect, self.size_pt.height);
             self.tile_guards.insert(key, guard.clone());
             requests.push((key, rect, guard));
         }
-        let page_id = PageId(self.index as u32);
         for (key, rect, guard) in requests {
+            arc_pdf_log::debug!(
+                "[Render] submit tile page: {} col: {} row: {} rect: ({:.1}, {:.1}, {:.1}, {:.1}) scale: {}",
+                self.index, key.col, key.row, rect.origin.x, rect.origin.y, rect.size.width, rect.size.height, scale
+            );
             let actor = actor.clone();
             let future = cx.spawn(async move |this, cx| {
                 let result = actor
                     .render_region(page_id, rect, scale, guard.clone())
                     .await;
                 let image = match result {
-                    Ok(Ok(Some(raster))) if guard.valid() => Some(TileImage {
-                        image: image_from_raster(&raster),
-                        rect,
-                    }),
-                    Ok(Ok(Some(_))) | Ok(Ok(None)) | Ok(Err(_)) | Err(_) => None,
+                    Ok(Ok(Some(raster))) if guard.can_render_in_region(generation) => {
+                        Some(TileImage {
+                            image: image_from_raster(&raster),
+                            rect,
+                        })
+                    }
+                    _ => None,
                 };
                 if let Some(this) = this.upgrade() {
-                    cx.update_entity(&this, |page: &mut Self, _| {
+                    cx.update_entity(&this, |page: &mut Self, cx| {
                         page.tile_guards.remove(&key);
                         if let Some(image) = image {
                             page.tiles.insert(key, image);
                             page.tile_generations.insert(key, generation);
                         }
+                        cx.notify();
                     });
                 }
             });
@@ -226,6 +261,19 @@ impl PageView {
                 TILE_SIZE_PT,
             );
             guard.set(local_visible.is_some_and(|viewport| viewport.visible.intersects(cell)));
+        }
+    }
+
+    /// Publish the latest local viewport snapshot to in-flight guards. The
+    /// PDFium worker reads this snapshot instead of any GPUI state.
+    pub fn publish_viewport(&self, _in_prefetch: bool, local_visible: Option<Viewport>) {
+        let viewport = local_visible.unwrap_or_else(|| Viewport::new(Rect::new(0.0, 0.0, 0.0, 0.0)));
+        let page_rect = Rect::new(0.0, 0.0, self.size_pt.width, self.size_pt.height);
+        if let Some(guard) = &self.preview_guard {
+            guard.publish_viewport(&viewport, page_rect, self.size_pt.height);
+        }
+        for guard in self.tile_guards.values() {
+            guard.publish_viewport(&viewport, page_rect, self.size_pt.height);
         }
     }
 
