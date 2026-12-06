@@ -281,4 +281,41 @@ mod tests {
         guard.publish_viewport(&viewport, Rect::new(0.0, 0.0, 100.0, 400.0), 400.0);
         assert!(guard.can_render_in_region(generation));
     }
+
+    #[test]
+    fn annotation_guard_rejects_rects_scrolled_out_of_view() {
+        let generation = ContentGeneration(1);
+        let annot_rect = Rect::new(10.0, 250.0, 40.0, 20.0);
+        let key = RenderKey {
+            document: DocumentId(1),
+            page: PageId(0),
+            role: arc_pdf_render::RenderRole::Annotation,
+            tile: Some(arc_pdf_render::TileCoord { col: 0, row: -1 }),
+            bucket: ScaleBucket(2),
+            generation,
+            flags: arc_pdf_render::RenderFlags::default(),
+        };
+        let guard = RenderGuard::for_tile(
+            key,
+            annot_rect,
+            Priority::VisibleTile,
+            RenderScope::VisiblePreview,
+            true,
+        );
+        guard.set_generation(generation);
+        let page_rect = Rect::new(0.0, 0.0, 100.0, 400.0);
+        guard.publish_viewport(
+            &Viewport::new(Rect::new(0.0, 0.0, 100.0, 100.0)),
+            page_rect,
+            400.0,
+        );
+        assert!(!guard.can_render_in_region(generation));
+
+        guard.publish_viewport(
+            &Viewport::new(Rect::new(0.0, 240.0, 100.0, 100.0)),
+            page_rect,
+            400.0,
+        );
+        assert!(guard.can_render_in_region(generation));
+    }
 }

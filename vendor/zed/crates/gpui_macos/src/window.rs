@@ -258,6 +258,10 @@ unsafe fn build_classes() {
                 sel!(acceptsFirstMouse:),
                 accepts_first_mouse as extern "C" fn(_, Sel, *mut AnyObject) -> Bool,
             );
+            decl.add_method(
+                sel!(acceptsFirstResponder),
+                yes as extern "C" fn(_, Sel) -> Bool,
+            );
 
             decl.add_method(
                 sel!(_opaqueRectForWindowMoveWhenInTitlebar),

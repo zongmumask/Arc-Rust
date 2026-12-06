@@ -5,9 +5,15 @@
 //! lifecycle. This module models only the choice and stable identity; the
 //! raster itself is produced by the PDFium actor from a send-safe snapshot.
 
-use arc_pdf_core::{PageId, Rect};
-use arc_pdf_engine::AnnotationSubtype;
+use arc_pdf_core::{PageId, Rect, Vec2};
+use arc_pdf_engine::{
+    AnnotationSubtype, AnnotationVectorSnapshot, AppearancePath, PathOp, Rgb, VectorGeometry,
+};
 use arc_pdf_render::ScaleBucket;
+use gpui::{
+    px, FillOptions, FillRule, LineCap, LineJoin, Path, PathBuilder, PathStyle, Pixels,
+    StrokeOptions,
+};
 
 /// Stable identity for an annotation, independent of display order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -68,6 +74,161 @@ impl AnnotationLayerKey {
             scale_bucket,
         }
     }
+}
+
+/// A GPUI path and its paint colour, produced from a send-safe geometry snapshot.
+#[derive(Clone)]
+pub(crate) struct VectorPaintPath {
+    pub path: Path,
+    pub color: gpui::Rgba,
+}
+
+fn rgba(color: Rgb) -> gpui::Rgba {
+    gpui::Rgba {
+        r: color.r,
+        g: color.g,
+        b: color.b,
+        a: 1.0,
+    }
+}
+
+fn map_point(value: Vec2, origin_x: f32, origin_y: f32, zoom: f32, inset: f32) -> gpui::Point<Pixels> {
+    gpui::point(
+        px((value.x + origin_x) * zoom + inset),
+        px((value.y + origin_y) * zoom),
+    )
+}
+
+fn append_ops(
+    builder: &mut PathBuilder,
+    path: &AppearancePath,
+    origin_x: f32,
+    origin_y: f32,
+    zoom: f32,
+    inset: f32,
+) {
+    let mut cursor = 0usize;
+    for op in &path.ops {
+        match op {
+            PathOp::Move | PathOp::Line => {
+                if let Some(p) = path.points.get(cursor) {
+                    let mapped = map_point(*p, origin_x, origin_y, zoom, inset);
+                    if *op == PathOp::Move {
+                        builder.move_to(mapped);
+                    } else {
+                        builder.line_to(mapped);
+                    }
+                    cursor += 1;
+                }
+            }
+            PathOp::Curve => {
+                if let (Some(a), Some(b), Some(c)) = (
+                    path.points.get(cursor),
+                    path.points.get(cursor + 1),
+                    path.points.get(cursor + 2),
+                ) {
+                    builder.cubic_bezier_to(
+                        map_point(*c, origin_x, origin_y, zoom, inset),
+                        map_point(*a, origin_x, origin_y, zoom, inset),
+                        map_point(*b, origin_x, origin_y, zoom, inset),
+                    );
+                    cursor += 3;
+                }
+            }
+            PathOp::Close => builder.close(),
+        }
+    }
+}
+
+/// Build native vector paint items for one committed annotation. The geometry
+/// comes from the same dictionary/AP as the persisted appearance stream, so
+/// screen and export stay in sync without re-rasterising on zoom (§5.6).
+pub(crate) fn build_vector_paths(
+    snapshot: &AnnotationVectorSnapshot,
+    origin_x: f32,
+    origin_y: f32,
+    zoom: f32,
+    inset: f32,
+) -> Vec<VectorPaintPath> {
+    let mut out = Vec::new();
+    match &snapshot.geometry {
+        VectorGeometry::Ink {
+            strokes,
+            stroke,
+            line_width,
+        } => {
+            let mut builder = PathBuilder::stroke(px((*line_width * zoom).max(0.5)));
+            for stroke_points in strokes {
+                for (index, p) in stroke_points.iter().enumerate() {
+                    let mapped = map_point(*p, origin_x, origin_y, zoom, inset);
+                    if index == 0 {
+                        builder.move_to(mapped);
+                    } else {
+                        builder.line_to(mapped);
+                    }
+                }
+            }
+            if let (Ok(path), Some(color)) = (builder.build(), stroke) {
+                out.push(VectorPaintPath {
+                    path,
+                    color: rgba(*color),
+                });
+            }
+        }
+        VectorGeometry::Paths { paths, .. } => {
+            for path in paths {
+                if path.has_fill {
+                    let mut builder = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+                        fill_rule: if path.fill_type == 2 {
+                            FillRule::EvenOdd
+                        } else {
+                            FillRule::NonZero
+                        },
+                    }));
+                    append_ops(&mut builder, path, origin_x, origin_y, zoom, inset);
+                    if let (Ok(gpui_path), Some(color)) = (builder.build(), path.fill) {
+                        out.push(VectorPaintPath {
+                            path: gpui_path,
+                            color: rgba(color),
+                        });
+                    }
+                }
+                if path.has_stroke {
+                    let options = StrokeOptions {
+                        line_width: (path.line_width * zoom).max(0.5),
+                        line_cap: match path.line_cap {
+                            0 => LineCap::Butt,
+                            1 => LineCap::Round,
+                            _ => LineCap::Square,
+                        },
+                        line_join: match path.line_join {
+                            0 => LineJoin::Miter,
+                            1 => LineJoin::Round,
+                            _ => LineJoin::Bevel,
+                        },
+                        miter_limit: path.miter_limit.max(1.0),
+                    };
+                    let dash = path
+                        .dash
+                        .iter()
+                        .map(|value| px(value * zoom))
+                        .collect::<Vec<_>>();
+                    let mut builder = PathBuilder::stroke(px(options.line_width))
+                        .with_style(PathStyle::Stroke(options))
+                        .dash_array(&dash);
+                    append_ops(&mut builder, path, origin_x, origin_y, zoom, inset);
+                    if let (Ok(gpui_path), Some(color)) = (builder.build(), path.stroke) {
+                        out.push(VectorPaintPath {
+                            path: gpui_path,
+                            color: rgba(color),
+                        });
+                    }
+                }
+            }
+        }
+        VectorGeometry::Empty => {}
+    }
+    out
 }
 
 #[cfg(test)]
@@ -138,5 +299,51 @@ mod tests {
                 AnnotationRepresentation::Bitmap
             );
         }
+    }
+
+    #[test]
+    fn vector_paths_are_built_from_ink_and_appearance_geometry() {
+        let base = AnnotationVectorSnapshot {
+            subtype: AnnotationSubtype::Ink,
+            rect: Rect::new(10.0, 10.0, 40.0, 20.0),
+            geometry: VectorGeometry::Ink {
+                strokes: vec![vec![Vec2::new(10.0, 10.0), Vec2::new(50.0, 30.0)]],
+                stroke: Some(Rgb {
+                    r: 1.0,
+                    g: 0.0,
+                    b: 0.0,
+                }),
+                line_width: 2.0,
+            },
+        };
+        assert_eq!(build_vector_paths(&base, 0.0, 0.0, 2.0, 0.0).len(), 1);
+
+        let shape = AnnotationVectorSnapshot {
+            subtype: AnnotationSubtype::Square,
+            rect: Rect::new(10.0, 10.0, 40.0, 20.0),
+            geometry: VectorGeometry::Paths {
+                bbox: Rect::new(10.0, 10.0, 40.0, 20.0),
+                paths: vec![AppearancePath {
+                    ops: vec![PathOp::Move, PathOp::Line],
+                    points: vec![Vec2::new(10.0, 10.0), Vec2::new(50.0, 30.0)],
+                    has_fill: false,
+                    fill: None,
+                    has_stroke: true,
+                    stroke: Some(Rgb {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 1.0,
+                    }),
+                    line_width: 1.0,
+                    dash: Vec::new(),
+                    dash_phase: 0.0,
+                    line_cap: 1,
+                    line_join: 1,
+                    miter_limit: 4.0,
+                    fill_type: 1,
+                }],
+            },
+        };
+        assert_eq!(build_vector_paths(&shape, 0.0, 0.0, 2.0, 0.0).len(), 1);
     }
 }

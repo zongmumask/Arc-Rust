@@ -89,4 +89,11 @@ pub enum Request {
         guard: RenderGuard,
         reply: Reply<Option<Raster>>,
     },
+    /// Snapshot the vector presentation geometry for one annotation. The
+    /// result is immutable and crosses back to the UI thread only as values.
+    AnnotationGeometry {
+        page: PageId,
+        index: usize,
+        reply: Reply<Option<arc_pdf_engine::AnnotationVectorSnapshot>>,
+    },
 }

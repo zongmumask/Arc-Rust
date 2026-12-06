@@ -253,6 +253,30 @@ fn handle(
                 });
             let _ = reply.send(result);
         }
+        Request::AnnotationGeometry {
+            page,
+            index,
+            reply,
+        } => {
+            let result = editor
+                .as_ref()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    let document = editor.document();
+                    let page_handle = document
+                        .page(page)
+                        .map_err(|error| ActorError::Engine(error.to_string()))?;
+                    let annotations = page_handle.annotations();
+                    let Some(annotation) = annotations.get(index) else {
+                        return Ok(None);
+                    };
+                    annotation
+                        .vector_geometry(&page_handle)
+                        .map(Some)
+                        .map_err(|error| ActorError::Engine(error.to_string()))
+                });
+            let _ = reply.send(result);
+        }
         Request::BeginSession { command, reply } => {
             let result = editor
                 .as_mut()

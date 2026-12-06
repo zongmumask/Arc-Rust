@@ -31,7 +31,10 @@ mod user_bookmarks;
 mod watermark;
 mod wide;
 
-pub use annotation::{Annotation, AnnotationSubtype};
+pub use annotation::{
+    Annotation, AnnotationSubtype, AnnotationVectorSnapshot, AppearancePath, PathOp, Rgb,
+    VectorGeometry,
+};
 pub use bookmark::{Bookmark, Destination};
 pub use document::Document;
 pub use commands::{with_current_document, WatermarkSnapshot};

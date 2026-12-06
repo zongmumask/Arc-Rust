@@ -227,6 +227,21 @@ impl PdfiumActor {
         receiver
     }
 
+    /// Read the vector geometry backing the annotation's on-screen layer.
+    pub fn annotation_geometry(
+        &self,
+        page: PageId,
+        index: usize,
+    ) -> oneshot::Receiver<Result<Option<arc_pdf_engine::AnnotationVectorSnapshot>, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::AnnotationGeometry {
+            page,
+            index,
+            reply,
+        });
+        receiver
+    }
+
     pub fn edit_snapshot(
         &self,
     ) -> oneshot::Receiver<Result<edit::EditSnapshot, ActorError>> {

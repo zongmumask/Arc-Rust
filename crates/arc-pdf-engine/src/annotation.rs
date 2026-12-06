@@ -5,11 +5,72 @@
 //! through to PDFium immediately.
 
 use super::{serial, wide, BitmapGuard, EngineError, Result};
-use arc_pdf_core::Rect;
+use arc_pdf_core::{Rect, Vec2};
 use arc_pdfium_ext as ext;
 use arc_pdfium_sys as sys;
 use std::marker::PhantomData;
 use std::ptr::NonNull;
+
+/// An RGB colour in 0..1, matching the values carried by PDF appearance paths.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rgb {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+}
+
+/// A path operator from an annotation appearance stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathOp {
+    Move,
+    Line,
+    Curve,
+    Close,
+}
+
+/// One flattened appearance path. `points` is consumed according to `ops`:
+/// move/line take one point, curve takes three, close takes none.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppearancePath {
+    pub ops: Vec<PathOp>,
+    pub points: Vec<Vec2>,
+    pub has_fill: bool,
+    pub fill: Option<Rgb>,
+    pub has_stroke: bool,
+    pub stroke: Option<Rgb>,
+    pub line_width: f32,
+    pub dash: Vec<f32>,
+    pub dash_phase: f32,
+    pub line_cap: i32,
+    pub line_join: i32,
+    pub miter_limit: f32,
+    pub fill_type: i32,
+}
+
+/// Send-safe vector geometry for an annotation. The display path and the
+/// persisted AP are derived from the same PDF dictionary/stream, never from a
+/// geometric approximation of the subtype (§5.6 invariant).
+#[derive(Clone, Debug, PartialEq)]
+pub enum VectorGeometry {
+    /// Ink strokes read from `/InkList` (PDF page space).
+    Ink {
+        strokes: Vec<Vec<Vec2>>,
+        stroke: Option<Rgb>,
+        line_width: f32,
+    },
+    /// Paths extracted from `/AP /N`, already mapped into PDF page space.
+    Paths { bbox: Rect, paths: Vec<AppearancePath> },
+    /// Subtype has no vector presentation and must use the AP raster.
+    Empty,
+}
+
+/// Immutable projection of one annotation for the L3 vector layer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnnotationVectorSnapshot {
+    pub subtype: AnnotationSubtype,
+    pub rect: Rect,
+    pub geometry: VectorGeometry,
+}
 
 /// Annotation subtypes; raw values match `FPDF_ANNOTATION_SUBTYPE`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -301,6 +362,240 @@ impl<'page> Annotation<'page> {
         })
     }
 
+    /// Immutable vector projection for the on-screen layer (§5.6). The AP is
+    /// still generated and persisted separately; this snapshot only provides
+    /// the native drawing geometry for ink and shape subtypes.
+    pub fn vector_geometry(&self, page: &super::Page<'_>) -> Result<AnnotationVectorSnapshot> {
+        let geometry = match self.subtype {
+            AnnotationSubtype::Ink => self.ink_geometry(),
+            AnnotationSubtype::Square
+            | AnnotationSubtype::Circle
+            | AnnotationSubtype::Line
+            | AnnotationSubtype::Polygon
+            | AnnotationSubtype::PolyLine => self.appearance_geometry(page),
+            _ => VectorGeometry::Empty,
+        };
+        Ok(AnnotationVectorSnapshot {
+            subtype: self.subtype,
+            rect: self.rect,
+            geometry,
+        })
+    }
+
+    fn ink_geometry(&self) -> VectorGeometry {
+        let strokes = serial::with_pdfium(|| unsafe {
+            let count = sys::FPDFAnnot_GetInkListCount(self.handle.as_ptr());
+            let mut strokes = Vec::new();
+            for index in 0..count {
+                let len = sys::FPDFAnnot_GetInkListPath(
+                    self.handle.as_ptr(),
+                    index,
+                    std::ptr::null_mut(),
+                    0,
+                );
+                if len == 0 {
+                    continue;
+                }
+                let mut buffer = vec![
+                    sys::FS_POINTF { x: 0.0, y: 0.0 };
+                    len as usize
+                ];
+                let written = sys::FPDFAnnot_GetInkListPath(
+                    self.handle.as_ptr(),
+                    index,
+                    buffer.as_mut_ptr(),
+                    len,
+                );
+                strokes.push(
+                    buffer[..(written as usize).min(buffer.len())]
+                        .iter()
+                        .map(|point| Vec2::new(point.x, point.y))
+                        .collect(),
+                );
+            }
+            strokes
+        });
+        let (stroke, line_width) = self.vector_style();
+        VectorGeometry::Ink {
+            strokes,
+            stroke,
+            line_width,
+        }
+    }
+
+    fn appearance_geometry(&self, page: &super::Page<'_>) -> VectorGeometry {
+        let raw = serial::with_pdfium(|| unsafe {
+            ext::FPDFExt_ExtractShapeAppearance(
+                self.handle.as_ptr() as ext::FPDF_ANNOTATION,
+                page.document_handle() as ext::FPDF_DOCUMENT,
+            )
+        });
+        if raw.is_null() {
+            return self.key_geometry();
+        }
+        let geometry = serial::with_pdfium(|| unsafe {
+            Self::copy_appearance(&*raw, self.rect)
+        });
+        serial::with_pdfium(|| unsafe { ext::FPDFExt_FreeShapeAppearance(raw) });
+        geometry.unwrap_or_else(|| self.key_geometry())
+    }
+
+    unsafe fn copy_appearance(
+        raw: &ext::FPDFExt_ShapeAppearance,
+        rect: Rect,
+    ) -> Option<VectorGeometry> {
+        let bbox = Rect::new(
+            raw.bbox_left,
+            raw.bbox_bottom,
+            raw.bbox_right - raw.bbox_left,
+            raw.bbox_top - raw.bbox_bottom,
+        );
+        if bbox.size.width <= 0.0 || bbox.size.height <= 0.0 || raw.path_count <= 0 {
+            return None;
+        }
+        let map = |point: Vec2| {
+            Vec2::new(
+                rect.origin.x + (point.x - bbox.origin.x) / bbox.size.width * rect.size.width,
+                rect.origin.y + (point.y - bbox.origin.y) / bbox.size.height * rect.size.height,
+            )
+        };
+        let mut paths = Vec::new();
+        for index in 0..raw.path_count as usize {
+            let source = &*raw.paths.add(index);
+            let ops = std::slice::from_raw_parts(
+                source.ops,
+                source.op_count.max(0) as usize,
+            );
+            let points = std::slice::from_raw_parts(
+                source.points,
+                source.point_count.max(0) as usize,
+            );
+            let mut out_ops = Vec::with_capacity(ops.len());
+            let mut out_points = Vec::new();
+            let mut cursor = 0usize;
+            for raw_op in ops {
+                let raw_op = *raw_op as u32;
+                let (op, take) = if raw_op == ext::FPDFExt_PathOp_Move {
+                    (PathOp::Move, 1)
+                } else if raw_op == ext::FPDFExt_PathOp_Line {
+                    (PathOp::Line, 1)
+                } else if raw_op == ext::FPDFExt_PathOp_Curve {
+                    (PathOp::Curve, 3)
+                } else {
+                    (PathOp::Close, 0)
+                };
+                for _ in 0..take {
+                    if let (Some(x), Some(y)) = (points.get(cursor), points.get(cursor + 1)) {
+                        out_points.push(map(Vec2::new(*x, *y)));
+                        cursor += 2;
+                    }
+                }
+                out_ops.push(op);
+            }
+            let dash = if source.dash_count > 0 && !source.dash.is_null() {
+                std::slice::from_raw_parts(source.dash, source.dash_count as usize).to_vec()
+            } else {
+                Vec::new()
+            };
+            paths.push(AppearancePath {
+                ops: out_ops,
+                points: out_points,
+                has_fill: source.has_fill != 0,
+                fill: (source.has_fill_color != 0).then_some(Rgb {
+                    r: source.fill_r,
+                    g: source.fill_g,
+                    b: source.fill_b,
+                }),
+                has_stroke: source.has_stroke != 0,
+                stroke: (source.has_stroke_color != 0).then_some(Rgb {
+                    r: source.stroke_r,
+                    g: source.stroke_g,
+                    b: source.stroke_b,
+                }),
+                line_width: source.line_width,
+                dash,
+                dash_phase: source.dash_phase,
+                line_cap: source.line_cap,
+                line_join: source.line_join,
+                miter_limit: source.miter_limit,
+                fill_type: source.fill_type,
+            });
+        }
+        Some(VectorGeometry::Paths { bbox, paths })
+    }
+
+    /// Third-party annotations without `/AP /N` fall back to the declared
+    /// geometry, as Swift's `ShapeAnnotationLayer` does with its key path.
+    fn key_geometry(&self) -> VectorGeometry {
+        let line = if self.subtype == AnnotationSubtype::Line {
+            serial::with_pdfium(|| unsafe {
+                let mut start = sys::FS_POINTF { x: 0.0, y: 0.0 };
+                let mut end = sys::FS_POINTF { x: 0.0, y: 0.0 };
+                if sys::FPDFAnnot_GetLine(self.handle.as_ptr(), &mut start, &mut end) != 0 {
+                    Some((Vec2::new(start.x, start.y), Vec2::new(end.x, end.y)))
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+        let (start, end) = line.unwrap_or((
+            Vec2::new(self.rect.origin.x, self.rect.origin.y),
+            Vec2::new(
+                self.rect.origin.x + self.rect.size.width,
+                self.rect.origin.y + self.rect.size.height,
+            ),
+        ));
+        let (stroke, line_width) = self.vector_style();
+        VectorGeometry::Paths {
+            bbox: self.rect,
+            paths: vec![AppearancePath {
+                ops: vec![PathOp::Move, PathOp::Line],
+                points: vec![start, end],
+                has_fill: false,
+                fill: None,
+                has_stroke: true,
+                stroke,
+                line_width,
+                dash: Vec::new(),
+                dash_phase: 0.0,
+                line_cap: 1,
+                line_join: 1,
+                miter_limit: 4.0,
+                fill_type: 1,
+            }],
+        }
+    }
+
+    fn vector_style(&self) -> (Option<Rgb>, f32) {
+        let stroke = self
+            .color(sys::FPDFANNOT_COLORTYPE_FPDFANNOT_COLORTYPE_Color)
+            .map(|(r, g, b, _)| Rgb {
+                r: r as f32 / 255.0,
+                g: g as f32 / 255.0,
+                b: b as f32 / 255.0,
+            });
+        let width = serial::with_pdfium(|| unsafe {
+            let mut style = ext::FPDFExt_BorderStyle_FPDFExt_BorderStyle_Solid;
+            let mut width = 1.0f32;
+            let mut dash_count = 0i32;
+            let mut line_cap = 1i32;
+            let mut line_join = 1i32;
+            ext::FPDFAnnot_GetBorderStyle(
+                self.handle.as_ptr() as ext::FPDF_ANNOTATION,
+                &mut style,
+                &mut width,
+                std::ptr::null_mut(),
+                &mut dash_count,
+                &mut line_cap,
+                &mut line_join,
+            );
+            width
+        });
+        (stroke, width.max(0.5))
+    }
+
     /// A quad as `[x1, y1, x2, y2, x3, y3, x4, y4]`.
     pub fn quad(&self, index: usize) -> Option<[f32; 8]> {
         let mut q = sys::FS_QUADPOINTSF {
@@ -360,5 +655,36 @@ mod tests {
         // verify here is the real FPDFAnnot_RenderToBitmap path and raster
         // shape; AP generation itself is a P3 follow-up seam.
         assert_eq!(raster.stride, (raster.width * 4) as i32);
+
+        let vector = annot
+            .vector_geometry(&page)
+            .expect("snapshot vector geometry");
+        assert_eq!(vector.subtype, AnnotationSubtype::Square);
+        match vector.geometry {
+            VectorGeometry::Paths { paths, .. } => {
+                assert!(!paths.is_empty());
+                assert!(paths[0].points.len() >= 2);
+            }
+            other => panic!("expected path geometry, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn markup_subtypes_have_no_vector_projection() {
+        let runtime = crate::PdfiumRuntime::init();
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../artifacts/test-fixtures/smoke.pdf");
+        let doc = runtime.open_document(&fixture).expect("open fixture");
+        let page = doc.page(arc_pdf_core::PageId(0)).expect("page");
+        let handle = serial::with_pdfium(|| unsafe {
+            sys::FPDFPage_CreateAnnot(page.handle.as_ptr(), sys::FPDF_ANNOT_HIGHLIGHT as i32)
+        });
+        let handle = NonNull::new(handle).expect("create highlight annotation");
+        let annot = Annotation::load(handle);
+        let vector = annot
+            .vector_geometry(&page)
+            .expect("snapshot vector geometry");
+        assert_eq!(vector.subtype, AnnotationSubtype::Highlight);
+        assert_eq!(vector.geometry, VectorGeometry::Empty);
     }
 }

@@ -62,7 +62,14 @@ pub struct PdfView {
     /// A missing key means no layer; an `Arc<RenderImage>` is a bitmap layer.
     annotation_layers: HashMap<crate::annotation_layer::AnnotationLayerKey, Arc<gpui::RenderImage>>,
     annotation_rects: HashMap<crate::annotation_layer::AnnotationLayerKey, arc_pdf_core::Rect>,
+    /// Vector presentation for ink and shapes. Shared snapshots are immutable;
+    /// GPUI paths are rebuilt in `paint_state` for the current zoom.
+    annotation_vector_layers: HashMap<
+        crate::annotation_layer::AnnotationLayerKey,
+        Arc<arc_pdf_engine::AnnotationVectorSnapshot>,
+    >,
     pending_annotations: HashSet<crate::annotation_layer::AnnotationLayerKey>,
+    pending_vector_annotations: HashSet<crate::annotation_layer::AnnotationLayerKey>,
 }
 
 impl PdfView {
@@ -88,7 +95,9 @@ impl PdfView {
             last_dispatch: None,
             annotation_layers: HashMap::new(),
             annotation_rects: HashMap::new(),
+            annotation_vector_layers: HashMap::new(),
             pending_annotations: HashSet::new(),
+            pending_vector_annotations: HashSet::new(),
         }
     }
 
@@ -168,32 +177,62 @@ impl PdfView {
         cx.notify();
     }
 
-    /// Request the bitmap AP for a selected annotation. Layer creation is
+    /// Request one annotation layer for the current scale. Layer creation is
     /// idempotent: the `(page, index, scale bucket)` key prevents duplicate
-    /// layers on repeated selection. Vector representations are handled by
-    /// the draft layer (not yet wired) and are intentionally not requested
-    /// from the raster actor here.
+    /// layers on repeated selection (§5.6). Bitmap subtypes rasterise the AP
+    /// on the engine worker; ink and shapes snapshot their vector geometry and
+    /// are drawn natively by GPUI.
     pub fn request_annotation_layer(
         &mut self,
         snapshot: crate::annotation_layer::AnnotationLayerSnapshot,
         cx: &mut Context<Self>,
     ) {
         use crate::annotation_layer::{AnnotationLayerKey, AnnotationRepresentation};
-        if AnnotationRepresentation::for_subtype(snapshot.subtype, false)
-            != AnnotationRepresentation::Bitmap
-        {
-            return;
-        }
         let bucket = ScaleBucket::from_scale(self.zoom);
         let key = AnnotationLayerKey::new(snapshot.selection, bucket);
-        if self.annotation_layers.contains_key(&key)
+        let already_requested = self.annotation_layers.contains_key(&key)
             || self.annotation_rects.contains_key(&key)
+            || self.annotation_vector_layers.contains_key(&key)
             || self.pending_annotations.contains(&key)
-        {
+            || self.pending_vector_annotations.contains(&key);
+        if already_requested {
             return;
         }
-        self.pending_annotations.insert(key);
         let generation = self.content_generation;
+        let actor = self.actor.clone();
+        let view = cx.entity().downgrade();
+
+        if AnnotationRepresentation::for_subtype(snapshot.subtype, false)
+            == AnnotationRepresentation::Vector
+        {
+            self.pending_vector_annotations.insert(key);
+            cx.spawn(async move |_, cx| {
+                let result = actor
+                    .annotation_geometry(snapshot.selection.page, snapshot.selection.index)
+                    .await;
+                let geometry = match result {
+                    Ok(Ok(Some(geometry))) => Some(geometry),
+                    _ => None,
+                };
+                if let Some(view) = view.upgrade() {
+                    cx.update_entity(&view, |view: &mut Self, cx| {
+                        view.pending_vector_annotations.remove(&key);
+                        if view.content_generation != generation {
+                            return;
+                        }
+                        if let Some(geometry) = geometry {
+                            view.annotation_vector_layers
+                                .insert(key, Arc::new(geometry));
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .detach();
+            return;
+        }
+
+        self.pending_annotations.insert(key);
         let annotation_key = RenderKey {
             document: self.document_id,
             page: snapshot.selection.page,
@@ -206,15 +245,22 @@ impl PdfView {
             generation,
             flags: RenderFlags::default(),
         };
-        let guard = RenderGuard::for_preview(
+        let guard = RenderGuard::for_tile(
             annotation_key,
+            snapshot.rect,
             Priority::VisibleTile,
-            RenderScope::Thumbnail,
+            RenderScope::VisiblePreview,
             true,
         );
         guard.set_generation(generation);
-        let actor = self.actor.clone();
-        let view = cx.entity().downgrade();
+        if let Some(frame) = self.frames.get(snapshot.selection.page.0 as usize) {
+            let local = self.local_viewport(&self.viewport, frame);
+            guard.publish_viewport(
+                &local,
+                arc_pdf_core::Rect::new(0.0, 0.0, frame.size_pt.width, frame.size_pt.height),
+                frame.size_pt.height,
+            );
+        }
         cx.spawn(async move |_, cx| {
             let result = actor
                 .render_annotation(
@@ -225,7 +271,7 @@ impl PdfView {
                 )
                 .await;
             let raster = match result {
-                Ok(Ok(Some(raster))) if guard.can_render(generation) => Some(raster),
+                Ok(Ok(Some(raster))) if guard.can_render_in_region(generation) => Some(raster),
                 _ => None,
             };
             if let Some(view) = view.upgrade() {
@@ -244,6 +290,26 @@ impl PdfView {
             }
         })
         .detach();
+    }
+
+    /// Install a draft annotation layer. Drafts are always vector (§5.6): their
+    /// geometry comes from the active tool's live points, never from a raster,
+    /// and the same key discipline keeps repeated installs idempotent.
+    pub fn set_draft_annotation_layer(
+        &mut self,
+        selection: crate::annotation_layer::AnnotationSelection,
+        snapshot: arc_pdf_engine::AnnotationVectorSnapshot,
+        cx: &mut Context<Self>,
+    ) {
+        let key = crate::annotation_layer::AnnotationLayerKey::new(
+            selection,
+            ScaleBucket::from_scale(self.zoom),
+        );
+        if self.annotation_vector_layers.contains_key(&key) {
+            return;
+        }
+        self.annotation_vector_layers.insert(key, Arc::new(snapshot));
+        cx.notify();
     }
 
     /// Scroll to the top of a page (Swift `PDFView.go(pageIndex:)`).
@@ -322,7 +388,9 @@ impl PdfView {
         self.preview_cache.retain_generation(generation);
         self.annotation_layers.clear();
         self.annotation_rects.clear();
+        self.annotation_vector_layers.clear();
         self.pending_annotations.clear();
+        self.pending_vector_annotations.clear();
         for page in self.pages.values() {
             page.update(cx, |page, _| page.invalidate_generation(generation));
         }
@@ -467,18 +535,29 @@ impl PdfView {
             return;
         }
         let bounds = self.scroll_handle.bounds();
-        let local = screen_point - bounds.origin;
-        let doc_x = (local.x.as_f32() - self.scroll_handle.offset().x.as_f32()) / old_zoom;
+        // Zoom in keeps the document point under the fingers fixed. Zoom out
+        // anchors at the viewport centre so the shrinking page stays centred.
+        let anchor = if factor < 1.0 { bounds.center() } else { screen_point };
+        let local = anchor - bounds.origin;
+        let old_inset = self.horizontal_inset();
+        let doc_x = (local.x.as_f32() - self.scroll_handle.offset().x.as_f32() - old_inset)
+            / old_zoom;
         let doc_y = (local.y.as_f32() - self.scroll_handle.offset().y.as_f32()) / old_zoom;
         self.fit_width = false;
         self.set_zoom(new_zoom, cx);
+        let new_inset = self.horizontal_inset();
         self.scroll_handle.set_offset(point(
-            px(local.x.as_f32() - doc_x * new_zoom),
+            px(local.x.as_f32() - new_inset - doc_x * new_zoom),
             px(local.y.as_f32() - doc_y * new_zoom),
         ));
         arc_pdf_log::debug!(
-            "[Render] pinch delta factor: {} zoom: {} -> {} doc: ({:.1}, {:.1})",
-            factor, old_zoom, new_zoom, doc_x, doc_y
+            "[Render] pinch delta factor: {} zoom: {} -> {} anchor: {} doc: ({:.1}, {:.1})",
+            factor,
+            old_zoom,
+            new_zoom,
+            if factor < 1.0 { "viewport-center" } else { "pinch-point" },
+            doc_x,
+            doc_y
         );
         // cx.notify() above schedules the next render, which recomputes the
         // viewport and dispatches the new tile generation.
@@ -496,8 +575,9 @@ impl PdfView {
             return None;
         }
         let offset = self.scroll_handle.offset();
+        let inset = self.horizontal_inset();
         let viewport = Viewport::new(Rect::new(
-            -offset.x.as_f32() / self.zoom,
+            (-offset.x.as_f32() - inset) / self.zoom,
             -offset.y.as_f32() / self.zoom,
             width / self.zoom,
             height / self.zoom,
@@ -512,6 +592,25 @@ impl PdfView {
             viewport.visible.size.width,
             viewport.visible.size.height,
         ))
+    }
+
+    /// Extra left padding when the page stack is narrower than the viewport.
+    /// GPUI cannot scroll a child smaller than its container, so the page must
+    /// be drawn inside an enlarged content area to stay horizontally centred.
+    fn horizontal_inset(&self) -> f32 {
+        let content_pt = self
+            .frames
+            .iter()
+            .map(|frame| frame.rect.origin.x + frame.rect.size.width)
+            .fold(0.0f32, f32::max)
+            + PAGE_MARGIN_PT;
+        let content_px = content_pt * self.zoom;
+        let viewport_px = self.scroll_handle.bounds().size.width.as_f32();
+        if viewport_px > content_px {
+            (viewport_px - content_px) * 0.5
+        } else {
+            0.0
+        }
     }
 
     fn content_height(&self) -> f32 {
@@ -787,11 +886,14 @@ impl PdfView {
             .map(|frame| frame.rect.origin.y + frame.rect.size.height)
             .fold(0.0f32, f32::max)
             + BOTTOM_INSET_PT;
-        gpui::Size::new(px(width * self.zoom), px(height * self.zoom))
+        let viewport_width = self.scroll_handle.bounds().size.width.as_f32();
+        let width_px = (width * self.zoom).max(viewport_width);
+        gpui::Size::new(px(width_px), px(height * self.zoom))
     }
 
     fn paint_state(&self, cx: &App) -> PaintState {
         let zoom = self.zoom;
+        let inset = self.horizontal_inset();
         let mut previews = Vec::new();
         let mut tiles = Vec::new();
         let mut annotations = Vec::new();
@@ -799,12 +901,12 @@ impl PdfView {
             let page = entity.read(cx);
             if let Some(preview) = page.preview() {
                 if let Some(frame) = self.frames.get(*index) {
-                    previews.push((page_bounds(frame, zoom), preview.0.clone()));
+                    previews.push((page_bounds(frame, zoom, inset), preview.0.clone()));
                 }
             }
             for (_, tile) in page.tiles() {
                 if let Some(frame) = self.frames.get(*index) {
-                    tiles.push((tile_bounds(frame, tile, zoom), tile.image.clone()));
+                    tiles.push((tile_bounds(frame, tile, zoom, inset), tile.image.clone()));
                 }
             }
         }
@@ -815,7 +917,7 @@ impl PdfView {
             ) {
                 let bounds = Bounds::new(
                     point(
-                        px((frame.rect.origin.x + rect.origin.x) * zoom),
+                        px((frame.rect.origin.x + rect.origin.x) * zoom + inset),
                         px((frame.rect.origin.y + rect.origin.y) * zoom),
                     ),
                     size(px(rect.size.width * zoom), px(rect.size.height * zoom)),
@@ -823,7 +925,19 @@ impl PdfView {
                 annotations.push((bounds, image.clone()));
             }
         }
-        PaintState { previews, tiles, annotations }
+        let mut vectors = Vec::new();
+        for (key, snapshot) in &self.annotation_vector_layers {
+            if let Some(frame) = self.frames.get(key.selection.page.0 as usize) {
+                vectors.extend(crate::annotation_layer::build_vector_paths(
+                    snapshot,
+                    frame.rect.origin.x,
+                    frame.rect.origin.y,
+                    zoom,
+                    inset,
+                ));
+            }
+        }
+        PaintState { previews, tiles, annotations, vectors }
     }
 
     fn render_inner(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -903,6 +1017,11 @@ impl PdfView {
                                 );
                             }
                         }
+                        // Native vector annotations share the same layer slot.
+                        // Geometry is rebuilt for the current zoom in paint_state.
+                        for vector in &state.vectors {
+                            window.paint_path(vector.path.clone(), vector.color);
+                        }
                     },
                 )
                 .w(content_size.width)
@@ -916,11 +1035,12 @@ struct PaintState {
     previews: Vec<(Bounds<gpui::Pixels>, std::sync::Arc<gpui::RenderImage>)>,
     tiles: Vec<(Bounds<gpui::Pixels>, std::sync::Arc<gpui::RenderImage>)>,
     annotations: Vec<(Bounds<gpui::Pixels>, std::sync::Arc<gpui::RenderImage>)>,
+    vectors: Vec<crate::annotation_layer::VectorPaintPath>,
 }
 
-fn page_bounds(frame: &PageFrame, zoom: f32) -> Bounds<gpui::Pixels> {
+fn page_bounds(frame: &PageFrame, zoom: f32, inset: f32) -> Bounds<gpui::Pixels> {
     Bounds::new(
-        point(px(frame.rect.origin.x * zoom), px(frame.rect.origin.y * zoom)),
+        point(px(frame.rect.origin.x * zoom + inset), px(frame.rect.origin.y * zoom)),
         size(
             px(frame.rect.size.width * zoom),
             px(frame.rect.size.height * zoom),
@@ -928,9 +1048,9 @@ fn page_bounds(frame: &PageFrame, zoom: f32) -> Bounds<gpui::Pixels> {
     )
 }
 
-fn tile_bounds(frame: &PageFrame, tile: &crate::page_view::TileImage, zoom: f32) -> Bounds<gpui::Pixels> {
+fn tile_bounds(frame: &PageFrame, tile: &crate::page_view::TileImage, zoom: f32, inset: f32) -> Bounds<gpui::Pixels> {
     let origin = point(
-        px((frame.rect.origin.x + tile.rect.origin.x) * zoom),
+        px((frame.rect.origin.x + tile.rect.origin.x) * zoom + inset),
         px((frame.rect.origin.y + tile.rect.origin.y) * zoom),
     );
     Bounds::new(
