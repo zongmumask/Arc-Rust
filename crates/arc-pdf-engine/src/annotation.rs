@@ -332,13 +332,20 @@ impl<'page> Annotation<'page> {
                 0,
             );
         });
+        // `FPDFAnnot_RenderToBitmap` composes this matrix onto the page's
+        // display matrix (top-left origin), so the vertical translation must
+        // use the distance from the page top to the annotation's top edge —
+        // not the PDF bottom coordinate. Mirrors Swift AnnotationRenderer's
+        // local-BBox branch (`pageCoordY = pageHeight - annotRect.top`).
+        let page_height = page.size()?.height;
+        let annot_top = self.rect.origin.y + self.rect.size.height;
         let matrix = sys::FS_MATRIX {
             a: scale,
             b: 0.0,
             c: 0.0,
             d: scale,
             e: -self.rect.origin.x * scale,
-            f: -self.rect.origin.y * scale,
+            f: -(page_height - annot_top) * scale,
         };
         let ok = serial::with_pdfium(|| unsafe {
             ext::FPDFAnnot_RenderToBitmap(
@@ -667,6 +674,86 @@ mod tests {
             }
             other => panic!("expected path geometry, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn annotation_with_appearance_stream_renders_visible_pixels() {
+        let runtime = crate::PdfiumRuntime::init();
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../artifacts/test-fixtures/smoke.pdf");
+        let doc = runtime.open_document(&fixture).expect("open fixture");
+        let page = doc.page(arc_pdf_core::PageId(0)).expect("page");
+        let handle = serial::with_pdfium(|| unsafe {
+            sys::FPDFPage_CreateAnnot(page.handle.as_ptr(), sys::FPDF_ANNOT_SQUARE as i32)
+        });
+        let handle = NonNull::new(handle).expect("create square annotation");
+        let mut annot = Annotation::load(handle);
+        let rect = arc_pdf_core::Rect::new(20.0, 20.0, 80.0, 40.0);
+        annot.set_rect(rect).expect("set rect");
+
+        let ap = "q 1 0 0 rg 0 0 20 10 re f Q";
+        let wide = wide::to_pdfium(ap);
+        let ok = serial::with_pdfium(|| unsafe {
+            ext::FPDFAnnot_SetAppearanceWithBBox(
+                annot.handle.as_ptr() as ext::FPDF_ANNOTATION,
+                sys::FPDF_ANNOT_APPEARANCEMODE_NORMAL as i32,
+                rect.size.width,
+                rect.size.height,
+                wide.as_ptr() as ext::FPDF_WIDESTRING,
+                std::ptr::null(),
+            )
+        });
+        assert_ne!(ok, 0, "appearance stream must be accepted");
+
+        let raster = annot
+            .render_appearance(&page, 2.0)
+            .expect("render annotation AP");
+        assert!(
+            raster.pixels.chunks_exact(4).any(|p| p[3] > 0),
+            "annotation with an appearance stream must produce visible pixels"
+        );
+    }
+
+    #[test]
+    fn created_annotation_survives_save_and_is_listed_as_snapshot() {
+        let runtime = crate::PdfiumRuntime::init();
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../artifacts/test-fixtures/smoke.pdf");
+        let doc = runtime.open_document(&fixture).expect("open fixture");
+        let page = doc.page(arc_pdf_core::PageId(0)).expect("page");
+        let handle = serial::with_pdfium(|| unsafe {
+            sys::FPDFPage_CreateAnnot(page.handle.as_ptr(), sys::FPDF_ANNOT_SQUARE as i32)
+        });
+        let handle = NonNull::new(handle).expect("create square annotation");
+        let mut annot = Annotation::load(handle);
+        annot
+            .set_rect(arc_pdf_core::Rect::new(40.0, 640.0, 80.0, 30.0))
+            .expect("set rect");
+        annot
+            .set_string_value("Contents", "visible annotation")
+            .expect("set contents");
+        serial::with_pdfium(|| unsafe {
+            sys::FPDFAnnot_SetColor(
+                annot.handle.as_ptr(),
+                sys::FPDFANNOT_COLORTYPE_FPDFANNOT_COLORTYPE_Color,
+                255,
+                0,
+                0,
+                255,
+            )
+        });
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let saved = dir.path().join("with-annot.pdf");
+        crate::save::save_document(&doc, &saved).expect("save document");
+        let reopened = runtime.open_document(&saved).expect("reopen document");
+        let snapshots = reopened.annotation_snapshots();
+        assert!(
+            snapshots
+                .iter()
+                .any(|item| item.contents == "visible annotation"),
+            "saved annotation must be listed so the view can build a layer: {snapshots:?}"
+        );
     }
 
     #[test]

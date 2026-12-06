@@ -240,17 +240,15 @@ mod tests {
             colors.len() > 8,
             "rendered page is a solid background: PDF content was not drawn"
         );
-        if !super::page::DEBUG_RANDOM_BACKGROUND {
-            let white = raster
-                .pixels
-                .chunks_exact(4)
-                .filter(|pixel| pixel[0] == 255 && pixel[1] == 255 && pixel[2] == 255)
-                .count();
-            assert!(
-                white * 2 > raster.width * raster.height,
-                "page background must be opaque white, not a diagnostic colour"
-            );
-        }
+        let white = raster
+            .pixels
+            .chunks_exact(4)
+            .filter(|pixel| pixel[0] == 255 && pixel[1] == 255 && pixel[2] == 255)
+            .count();
+        assert!(
+            white * 2 > raster.width * raster.height,
+            "page background must be opaque white, not a diagnostic colour"
+        );
     }
 
     #[test]
@@ -274,17 +272,15 @@ mod tests {
             colors.len() > 8,
             "rendered tile is a solid background: PDF content was not drawn"
         );
-        if !super::page::DEBUG_RANDOM_BACKGROUND {
-            let white = raster
-                .pixels
-                .chunks_exact(4)
-                .filter(|pixel| pixel[0] == 255 && pixel[1] == 255 && pixel[2] == 255)
-                .count();
-            assert!(
-                white * 2 > raster.width * raster.height,
-                "tile background must be opaque white, not a diagnostic colour"
-            );
-        }
+        let white = raster
+            .pixels
+            .chunks_exact(4)
+            .filter(|pixel| pixel[0] == 255 && pixel[1] == 255 && pixel[2] == 255)
+            .count();
+        assert!(
+            white * 2 > raster.width * raster.height,
+            "tile background must be opaque white, not a diagnostic colour"
+        );
     }
 
     #[test]
