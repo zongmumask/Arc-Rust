@@ -207,7 +207,7 @@ mod tests {
         let doc = runtime.open_document(&fixture()).unwrap_or_else(|e| panic!("open fixture: {e}"));
         let (width_pt, height_pt) = doc.page_size(PageId(0)).expect("page size");
         let region = arc_pdf_core::Rect::new(0.0, 0.0, width_pt / 2.0, height_pt / 2.0);
-        let full = doc.render_page(PageId(0), 1.0).expect("full page");
+        let full = doc.render_page(PageId(0), 1.0, &|| true).expect("full page");
         let tile = doc
             .render_region(PageId(0), region, 1.0, &|| true)
             .expect("region render")
@@ -222,10 +222,73 @@ mod tests {
     }
 
     #[test]
+    fn render_page_contains_pdf_content_not_only_background() {
+        let runtime = PdfiumRuntime::init();
+        let doc = runtime.open_document(&fixture()).unwrap_or_else(|e| panic!("open fixture: {e}"));
+        let raster = doc.render_page(PageId(0), 1.0, &|| true).expect("render page");
+        let mut colors = std::collections::HashSet::new();
+        for pixel in raster.pixels.chunks_exact(4) {
+            colors.insert((pixel[0], pixel[1], pixel[2]));
+            if colors.len() > 8 {
+                break;
+            }
+        }
+        assert!(
+            colors.len() > 8,
+            "rendered page is a solid background: PDF content was not drawn"
+        );
+        if !super::page::DEBUG_RANDOM_BACKGROUND {
+            let white = raster
+                .pixels
+                .chunks_exact(4)
+                .filter(|pixel| pixel[0] == 255 && pixel[1] == 255 && pixel[2] == 255)
+                .count();
+            assert!(
+                white * 2 > raster.width * raster.height,
+                "page background must be opaque white, not a diagnostic colour"
+            );
+        }
+    }
+
+    #[test]
+    fn render_region_contains_pdf_content_not_only_background() {
+        let runtime = PdfiumRuntime::init();
+        let doc = runtime.open_document(&fixture()).unwrap_or_else(|e| panic!("open fixture: {e}"));
+        let (width_pt, height_pt) = doc.page_size(PageId(0)).expect("page size");
+        let region = arc_pdf_core::Rect::new(0.0, 0.0, width_pt / 2.0, height_pt / 2.0);
+        let raster = doc
+            .render_region(PageId(0), region, 1.0, &|| true)
+            .expect("region render")
+            .expect("guard accepted");
+        let mut colors = std::collections::HashSet::new();
+        for pixel in raster.pixels.chunks_exact(4) {
+            colors.insert((pixel[0], pixel[1], pixel[2]));
+            if colors.len() > 8 {
+                break;
+            }
+        }
+        assert!(
+            colors.len() > 8,
+            "rendered tile is a solid background: PDF content was not drawn"
+        );
+        if !super::page::DEBUG_RANDOM_BACKGROUND {
+            let white = raster
+                .pixels
+                .chunks_exact(4)
+                .filter(|pixel| pixel[0] == 255 && pixel[1] == 255 && pixel[2] == 255)
+                .count();
+            assert!(
+                white * 2 > raster.width * raster.height,
+                "tile background must be opaque white, not a diagnostic colour"
+            );
+        }
+    }
+
+    #[test]
     fn render_page_still_works_after_refactor() {
         let runtime = PdfiumRuntime::init();
         let doc = runtime.open_document(&fixture()).unwrap_or_else(|e| panic!("open fixture: {e}"));
-        let raster = doc.render_page(PageId(0), 1.0).expect("render page");
+        let raster = doc.render_page(PageId(0), 1.0, &|| true).expect("render page");
         assert!(raster.width > 0 && raster.height > 0);
         assert_eq!(raster.pixels.len(), raster.width * raster.height * 4);
     }
@@ -274,7 +337,7 @@ mod tests {
     fn p2_open_render_text_commit_save_reopen_and_undo_round_trip() {
         let runtime = PdfiumRuntime::init();
         let doc = runtime.open_document(&fixture()).unwrap_or_else(|e| panic!("open fixture: {e}"));
-        let raster = doc.render_page(PageId(0), 1.0).unwrap_or_else(|e| panic!("render first page: {e}"));
+        let raster = doc.render_page(PageId(0), 1.0, &|| true).unwrap_or_else(|e| panic!("render first page: {e}"));
         assert!(raster.width > 0 && raster.height > 0);
         {
             let page = doc.page(PageId(0)).expect("load page");

@@ -453,7 +453,7 @@ pub unsafe extern "C" fn arcpdf_page_render_argb(
             Ok(doc) => doc,
             Err(status) => return status,
         };
-        let raster: Raster = match doc.render_page(PageId(page_index), scale) {
+        let raster: Raster = match doc.render_page(PageId(page_index), scale, &|| true) {
             Ok(raster) => raster,
             Err(error) => {
                 write_c_string(&error.to_string(), error_out, error_len);

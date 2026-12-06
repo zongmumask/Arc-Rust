@@ -72,8 +72,15 @@ impl Document {
         Page::load(self, id)
     }
 
-    pub fn render_page(&self, page: PageId, scale: f32) -> Result<super::Raster> {
-        self.page(page)?.render_page(scale)
+    /// Render a whole page. `guard` is evaluated twice inside the engine, the
+    /// second time immediately before FPDF_RenderPageBitmapWithMatrix.
+    pub fn render_page(
+        &self,
+        page: PageId,
+        scale: f32,
+        guard: &dyn Fn() -> bool,
+    ) -> Result<super::Raster> {
+        self.page(page)?.render_page(scale, guard)
     }
 
     /// Render a page-space rectangle. `guard` is evaluated twice inside the

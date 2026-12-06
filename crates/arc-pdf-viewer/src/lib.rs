@@ -4,8 +4,9 @@ mod actor;
 mod controller;
 mod cache;
 mod geometry;
+mod pdfium_gate;
 
-pub use actor::{DocumentInfo, PdfiumActor, RenderGuard};
+pub use actor::{DocumentInfo, PdfiumActor, RenderGuard, RenderScope};
 pub use actor::edit::{EditCommand, EditSnapshot, TextEdit, WatermarkEdit};
 pub use actor::message::LayerSnapshot;
 pub use actor::session::WatermarkSession;
@@ -13,3 +14,4 @@ pub use actor::types::{SaveReport, UndoStatus};
 pub use controller::PdfViewController;
 pub use cache::{DecodeResult, PreviewCache, PreviewKey};
 pub use geometry::{page_frame, preview_scale, strictly_visible_pages, visible_pages, BOTTOM_INSET_PT, PAGE_MARGIN_PT, TILE_SIZE_PT, PageFrame};
+pub use pdfium_gate::PdfiumGate;

@@ -6,24 +6,27 @@
 
 use crate::page_view::PageView;
 use crate::tool_state::{ToolKind, ToolState, WorkMode};
-use arc_pdf_core::{ContentGeneration, PageId, Rect, Size as PdfSize};
-use arc_pdf_render::{RenderFlags, ScaleBucket, Viewport};
+use arc_pdf_core::{ContentGeneration, DocumentId, PageId, Rect, Size as PdfSize};
+use arc_pdf_render::{Priority, RenderFlags, RenderKey, RenderRole, ScaleBucket, TileCoord, Viewport};
 use arc_pdf_viewer::{
     page_frame, preview_scale, strictly_visible_pages, visible_pages, BOTTOM_INSET_PT,
     PAGE_MARGIN_PT, EditCommand, PageFrame, PdfiumActor, PreviewCache, PreviewKey, RenderGuard,
+    RenderScope,
 };
 use gpui::{
     canvas, div, point, px, size, App, AppContext, Bounds, ClickEvent, Context,
     Corners, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render,
-    ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled, Task, Window,
+    PinchEvent, ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled, Task, Window,
 };
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 const ZOOM_MIN: f32 = 0.25;
 const ZOOM_MAX: f32 = 8.0;
 const REMOVE_DELAY: Duration = Duration::from_millis(150);
+static NEXT_DOCUMENT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Emitted when the strictly-visible page changes, used by the thumbnail panel.
 pub struct VisiblePageChanged(pub usize);
@@ -34,6 +37,7 @@ pub struct AnnotationSelected(pub crate::annotation_layer::AnnotationSelection);
 
 pub struct PdfView {
     actor: PdfiumActor,
+    document_id: DocumentId,
     page_sizes: Vec<PdfSize>,
     frames: Vec<PageFrame>,
     pages: HashMap<usize, Entity<PageView>>,
@@ -51,6 +55,9 @@ pub struct PdfView {
     /// Document-scoped compressed preview cache, shared across all page views
     /// and their lifetimes. Keys encode scale/flags/generation (§5.3).
     preview_cache: PreviewCache,
+    /// Last viewport/zoom dispatched to render requests; coalesces per-frame
+    /// duplicate scroll updates without dropping genuine geometry changes.
+    last_dispatch: Option<(Viewport, f32)>,
     /// Rendered annotation layers keyed by stable identity + scale bucket.
     /// A missing key means no layer; an `Arc<RenderImage>` is a bitmap layer.
     annotation_layers: HashMap<crate::annotation_layer::AnnotationLayerKey, Arc<gpui::RenderImage>>,
@@ -62,6 +69,7 @@ impl PdfView {
     pub fn new(actor: PdfiumActor, cx: &mut Context<Self>) -> Self {
         Self {
             actor,
+            document_id: DocumentId(NEXT_DOCUMENT_ID.fetch_add(1, Ordering::Relaxed)),
             page_sizes: Vec::new(),
             frames: Vec::new(),
             pages: HashMap::new(),
@@ -77,6 +85,7 @@ impl PdfView {
             tool_state: ToolState::default(),
             selected_annotation: None,
             preview_cache: PreviewCache::new(),
+            last_dispatch: None,
             annotation_layers: HashMap::new(),
             annotation_rects: HashMap::new(),
             pending_annotations: HashSet::new(),
@@ -185,7 +194,25 @@ impl PdfView {
         }
         self.pending_annotations.insert(key);
         let generation = self.content_generation;
-        let guard = RenderGuard::with_generation(true, generation);
+        let annotation_key = RenderKey {
+            document: self.document_id,
+            page: snapshot.selection.page,
+            role: RenderRole::Annotation,
+            tile: Some(TileCoord {
+                col: snapshot.selection.index as i32,
+                row: -1,
+            }),
+            bucket,
+            generation,
+            flags: RenderFlags::default(),
+        };
+        let guard = RenderGuard::for_preview(
+            annotation_key,
+            Priority::VisibleTile,
+            RenderScope::Thumbnail,
+            true,
+        );
+        guard.set_generation(generation);
         let actor = self.actor.clone();
         let view = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
@@ -274,6 +301,7 @@ impl PdfView {
     pub fn set_document(&mut self, sizes: Vec<PdfSize>, cx: &mut Context<Self>) {
         self.page_sizes = sizes;
         self.rebuild_frames();
+        self.last_dispatch = None;
         cx.notify();
     }
 
@@ -287,7 +315,10 @@ impl PdfView {
         if generation == self.content_generation {
             return;
         }
+        let previous_generation = self.content_generation;
         self.content_generation = generation;
+        arc_pdf_viewer::PdfiumGate::cancel_generation(previous_generation);
+        self.last_dispatch = None;
         self.preview_cache.retain_generation(generation);
         self.annotation_layers.clear();
         self.annotation_rects.clear();
@@ -427,6 +458,32 @@ impl PdfView {
         cx.notify();
     }
 
+    /// Zoom around a document point so the content under the pinch center
+    /// stays under the same screen position.
+    fn zoom_at(&mut self, factor: f32, screen_point: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        let old_zoom = self.zoom;
+        let new_zoom = (old_zoom * factor.clamp(0.8, 1.25)).clamp(ZOOM_MIN, ZOOM_MAX);
+        if (new_zoom - old_zoom).abs() < 1e-4 {
+            return;
+        }
+        let bounds = self.scroll_handle.bounds();
+        let local = screen_point - bounds.origin;
+        let doc_x = (local.x.as_f32() - self.scroll_handle.offset().x.as_f32()) / old_zoom;
+        let doc_y = (local.y.as_f32() - self.scroll_handle.offset().y.as_f32()) / old_zoom;
+        self.fit_width = false;
+        self.set_zoom(new_zoom, cx);
+        self.scroll_handle.set_offset(point(
+            px(local.x.as_f32() - doc_x * new_zoom),
+            px(local.y.as_f32() - doc_y * new_zoom),
+        ));
+        arc_pdf_log::debug!(
+            "[Render] pinch delta factor: {} zoom: {} -> {} doc: ({:.1}, {:.1})",
+            factor, old_zoom, new_zoom, doc_x, doc_y
+        );
+        // cx.notify() above schedules the next render, which recomputes the
+        // viewport and dispatches the new tile generation.
+    }
+
     fn rebuild_frames(&mut self) {
         self.frames = page_frame(&self.page_sizes);
     }
@@ -457,12 +514,30 @@ impl PdfView {
         ))
     }
 
+    fn content_height(&self) -> f32 {
+        self.frames
+            .last()
+            .map(|frame| frame.rect.origin.y + frame.rect.size.height)
+            .unwrap_or(0.0)
+            + BOTTOM_INSET_PT
+    }
+
     pub fn update_viewport(
         &mut self,
         viewport: Viewport,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        arc_pdf_log::debug!(
+            "[Render][Diag] update_viewport enter pages={} zoom={} viewport={:?} BUILD_MARKER_2",
+            self.frames.len(), self.zoom, viewport
+        );
+        let dispatch_key = (viewport, self.zoom);
+        if self.last_dispatch == Some(dispatch_key) {
+            arc_pdf_log::debug!("[Render][Diag] update_viewport coalesced BUILD_MARKER_2");
+            return;
+        }
+        self.last_dispatch = Some(dispatch_key);
         self.viewport = viewport;
         // Swift PDFView: the current page is the first one whose top edge has
         // passed the viewport midline.
@@ -498,24 +573,82 @@ impl PdfView {
             };
             let scale = preview_scale(frame.size_pt);
             let key = PreviewKey::new(
+                self.document_id,
                 PageId(index as u32),
                 ScaleBucket::from_scale(scale),
                 RenderFlags::default(),
                 self.content_generation,
             );
-            if let Some(bytes) = self.preview_cache.compressed(&key) {
-                let decoded = crate::page_view::image_from_compressed(bytes);
-                if let Some(image) = decoded {
-                    entity.update(cx, |page, _| {
-                        page.publish_cached_preview(image, key.generation);
-                    });
+            if let Some(bytes) = self.preview_cache.compressed(&key).map(|b| b.to_vec()) {
+                let page_entity = entity.downgrade();
+                let generation = key.generation;
+                let decode_guard = RenderGuard::for_preview(
+                    RenderKey::preview(
+                        self.document_id,
+                        PageId(index as u32),
+                        ScaleBucket::from_scale(scale),
+                        generation,
+                        RenderFlags::default(),
+                    ),
+                    Priority::Prefetch,
+                    RenderScope::Thumbnail,
+                    true,
+                );
+                decode_guard.set_generation(generation);
+                let can_decode = entity.update(cx, |page, _| {
+                    page.begin_preview(decode_guard.clone(), generation)
+                });
+                if can_decode {
+                    cx.spawn(async move |_, cx| {
+                        let decoded = cx
+                            .background_executor()
+                            .spawn(async move { PreviewCache::decode(&bytes) })
+                            .await;
+                        let image = decoded.map(|decoded| {
+                            crate::page_view::image_from_rgba(
+                                decoded.width,
+                                decoded.height,
+                                decoded.pixels,
+                            )
+                        });
+                        if let Some(page) = page_entity.upgrade() {
+                            page.update(cx, |page, cx| {
+                                page.finish_preview(image, generation);
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .detach();
                 }
             }
             if !entity.read(cx).has_preview() {
-                let guard = RenderGuard::with_generation(true, key.generation);
+                let in_visible = viewport.visible.intersects(frame.rect);
+                let role_key = RenderKey::preview(
+                    self.document_id,
+                    PageId(index as u32),
+                    ScaleBucket::from_scale(scale),
+                    key.generation,
+                    RenderFlags::default(),
+                );
+                let guard = RenderGuard::for_preview(
+                    role_key,
+                    if in_visible { Priority::Preview } else { Priority::Prefetch },
+                    if in_visible {
+                        RenderScope::VisiblePreview
+                    } else {
+                        RenderScope::PrefetchPreview
+                    },
+                    true,
+                );
+                guard.set_generation(key.generation);
+                guard.publish_viewport(&viewport, frame.rect, self.content_height());
                 if entity.update(cx, |page, _| {
                     page.begin_preview(guard.clone(), key.generation)
                 }) {
+                    arc_pdf_log::debug!(
+                        "[Render] submit preview page: {} scale: {}",
+                        index, scale
+                    );
                     let actor = self.actor.clone();
                     let page_id = PageId(index as u32);
                     let reader = cx.entity().downgrade();
@@ -523,7 +656,9 @@ impl PdfView {
                     cx.spawn(async move |_, cx| {
                         let result = actor.render_page(page_id, scale, guard.clone()).await;
                         let raster = match result {
-                            Ok(Ok(raster)) if guard.can_render(key.generation) => Some(raster),
+                            Ok(Ok(raster)) if guard.can_render_in_region(key.generation) => {
+                                Some(raster)
+                            }
                             Ok(Err(error)) => {
                                 arc_pdf_log::warn!(
                                     "preview failed page {}: {}",
@@ -534,25 +669,37 @@ impl PdfView {
                             }
                             _ => None,
                         };
-                        let compressed = raster.as_ref().and_then(|raster| {
-                            arc_pdf_render::encode_rgba(
-                                &raster.pixels,
-                                raster.width as u32,
-                                raster.height as u32,
-                            )
-                            .ok()
-                        });
+                        arc_pdf_log::debug!(
+                            "[Render] preview result page: {} raster: {:?}",
+                            page_id.0,
+                            raster.as_ref().map(|r| (r.width, r.height))
+                        );
                         let image = raster
                             .as_ref()
                             .map(crate::page_view::image_from_raster);
-                        let valid = guard.can_render(key.generation);
-                        let _ = page_entity.update(cx, |page: &mut crate::page_view::PageView, _| {
+                        let compressed = cx
+                            .background_executor()
+                            .spawn(async move {
+                                raster.and_then(|raster| {
+                                    arc_pdf_render::encode_rgba(
+                                        &raster.pixels,
+                                        raster.width as u32,
+                                        raster.height as u32,
+                                    )
+                                    .ok()
+                                })
+                            })
+                            .await;
+                        let valid = guard.can_render_in_region(key.generation);
+                        let _ = page_entity.update(cx, |page: &mut crate::page_view::PageView, cx| {
                             page.finish_preview(if valid { image } else { None }, key.generation);
+                            cx.notify();
                         });
                         if valid {
                             if let (Some(bytes), Some(reader)) = (compressed, reader.upgrade()) {
-                                cx.update_entity(&reader, |view: &mut Self, _| {
+                                cx.update_entity(&reader, |view: &mut Self, cx| {
                                     view.preview_cache.insert_compressed(key, bytes);
+                                    cx.notify();
                                 });
                             }
                         }
@@ -564,10 +711,20 @@ impl PdfView {
             let zoom = self.zoom;
             let generation = self.content_generation;
             let actor = self.actor.clone();
-            cx.with_window(cx.entity_id(), |window, app| {
-                entity.update(app, |page, page_cx| {
-                    page.request_tiles(local, zoom, generation, &actor, window, page_cx);
-                });
+            arc_pdf_log::debug!(
+                "[Render] request tiles page: {} local: {:?} zoom: {}",
+                index, local, zoom
+            );
+            entity.update(cx, |page, page_cx| {
+                page.request_tiles(
+                    local,
+                    zoom,
+                    generation,
+                    self.document_id,
+                    &actor,
+                    window,
+                    page_cx,
+                );
             });
         }
 
@@ -580,7 +737,10 @@ impl PdfView {
                 .frames
                 .get(*index)
                 .map(|frame| self.local_viewport(&viewport, frame));
-            entity.update(cx, |page, _| page.update_visibility(in_band, local));
+            entity.update(cx, |page, _| {
+                page.update_visibility(in_band, local);
+                page.publish_viewport(in_band, local);
+            });
         }
 
         self.removal_task = Some(self.schedule_removal(wanted_set, cx));
@@ -687,6 +847,14 @@ impl PdfView {
                 if let Some(viewport) = this.current_viewport() {
                     this.update_viewport(viewport, window, cx);
                 }
+            }))
+            .capture_pinch(cx.listener(|this: &mut Self, event: &PinchEvent, window, cx| {
+                arc_pdf_log::debug!(
+                    "[Render] pinch event delta: {} phase: {:?} position: {:?}",
+                    event.delta, event.phase, event.position
+                );
+                window.prevent_default();
+                this.zoom_at(2.0_f32.powf(event.delta * 2.0), event.position, cx);
             }))
             .child(
                 canvas(

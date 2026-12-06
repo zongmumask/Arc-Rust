@@ -40,13 +40,28 @@ impl log::Log for Logger {
             log::Level::Debug => "•",
             log::Level::Trace => "•",
         };
-        eprintln!(
-            "{} {}:{} {}",
-            prefix,
-            file,
-            record.line().unwrap_or(0),
-            record.args()
-        );
+        #[cfg(debug_assertions)]
+        {
+            use std::io::Write;
+            println!(
+                "{} {}:{} {}",
+                prefix,
+                file,
+                record.line().unwrap_or(0),
+                record.args()
+            );
+            let _ = std::io::stdout().flush();
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            eprintln!(
+                "{} {}:{} {}",
+                prefix,
+                file,
+                record.line().unwrap_or(0),
+                record.args()
+            );
+        }
     }
 
     fn flush(&self) {}

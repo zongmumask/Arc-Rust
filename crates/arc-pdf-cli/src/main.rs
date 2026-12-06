@@ -34,7 +34,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if page as usize >= doc.page_count() {
         return Err(format!("page {page} out of range (pages={})", doc.page_count()).into());
     }
-    let raster = doc.render_page(PageId(page), scale)?;
+    let raster = doc.render_page(PageId(page), scale, &|| true)?;
     image::save_buffer(
         &out,
         &raster.pixels,

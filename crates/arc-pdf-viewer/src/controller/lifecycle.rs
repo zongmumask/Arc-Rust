@@ -29,7 +29,21 @@ pub(super) fn update_guards(
             viewport.visible.size.width,
             viewport.visible.size.height,
         ));
+        let local_viewport = local_visible.map(Viewport::new);
+        let page_height = page_frames
+            .get(*index)
+            .map(|frame| frame.size_pt.height)
+            .unwrap_or(0.0);
+        let page_rect = Rect::new(0.0, 0.0, page_frames.get(*index).map(|f| f.size_pt.width).unwrap_or(0.0), page_height);
+        if let Some(guard) = &state.preview_guard {
+            if let Some(local) = &local_viewport {
+                guard.publish_viewport(local, page_rect, page_height);
+            }
+        }
         for (key, guard) in &state.tile_guards {
+            if let Some(local) = &local_viewport {
+                guard.publish_viewport(local, page_rect, page_height);
+            }
             let cell = Rect::new(
                 key.col as f32 * crate::geometry::TILE_SIZE_PT,
                 key.row as f32 * crate::geometry::TILE_SIZE_PT,

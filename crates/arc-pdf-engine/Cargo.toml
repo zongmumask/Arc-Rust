@@ -7,6 +7,7 @@ authors.workspace = true
 
 [dependencies]
 arc-pdf-core = { path = "../../crates/arc-pdf-core" }
+arc-pdf-log = { path = "../arc-pdf-log" }
 arc-pdfium-sys = { path = "../../ffi/arc-pdfium-sys" }
 arc-pdfium-ext = { path = "../../ffi/arc-pdfium-ext" }
 

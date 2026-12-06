@@ -8,7 +8,7 @@
 //! migration spec) and must not be reproduced here: a stale preview rendered
 //! with different parameters must never be served.
 
-use arc_pdf_core::{ContentGeneration, PageId};
+use arc_pdf_core::{ContentGeneration, DocumentId, PageId};
 use arc_pdf_render::{decode_rgba, encode_rgba, RenderFlags, ScaleBucket};
 use std::collections::HashMap;
 use std::time::Instant;
@@ -27,6 +27,7 @@ pub struct DecodeResult {
 /// request is still in flight when the edit lands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PreviewKey {
+    pub document: DocumentId,
     pub page: PageId,
     pub bucket: ScaleBucket,
     pub flags: RenderFlags,
@@ -35,12 +36,14 @@ pub struct PreviewKey {
 
 impl PreviewKey {
     pub fn new(
+        document: DocumentId,
         page: PageId,
         bucket: ScaleBucket,
         flags: RenderFlags,
         generation: ContentGeneration,
     ) -> Self {
         Self {
+            document,
             page,
             bucket,
             flags,
@@ -89,13 +92,26 @@ impl PreviewCache {
         }
         self.used += bytes.len();
         self.entries.insert(key, (bytes, Instant::now()));
-        if self.used > self.budget {
-            self.evict_oldest();
-        }
+        while self.used > self.budget && self.evict_oldest() {}
     }
 
-    pub fn compressed(&self, key: &PreviewKey) -> Option<&[u8]> {
-        self.entries.get(key).map(|(bytes, _)| bytes.as_slice())
+    /// Compressed bytes; a hit refreshes LRU recency.
+    pub fn compressed(&mut self, key: &PreviewKey) -> Option<&[u8]> {
+        let now = Instant::now();
+        let entry = self.entries.get_mut(key)?;
+        entry.1 = now;
+        Some(entry.0.as_slice())
+    }
+
+    pub fn set_budget(&mut self, budget: usize) {
+        self.budget = budget;
+        while self.used > self.budget && self.evict_oldest() {}
+    }
+
+    /// Response to a platform memory warning: halve the byte budget and evict
+    /// immediately instead of waiting for the next insertion.
+    pub fn on_memory_pressure(&mut self) {
+        self.set_budget(self.budget / 2);
     }
 
     pub fn decode(page_bytes: &[u8]) -> Option<DecodeResult> {
@@ -157,17 +173,17 @@ impl PreviewCache {
         self.entries.is_empty()
     }
 
-    /// Mirrors FPDFRenderCache.preview: one victim per insertion, oldest by
-    /// insertion timestamp, no LRU touch on reads.
-    fn evict_oldest(&mut self) {
+    /// Oldest-by-recency victim. Returns `false` when the cache is empty so
+    /// budget loops terminate.
+    fn evict_oldest(&mut self) -> bool {
         let oldest = self
             .entries
             .iter()
             .min_by_key(|(_, (_, timestamp))| *timestamp)
             .map(|(key, _)| *key);
-        if let Some(key) = oldest {
-            self.remove(&key);
-        }
+        let Some(key) = oldest else { return false };
+        self.remove(&key);
+        true
     }
 }
 
@@ -177,6 +193,7 @@ mod tests {
 
     fn key(page: u32, bucket: i16, generation: u64) -> PreviewKey {
         PreviewKey::new(
+            DocumentId(1),
             PageId(page),
             ScaleBucket(bucket),
             RenderFlags::default(),

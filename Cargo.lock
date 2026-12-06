@@ -219,6 +219,7 @@ name = "arc-pdf-engine"
 version = "0.1.0"
 dependencies = [
  "arc-pdf-core",
+ "arc-pdf-log",
  "arc-pdfium-ext",
  "arc-pdfium-sys",
  "tempfile",
@@ -276,6 +277,7 @@ version = "0.1.0"
 dependencies = [
  "arc-pdf-core",
  "arc-pdf-engine",
+ "arc-pdf-log",
  "arc-pdf-render",
  "futures",
  "gpui",
