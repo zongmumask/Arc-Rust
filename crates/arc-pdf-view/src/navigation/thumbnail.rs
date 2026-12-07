@@ -2,7 +2,6 @@
 
 use super::{NavColors, NavigationEvent};
 use arc_pdf_core::{DocumentId, PageId};
-use arc_pdf_engine::Raster;
 use arc_pdf_render::{Priority, RenderFlags, RenderKey, RenderRole, ScaleBucket, TileCoord};
 use arc_pdf_viewer::{PdfiumActor, RenderGuard, RenderScope};
 use gpui::{
@@ -56,7 +55,9 @@ impl super::NavigationPanelController {
         cx.spawn(async move |this, cx| {
             let result = actor.render_page(page, 2.0, guard.clone()).await;
             let image = match result {
-                Ok(Ok(raster)) if guard.valid() => Some(image_from_raster(&raster)),
+                Ok(Ok(raster)) if guard.valid() => {
+                    Some(crate::page_view::image_from_raster(&raster))
+                }
                 _ => None,
             };
             if let Some(this) = this.upgrade() {
@@ -149,19 +150,4 @@ impl super::NavigationPanelController {
             );
         row
     }
-
-}
-
-fn image_from_raster(raster: &Raster) -> Arc<gpui::RenderImage> {
-    let row_bytes = raster.width * 4;
-    let mut bytes = vec![0u8; raster.width * raster.height * 4];
-    for y in 0..raster.height {
-        let src = y * raster.stride as usize;
-        let dst = y * row_bytes;
-        let count = (raster.stride as usize).min(row_bytes);
-        bytes[dst..dst + count].copy_from_slice(&raster.pixels[src..src + count]);
-    }
-    let image = image::RgbaImage::from_raw(raster.width as u32, raster.height as u32, bytes)
-        .expect("raster buffer size");
-    Arc::new(gpui::RenderImage::new(vec![image::Frame::new(image)]))
 }

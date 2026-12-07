@@ -100,6 +100,8 @@ static const float M_PI_F = 3.141592653f;
 static const float3 GRAYSCALE_FACTORS = float3(0.2126f, 0.7152f, 0.0722f);
 
 static const uint SIMPLE_PRIMITIVE_FLAG = 1u << 31;
+static const uint MULTIPLY_PRIMITIVE_FLAG = 1u << 30;
+static const uint PRIMITIVE_FLAG_MASK = SIMPLE_PRIMITIVE_FLAG | MULTIPLY_PRIMITIVE_FLAG;
 
 float4 to_device_position_impl(float2 position) {
     float2 device_position = position / global_viewport_size * float2(2.0, -2.0) + float2(-1.0, 1.0);
@@ -1321,7 +1323,7 @@ SubpixelSpriteFragmentOutput subpixel_sprite_fragment(MonochromeSpriteFragmentIn
 
 struct PolychromeSprite {
     uint order;
-    uint pad;
+    uint blend_mode;
     AtlasTile tile;
     uint grayscale;
     float opacity;
@@ -1351,22 +1353,34 @@ PolychromeSpriteFragmentInput polychrome_sprite_vertex(uint vertex_id: SV_Vertex
     output.position = device_position;
     output.tile_position = tile_position;
     bool simple = !has_rounded_corners(sprite.corner_radii) && sprite.grayscale == 0u;
-    output.sprite_id = sprite_id | (simple ? SIMPLE_PRIMITIVE_FLAG : 0u);
+    bool multiply = sprite.blend_mode == 1u;
+    output.sprite_id = sprite_id |
+        (simple ? SIMPLE_PRIMITIVE_FLAG : 0u) |
+        (multiply ? MULTIPLY_PRIMITIVE_FLAG : 0u);
     output.opacity = sprite.opacity;
     return output;
 }
 
+float4 blend_poly_sprite_color(float4 color, float alpha_factor, bool multiply) {
+    if (multiply) {
+        float alpha = color.a * alpha_factor;
+        return float4(color.rgb * alpha, alpha);
+    }
+    return float4(color.rgb, color.a * alpha_factor);
+}
+
 float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Target {
     float4 color = t_sprite.Sample(s_sprite, input.tile_position);
+    bool multiply = (input.sprite_id & MULTIPLY_PRIMITIVE_FLAG) != 0u;
     if ((input.sprite_id & SIMPLE_PRIMITIVE_FLAG) != 0u) {
-        return float4(color.rgb, color.a * input.opacity);
+        return blend_poly_sprite_color(color, input.opacity, multiply);
     }
 
-    PolychromeSprite sprite = poly_sprites[input.sprite_id];
+    uint sprite_index = input.sprite_id & ~PRIMITIVE_FLAG_MASK;
+    PolychromeSprite sprite = poly_sprites[sprite_index];
     if (sprite.grayscale != 0u) {
         color.rgb = dot(color.rgb, GRAYSCALE_FACTORS);
     }
     float distance = quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
-    color.a *= input.opacity * saturate(0.5 - distance);
-    return color;
+    return blend_poly_sprite_color(color, input.opacity * saturate(0.5 - distance), multiply);
 }

@@ -2,8 +2,8 @@ use crate::metal_atlas::MetalAtlas;
 use anyhow::{Context as _, Result};
 use block2::RcBlock;
 use gpui::{
-    AtlasTextureId, Bounds, ContentMask, DevicePixels, PaintSurface, PaintedPath, PrimitiveBatch,
-    ScaledPixels, Scene, Size, quad_depth, quad_depth_scale, size,
+    AtlasTextureId, BlendMode, Bounds, ContentMask, DevicePixels, PaintSurface, PaintedPath,
+    PrimitiveBatch, ScaledPixels, Scene, Size, quad_depth, quad_depth_scale, size,
 };
 use image::RgbaImage;
 use objc2::{Message, rc::Retained, runtime::ProtocolObject};
@@ -135,6 +135,7 @@ pub struct MetalRenderer {
     underlines_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     monochrome_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     polychrome_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    multiply_polychrome_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     surfaces_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     depth_write_state: Retained<ProtocolObject<dyn MTLDepthStencilState>>,
     depth_test_state: Retained<ProtocolObject<dyn MTLDepthStencilState>>,
@@ -343,6 +344,16 @@ impl MetalRenderer {
             MTLPixelFormat::BGRA8Unorm,
             true,
         )?;
+        let multiply_polychrome_sprites_pipeline_state = build_pipeline_state_with_blend(
+            &device,
+            &library,
+            "multiply_polychrome_sprites",
+            "polychrome_sprite_vertex",
+            "polychrome_sprite_fragment",
+            MTLPixelFormat::BGRA8Unorm,
+            true,
+            BlendMode::Multiply,
+        )?;
         let surfaces_pipeline_state = build_pipeline_state(
             &device,
             &library,
@@ -392,6 +403,7 @@ impl MetalRenderer {
             underlines_pipeline_state,
             monochrome_sprites_pipeline_state,
             polychrome_sprites_pipeline_state,
+            multiply_polychrome_sprites_pipeline_state,
             surfaces_pipeline_state,
             depth_write_state,
             depth_test_state,
@@ -827,13 +839,17 @@ impl MetalRenderer {
                         instance_bindings,
                         &command_encoder,
                     ),
-                PrimitiveBatch::PolychromeSprites { texture_id, range } => self
-                    .draw_polychrome_sprites(
-                        texture_id,
-                        range,
-                        instance_bindings,
-                        &command_encoder,
-                    ),
+                PrimitiveBatch::PolychromeSprites {
+                    texture_id,
+                    range,
+                    blend_mode,
+                } => self.draw_polychrome_sprites(
+                    texture_id,
+                    range,
+                    blend_mode,
+                    instance_bindings,
+                    &command_encoder,
+                ),
                 PrimitiveBatch::Surfaces(range) => {
                     if let Err(error) = self.draw_surfaces(
                         &scene.surfaces[range.clone()],
@@ -1130,6 +1146,7 @@ impl MetalRenderer {
         &self,
         texture_id: AtlasTextureId,
         sprites: Range<usize>,
+        blend_mode: BlendMode,
         instance_bindings: &InstanceBindings,
         command_encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
     ) {
@@ -1144,7 +1161,11 @@ impl MetalRenderer {
             DevicePixels(texture.width() as i32),
             DevicePixels(texture.height() as i32),
         );
-        command_encoder.setRenderPipelineState(&self.polychrome_sprites_pipeline_state);
+        let pipeline = match blend_mode {
+            BlendMode::Normal => &self.polychrome_sprites_pipeline_state,
+            BlendMode::Multiply => &self.multiply_polychrome_sprites_pipeline_state,
+        };
+        command_encoder.setRenderPipelineState(pipeline);
         // SAFETY: The scene's sprite range and copied sizes match the shader layouts and slots.
         // Metal retains the buffers and texture, and writer.finish publishes the instance writes.
         unsafe {
@@ -1361,6 +1382,28 @@ fn build_pipeline_state(
     pixel_format: MTLPixelFormat,
     blending: bool,
 ) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>> {
+    build_pipeline_state_with_blend(
+        device,
+        library,
+        label,
+        vertex_fn_name,
+        fragment_fn_name,
+        pixel_format,
+        blending,
+        BlendMode::Normal,
+    )
+}
+
+fn build_pipeline_state_with_blend(
+    device: &ProtocolObject<dyn MTLDevice>,
+    library: &ProtocolObject<dyn MTLLibrary>,
+    label: &str,
+    vertex_fn_name: &str,
+    fragment_fn_name: &str,
+    pixel_format: MTLPixelFormat,
+    blending: bool,
+    blend_mode: BlendMode,
+) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>> {
     let vertex_fn = library
         .newFunctionWithName(&NSString::from_str(vertex_fn_name))
         .with_context(|| format!("locating vertex function {vertex_fn_name}"))?;
@@ -1378,9 +1421,19 @@ fn build_pipeline_state(
     color_attachment.setBlendingEnabled(blending);
     color_attachment.setRgbBlendOperation(MTLBlendOperation::Add);
     color_attachment.setAlphaBlendOperation(MTLBlendOperation::Add);
-    color_attachment.setSourceRGBBlendFactor(MTLBlendFactor::SourceAlpha);
+    match blend_mode {
+        BlendMode::Normal => {
+            color_attachment.setSourceRGBBlendFactor(MTLBlendFactor::SourceAlpha);
+            color_attachment.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+        }
+        BlendMode::Multiply => {
+            // The fragment outputs premultiplied source RGB, so:
+            // Co = Cs_pre * Cd + (1 - Sa) * Cd
+            color_attachment.setSourceRGBBlendFactor(MTLBlendFactor::DestinationColor);
+            color_attachment.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+        }
+    }
     color_attachment.setSourceAlphaBlendFactor(MTLBlendFactor::One);
-    color_attachment.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
     color_attachment.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
     descriptor.setDepthAttachmentPixelFormat(MTLPixelFormat::Depth32Float);
 

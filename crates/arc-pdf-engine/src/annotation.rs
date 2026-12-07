@@ -295,7 +295,7 @@ impl<'page> Annotation<'page> {
         })
     }
 
-    /// Render this annotation's appearance stream into a transparent RGBA
+    /// Render this annotation's appearance stream into a transparent BGRA
     /// raster. Used by the L3 annotation layer; the page bitmap never includes
     /// annotations, so the layer can apply subtype-specific compositing.
     pub fn render_appearance(&self, page: &super::Page<'_>, scale: f32) -> Result<super::Raster> {
@@ -357,9 +357,6 @@ impl<'page> Annotation<'page> {
         });
         if ok == 0 {
             return Err(EngineError::new("FPDFAnnot_RenderToBitmap failed"));
-        }
-        for chunk in pixels.as_chunks_mut::<4>().0 {
-            chunk.swap(0, 2);
         }
         Ok(super::Raster {
             width,

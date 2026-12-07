@@ -3,8 +3,8 @@ use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
 use collections::FxHashMap;
 use gpui::{
-    AtlasTextureId, Bounds, DevicePixels, GpuSpecs, PaintedPath, PrimitiveBatch, ScaledPixels,
-    Scene, Size, get_gamma_correction_ratios, quad_depth, quad_depth_scale,
+    AtlasTextureId, BlendMode, Bounds, DevicePixels, GpuSpecs, PaintedPath, PrimitiveBatch,
+    ScaledPixels, Scene, Size, get_gamma_correction_ratios, quad_depth, quad_depth_scale,
 };
 use log::warn;
 #[cfg(not(target_family = "wasm"))]
@@ -128,6 +128,7 @@ struct WgpuPipelines {
     mono_sprites: wgpu::RenderPipeline,
     subpixel_sprites: Option<wgpu::RenderPipeline>,
     poly_sprites: wgpu::RenderPipeline,
+    poly_sprites_multiply: wgpu::RenderPipeline,
     #[allow(dead_code)]
     surfaces: wgpu::RenderPipeline,
     premultiplied_alpha: bool,
@@ -772,7 +773,7 @@ impl WgpuRendererCore {
         };
 
         let premultiplied_alpha = alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied;
-        let blend_mode = if premultiplied_alpha {
+        let alpha_blend = if premultiplied_alpha {
             wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING
         } else {
             wgpu::BlendState::ALPHA_BLENDING
@@ -780,7 +781,20 @@ impl WgpuRendererCore {
 
         let color_target = wgpu::ColorTargetState {
             format: surface_format,
-            blend: Some(blend_mode),
+            blend: Some(alpha_blend),
+            write_mask: wgpu::ColorWrites::ALL,
+        };
+        let multiply_color_target = wgpu::ColorTargetState {
+            format: surface_format,
+            blend: Some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    // Fragment shader emits premultiplied source RGB.
+                    src_factor: wgpu::BlendFactor::DstColor,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: alpha_blend.alpha,
+            }),
             write_mask: wgpu::ColorWrites::ALL,
         };
 
@@ -967,6 +981,18 @@ impl WgpuRendererCore {
             false,
             &shader_module,
         );
+        let poly_sprites_multiply = create_pipeline(
+            "poly_sprites_multiply",
+            "vs_poly_sprite",
+            "fs_poly_sprite",
+            &layouts.globals,
+            &layouts.instances,
+            Some(&layouts.texture),
+            wgpu::PrimitiveTopology::TriangleStrip,
+            &[Some(multiply_color_target)],
+            false,
+            &shader_module,
+        );
 
         let surfaces = create_pipeline(
             "surfaces",
@@ -990,6 +1016,7 @@ impl WgpuRendererCore {
             mono_sprites,
             subpixel_sprites,
             poly_sprites,
+            poly_sprites_multiply,
             surfaces,
             premultiplied_alpha,
         }
@@ -1532,11 +1559,20 @@ impl WgpuRendererCore {
                             &mut pass,
                         )?;
                     }
-                    PrimitiveBatch::PolychromeSprites { texture_id, range } => {
+                    PrimitiveBatch::PolychromeSprites {
+                        texture_id,
+                        range,
+                        blend_mode,
+                    } => {
+                        let resources = self.resources();
+                        let pipeline = match blend_mode {
+                            BlendMode::Normal => &resources.pipelines.poly_sprites,
+                            BlendMode::Multiply => &resources.pipelines.poly_sprites_multiply,
+                        };
                         self.draw_sprites(
                             &instance_bindings.polychrome_sprites,
                             texture_id,
-                            &self.resources().pipelines.poly_sprites,
+                            pipeline,
                             instance_range(range),
                             &mut pass,
                         )?;

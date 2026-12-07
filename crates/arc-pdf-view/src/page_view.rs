@@ -42,10 +42,19 @@ pub(crate) fn image_from_raster(raster: &Raster) -> Arc<RenderImage> {
         let count = (raster.stride as usize).min(row_bytes);
         bytes[dst..dst + count].copy_from_slice(&raster.pixels[src..src + count]);
     }
-    image_from_rgba(raster.width as u32, raster.height as u32, bytes)
+    render_image_from_bgra(raster.width as u32, raster.height as u32, bytes)
 }
 
-pub(crate) fn image_from_rgba(width: u32, height: u32, bytes: Vec<u8>) -> Arc<RenderImage> {
+pub(crate) fn image_from_rgba(width: u32, height: u32, mut bytes: Vec<u8>) -> Arc<RenderImage> {
+    for pixel in bytes.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    render_image_from_bgra(width, height, bytes)
+}
+
+/// GPUI's atlas uploads these bytes as BGRA8; `RgbaImage` is only used as a
+/// byte container, matching GPUI's own image decoders.
+fn render_image_from_bgra(width: u32, height: u32, bytes: Vec<u8>) -> Arc<RenderImage> {
     let image = image::RgbaImage::from_raw(width, height, bytes).expect("raster buffer size");
     Arc::new(RenderImage::new(vec![image::Frame::new(image)]))
 }
@@ -311,6 +320,15 @@ impl PageView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_from_rgba_converts_to_bgra_for_gpui() {
+        let image = image_from_rgba(1, 1, vec![0x11, 0x22, 0x33, 0xFF]);
+        assert_eq!(
+            image.as_bytes(0).expect("frame bytes"),
+            &[0x33, 0x22, 0x11, 0xFF]
+        );
+    }
 
     #[test]
     fn generation_mismatch_drops_stale_pixels() {
