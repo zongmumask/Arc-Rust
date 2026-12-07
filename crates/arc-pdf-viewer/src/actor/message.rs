@@ -1,9 +1,9 @@
 //! Request messages accepted by the PDFium worker thread.
 
-use super::edit::{EditCommand, EditSnapshot};
+use super::edit::{EditCommand, EditSnapshot, MarkupEdit};
 use super::guard::RenderGuard;
 use super::types::{ActorError, DocumentInfo, SaveReport, UndoStatus};
-use arc_pdf_core::{PageId, Rect};
+use arc_pdf_core::{PageId, Rect, TextSelection, Vec2};
 use arc_pdf_engine::Raster;
 use futures::channel::oneshot;
 use std::path::PathBuf;
@@ -42,6 +42,27 @@ pub enum Request {
     Search {
         query: String,
         reply: Reply<Vec<arc_pdf_engine::TextSearchHit>>,
+    },
+    /// Character index at a page-view point (top-left origin, PDF points).
+    HitTestText {
+        page: PageId,
+        point: Vec2,
+        reply: Reply<Option<usize>>,
+    },
+    /// Immutable text selection snapshot between two character indices.
+    SelectText {
+        page: PageId,
+        start: usize,
+        end: usize,
+        generation: u64,
+        /// Double-click expands the hit character to its containing word.
+        word: bool,
+        reply: Reply<Option<TextSelection>>,
+    },
+    /// Create a markup annotation and register its symmetric undo pair.
+    CreateMarkup {
+        edit: MarkupEdit,
+        reply: Reply<Option<usize>>,
     },
     RenderPage {
         page: PageId,

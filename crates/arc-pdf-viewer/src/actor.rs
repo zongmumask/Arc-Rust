@@ -10,7 +10,7 @@ mod worker;
 pub use guard::{RenderGuard, RenderScope};
 pub use types::{ActorError, DocumentInfo};
 
-use arc_pdf_core::{PageId, Rect};
+use arc_pdf_core::{PageId, Rect, Vec2};
 use arc_pdf_engine::Raster;
 use futures::channel::{mpsc, oneshot};
 use gpui::{App, BackgroundExecutor};
@@ -110,6 +110,49 @@ impl PdfiumActor {
     ) -> oneshot::Receiver<Result<Vec<arc_pdf_engine::TextSearchHit>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self.sender.unbounded_send(Request::Search { query, reply });
+        receiver
+    }
+
+    /// Character index at a page-view point. The worker performs the FPDF
+    /// call; only the resulting index crosses the boundary.
+    pub fn hit_test_text(
+        &self,
+        page: PageId,
+        point: Vec2,
+    ) -> oneshot::Receiver<Result<Option<usize>, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::HitTestText { page, point, reply });
+        receiver
+    }
+
+    /// Immutable selection snapshot for a character range.
+    pub fn select_text(
+        &self,
+        page: PageId,
+        start: usize,
+        end: usize,
+        generation: u64,
+        word: bool,
+    ) -> oneshot::Receiver<Result<Option<arc_pdf_core::TextSelection>, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::SelectText {
+            page,
+            start,
+            end,
+            generation,
+            word,
+            reply,
+        });
+        receiver
+    }
+
+    /// Create one text markup annotation through the engine worker.
+    pub fn create_markup(
+        &self,
+        edit: edit::MarkupEdit,
+    ) -> oneshot::Receiver<Result<Option<usize>, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::CreateMarkup { edit, reply });
         receiver
     }
 

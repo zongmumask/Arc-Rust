@@ -10,6 +10,7 @@ mod native_sidebar;
 mod pdf;
 mod recents;
 mod style;
+mod text_markup_panel;
 mod thumbnails;
 
 #[cfg(target_os = "linux")]

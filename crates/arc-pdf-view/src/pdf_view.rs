@@ -6,7 +6,10 @@
 
 use crate::page_view::PageView;
 use crate::tool_state::{ToolKind, ToolState, WorkMode};
-use arc_pdf_core::{ContentGeneration, DocumentId, PageId, Rect, Size as PdfSize};
+use arc_pdf_core::{
+    ContentGeneration, DocumentId, MarkupStyle, MarkupSubtype, PageId, Rect, Size as PdfSize,
+    TextSelection, Vec2,
+};
 use arc_pdf_render::{Priority, RenderFlags, RenderKey, RenderRole, ScaleBucket, TileCoord, Viewport};
 use arc_pdf_viewer::{
     page_frame, preview_scale, strictly_visible_pages, visible_pages, BOTTOM_INSET_PT,
@@ -15,8 +18,9 @@ use arc_pdf_viewer::{
 };
 use gpui::{
     canvas, div, point, px, size, App, AppContext, BlendMode, Bounds, ClickEvent, Context, Corners,
-    Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, PinchEvent,
-    Render, ScrollDelta, ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled, Task, Window,
+    Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton,
+    MouseMoveEvent, ParentElement, PinchEvent, Render, ScrollDelta, ScrollEvent,
+    ScrollHandle, StatefulInteractiveElement, Styled, Task, Window,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -37,6 +41,37 @@ pub struct VisiblePageChanged(pub usize);
 /// Emitted when an annotation is selected from the navigation list or layer.
 #[derive(Clone, Copy, Debug)]
 pub struct AnnotationSelected(pub crate::annotation_layer::AnnotationSelection);
+
+/// Emitted whenever the transient text selection changes. `bounds` is in the
+/// reader view's own coordinate space so an anchored panel can be placed
+/// without knowing the reader's internal scroll/zoom state.
+#[derive(Clone, Debug)]
+pub struct SelectionChanged {
+    pub selection: Option<TextSelection>,
+    pub bounds: Option<Bounds<gpui::Pixels>>,
+    pub version: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PagePoint {
+    page: usize,
+    x: f32,
+    y: f32,
+}
+
+/// UI-only state for one text-selection gesture. It is deliberately not a
+/// `PdfSession`: selection has no document mutation and must not participate
+/// in save/undo. Only the resulting markup becomes a reversible command.
+#[derive(Clone, Debug, Default)]
+struct SelectionState {
+    anchor: Option<PagePoint>,
+    head: Option<PagePoint>,
+    selection: Option<TextSelection>,
+    /// Token for pending actor requests; stale replies are dropped.
+    request_id: u64,
+    /// Bumped on every published selection change.
+    version: u64,
+}
 
 pub struct PdfView {
     actor: PdfiumActor,
@@ -80,6 +115,12 @@ pub struct PdfView {
     /// `AnnotationCanvasView.renderPreviewIfNeeded` instead of waiting for a
     /// navigation-panel selection.
     annotation_snapshots: Vec<arc_pdf_engine::AnnotationSnapshot>,
+    selection: SelectionState,
+    mark_style: MarkupStyle,
+    /// 1x1 opaque blue pixel stretched over selection rects. GPUI applies
+    /// `element_blend_mode` only to painted images, not `paint_path`, so the
+    /// multiply highlight must go through `paint_image` (§5.7).
+    selection_tint: Arc<gpui::RenderImage>,
 }
 
 impl PdfView {
@@ -110,6 +151,23 @@ impl PdfView {
             pending_vector_annotations: HashSet::new(),
             multiply_annotations: HashSet::new(),
             annotation_snapshots: Vec::new(),
+            selection: SelectionState::default(),
+            mark_style: MarkupStyle::default(),
+            selection_tint: Arc::new(gpui::RenderImage::new([image::Frame::new({
+                // A large solid tile avoids atlas edge sampling bleeding dark
+                // padding into the highlighted rect when a 1x1 image is
+                // stretched (visible as darker red on the left/right edges).
+                const SIZE: u32 = 256;
+                let mut raw = vec![0u8; (SIZE * SIZE * 4) as usize];
+                for pixel in raw.chunks_exact_mut(4) {
+                    // GPUI atlas byte order is BGRA: pure red.
+                    pixel[0] = 0x00;
+                    pixel[1] = 0x00;
+                    pixel[2] = 0xff;
+                    pixel[3] = 0xff;
+                }
+                image::RgbaImage::from_raw(SIZE, SIZE, raw).expect("selection tint buffer")
+            })])),
         }
     }
 
@@ -187,6 +245,208 @@ impl PdfView {
             index,
         }));
         cx.notify();
+    }
+
+    // MARK: - Text selection (transient UI state, never a document session)
+
+    fn selection_enabled(&self) -> bool {
+        matches!(self.tool_state.tool(), ToolKind::Read | ToolKind::TextSelect)
+    }
+
+    fn page_point_from_window(&self, position: gpui::Point<gpui::Pixels>) -> Option<PagePoint> {
+        let bounds = self.scroll_handle.bounds();
+        let offset = self.scroll_handle.offset();
+        let inset = self.horizontal_inset();
+        let doc_x =
+            (position.x.as_f32() - bounds.origin.x.as_f32() - inset - offset.x.as_f32()) / self.zoom;
+        let doc_y = (position.y.as_f32() - bounds.origin.y.as_f32() - offset.y.as_f32()) / self.zoom;
+        for (index, frame) in self.frames.iter().enumerate() {
+            let rect = frame.rect;
+            if doc_x >= rect.origin.x
+                && doc_x <= rect.origin.x + rect.size.width
+                && doc_y >= rect.origin.y
+                && doc_y <= rect.origin.y + rect.size.height
+            {
+                return Some(PagePoint {
+                    page: index,
+                    x: doc_x - rect.origin.x,
+                    y: doc_y - rect.origin.y,
+                });
+            }
+        }
+        None
+    }
+
+    fn selection_bounds_in_view(&self, selection: &TextSelection) -> Option<Bounds<gpui::Pixels>> {
+        let rect = selection.bounds()?;
+        let frame = self.frames.get(selection.page.0 as usize)?;
+        let offset = self.scroll_handle.offset();
+        let inset = self.horizontal_inset();
+        Some(Bounds::new(
+            // ScrollHandle offset is the content translation inside the scroll
+            // container; the panel lives in the container's coordinate space.
+            point(
+                px(inset + (frame.rect.origin.x + rect.origin.x) * self.zoom + offset.x.as_f32()),
+                px((frame.rect.origin.y + rect.origin.y) * self.zoom + offset.y.as_f32()),
+            ),
+            size(
+                px(rect.size.width * self.zoom),
+                px(rect.size.height * self.zoom),
+            ),
+        ))
+    }
+
+    fn emit_selection(&mut self, cx: &mut Context<Self>) {
+        self.selection.version = self.selection.version.wrapping_add(1);
+        let bounds = self
+            .selection
+            .selection
+            .as_ref()
+            .and_then(|selection| self.selection_bounds_in_view(selection));
+        cx.emit(SelectionChanged {
+            selection: self.selection.selection.clone(),
+            bounds,
+            version: self.selection.version,
+        });
+        cx.notify();
+    }
+
+    /// The panel follows scroll/zoom without a KVO-style observer: recompute
+    /// its anchor from the same geometry used for hit testing.
+    fn refresh_selection_bounds(&mut self, cx: &mut Context<Self>) {
+        if self.selection.selection.is_some() {
+            self.emit_selection(cx);
+        }
+    }
+
+    fn request_selection_at(&mut self, at: PagePoint, word: bool, cx: &mut Context<Self>) {
+        let actor = self.actor.clone();
+        let this = cx.entity().downgrade();
+        let page = PageId(at.page as u32);
+        let point = Vec2::new(at.x, at.y);
+        let token = self.selection.request_id.wrapping_add(1);
+        self.selection.request_id = token;
+        cx.spawn(async move |_, cx| {
+            let Some(index) = actor
+                .hit_test_text(page, point)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten()
+            else {
+                return;
+            };
+            let result = actor.select_text(page, index, index, token, word).await;
+            if let Some(this) = this.upgrade() {
+                cx.update_entity(&this, |view: &mut Self, cx| {
+                    if view.selection.request_id != token {
+                        return;
+                    }
+                    if let Ok(Ok(Some(selection))) = result {
+                        view.selection.selection = Some(selection);
+                        view.emit_selection(cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn request_drag_selection(
+        &mut self,
+        anchor: PagePoint,
+        head: PagePoint,
+        cx: &mut Context<Self>,
+    ) {
+        let actor = self.actor.clone();
+        let this = cx.entity().downgrade();
+        let anchor_page = PageId(anchor.page as u32);
+        let head_page = PageId(head.page as u32);
+        let token = self.selection.request_id.wrapping_add(1);
+        self.selection.request_id = token;
+        cx.spawn(async move |_, cx| {
+            let a = actor
+                .hit_test_text(anchor_page, Vec2::new(anchor.x, anchor.y))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten();
+            let b = actor
+                .hit_test_text(head_page, Vec2::new(head.x, head.y))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten();
+            let Some((start, end)) = a.zip(b) else { return };
+            let result = actor.select_text(head_page, start, end, token, false).await;
+            if let Some(this) = this.upgrade() {
+                cx.update_entity(&this, |view: &mut Self, cx| {
+                    if view.selection.request_id != token {
+                        return;
+                    }
+                    if let Ok(Ok(Some(selection))) = result {
+                        view.selection.selection = Some(selection);
+                        view.emit_selection(cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn finish_selection(&mut self, cx: &mut Context<Self>) {
+        self.selection.anchor = None;
+        self.selection.head = None;
+        self.emit_selection(cx);
+    }
+
+    /// Single panel-dismiss path shared by tool switches, ESC and markup
+    /// commit. Mirrors Swift's `dismissPanel + clearSelection` pair.
+    pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.selection = SelectionState {
+            request_id: self.selection.request_id.wrapping_add(1),
+            ..Default::default()
+        };
+        self.emit_selection(cx);
+    }
+
+    pub fn set_mark_style(&mut self, subtype: MarkupSubtype, cx: &mut Context<Self>) {
+        self.mark_style.subtype = subtype;
+        cx.notify();
+    }
+
+    /// Commit the selected text as a markup annotation. The transient
+    /// selection is cleared only after the actor confirms the write.
+    pub fn create_markup(
+        &mut self,
+        selection: &TextSelection,
+        style: MarkupStyle,
+        cx: &mut Context<Self>,
+    ) {
+        if selection.is_empty() {
+            return;
+        }
+        let edit = arc_pdf_viewer::MarkupEdit {
+            page: selection.page,
+            style,
+            quads: selection.rects.clone(),
+        };
+        let actor = self.actor.clone();
+        let this = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let _created = actor.create_markup(edit).await;
+            if let Some(this) = this.upgrade() {
+                cx.update_entity(&this, |view: &mut Self, cx| {
+                    // Markup is an annotation-channel change: only refresh the
+                    // annotation layer, never the page content generation.
+                    // set_content_generation() would cancel the gate, drop
+                    // previews/tiles and re-render every visible page.
+                    view.load_annotations(cx);
+                    view.clear_selection(cx);
+                });
+            }
+        })
+        .detach();
     }
 
     /// Request one annotation layer for the current scale. Layer creation is
@@ -1041,6 +1301,25 @@ impl PdfView {
                 annotations.push((bounds, image.clone(), multiply));
             }
         }
+        // Keep canvas-local bounds here; the canvas closure adds its own
+        // window origin before painting, exactly like previews and AP layers.
+        let mut selections = Vec::new();
+        if let Some(selection) = &self.selection.selection {
+            if let Some(frame) = self.frames.get(selection.page.0 as usize) {
+                for rect in &selection.rects {
+                    selections.push(Bounds::new(
+                        point(
+                            px((frame.rect.origin.x + rect.origin.x) * zoom + inset),
+                            px((frame.rect.origin.y + rect.origin.y) * zoom),
+                        ),
+                        size(
+                            px(rect.size.width * zoom),
+                            px(rect.size.height * zoom),
+                        ),
+                    ));
+                }
+            }
+        }
         let mut vectors = Vec::new();
         for (key, snapshot) in &self.annotation_vector_layers {
             if let Some(frame) = self.frames.get(key.selection.page.0 as usize) {
@@ -1054,7 +1333,14 @@ impl PdfView {
                 ));
             }
         }
-        PaintState { previews, tiles, annotations, vectors }
+        PaintState {
+            previews,
+            tiles,
+            annotations,
+            vectors,
+            selections,
+            selection_tint: self.selection_tint.clone(),
+        }
     }
 
     fn render_inner(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -1097,12 +1383,14 @@ impl PdfView {
                     event.position,
                     cx,
                 );
+                this.refresh_selection_bounds(cx);
                 cx.stop_propagation();
             }))
             .on_scroll(cx.listener(|this: &mut Self, _: &ScrollEvent, window, cx| {
                 if let Some(viewport) = this.current_viewport() {
                     this.update_viewport(viewport, window, cx);
                 }
+                this.refresh_selection_bounds(cx);
             }))
             .capture_pinch(cx.listener(|this: &mut Self, event: &PinchEvent, window, cx| {
                 arc_pdf_log::debug!(
@@ -1111,7 +1399,44 @@ impl PdfView {
                 );
                 window.prevent_default();
                 this.zoom_at(2.0_f32.powf(event.delta * 2.0), event.position, cx);
+                this.refresh_selection_bounds(cx);
             }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this: &mut Self, event: &gpui::MouseDownEvent, _, cx| {
+                    if !this.selection_enabled() {
+                        return;
+                    }
+                    let Some(point) = this.page_point_from_window(event.position) else {
+                        this.clear_selection(cx);
+                        return;
+                    };
+                    this.selection.anchor = Some(point);
+                    this.selection.head = Some(point);
+                    this.request_selection_at(point, event.click_count >= 2, cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(|this: &mut Self, event: &MouseMoveEvent, _, cx| {
+                if event.pressed_button != Some(MouseButton::Left) || !this.selection_enabled() {
+                    return;
+                }
+                let Some(anchor) = this.selection.anchor else { return };
+                let Some(point) = this.page_point_from_window(event.position) else { return };
+                let head = this.selection.head.unwrap_or(point);
+                if (point.x - head.x).abs() < 5.0 && (point.y - head.y).abs() < 5.0 {
+                    return;
+                }
+                this.selection.head = Some(point);
+                this.request_drag_selection(anchor, point, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this: &mut Self, _, _, cx| this.finish_selection(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this: &mut Self, _, _, cx| this.finish_selection(cx)),
+            )
             .child(
                 canvas(
                     move |_, _, _| (),
@@ -1143,6 +1468,28 @@ impl PdfView {
                                     false,
                                 );
                             }
+                        }
+                        // Transient selection highlight sits above page
+                        // content and below annotations (§5.7), using the
+                        // same multiply compositing as markup APs.
+                        // 1x1 opaque blue stretched over each line box.
+                        // GPUI honours element_blend_mode only for painted
+                        // images, so a Multiply path would just cover glyphs.
+                        for rect in &state.selections {
+                            let target = *rect + bounds.origin;
+                            if !target.intersects(&bounds) {
+                                continue;
+                            }
+                            window.with_blend_mode(BlendMode::Multiply, |window| {
+                                let _ = window.paint_image(
+                                    target,
+                                    target,
+                                    Corners::default(),
+                                    state.selection_tint.clone(),
+                                    0,
+                                    false,
+                                );
+                            });
                         }
                         // Annotation AP layers sit above page content and
                         // below hover/session decorations (§5.7).
@@ -1194,6 +1541,8 @@ struct PaintState {
     tiles: Vec<(Bounds<gpui::Pixels>, std::sync::Arc<gpui::RenderImage>)>,
     annotations: Vec<(Bounds<gpui::Pixels>, std::sync::Arc<gpui::RenderImage>, bool)>,
     vectors: Vec<crate::annotation_layer::VectorPaintPath>,
+    selections: Vec<Bounds<gpui::Pixels>>,
+    selection_tint: Arc<gpui::RenderImage>,
 }
 
 /// PDF annotation rects use a bottom-left origin; the document view uses
@@ -1246,6 +1595,7 @@ fn tile_bounds(frame: &PageFrame, tile: &crate::page_view::TileImage, zoom: f32,
 
 impl gpui::EventEmitter<VisiblePageChanged> for PdfView {}
 impl gpui::EventEmitter<AnnotationSelected> for PdfView {}
+impl gpui::EventEmitter<SelectionChanged> for PdfView {}
 
 impl Focusable for PdfView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {

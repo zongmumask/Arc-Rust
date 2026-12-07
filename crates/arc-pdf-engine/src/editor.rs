@@ -115,12 +115,15 @@ impl DocumentEditor {
 
     /// Mark an annotation-channel change. Memory state is already consistent
     /// when this returns; persistence happens at the next save.
+    ///
+    /// Annotations live in their own layer. This must NOT advance the content
+    /// generation: doing so would invalidate every preview/tile and re-render
+    /// the page when a highlight is added (§5.6/§5.7).
     pub fn mark_annotation_dirty(&mut self, page: u32) {
         self.dirty.annotations = true;
         if !self.dirty_pages.contains(&page) {
             self.dirty_pages.push(page);
         }
-        self.advance_generation();
     }
 
     /// Mark a page-object/content-stream change; the page's content stream is
@@ -149,6 +152,7 @@ impl DocumentEditor {
     pub fn undo(&mut self) -> Result<()> {
         let result = super::with_current_document(&self.document, || self.history.undo());
         if result.is_ok() {
+            self.advance_generation();
             self.mark_annotation_dirty(0);
         }
         result
@@ -157,6 +161,7 @@ impl DocumentEditor {
     pub fn redo(&mut self) -> Result<()> {
         let result = super::with_current_document(&self.document, || self.history.redo());
         if result.is_ok() {
+            self.advance_generation();
             self.mark_annotation_dirty(0);
         }
         result
@@ -328,9 +333,10 @@ mod tests {
         assert_eq!(editor.generation(), 0);
         editor.mark_annotation_dirty(0);
         assert!(editor.dirty().annotations);
-        assert_eq!(editor.generation(), 1);
+        // Annotation-only changes must not invalidate page pixels.
+        assert_eq!(editor.generation(), 0);
         editor.mark_content_dirty(3);
         assert!(editor.dirty().content_streams);
-        assert_eq!(editor.generation(), 2);
+        assert_eq!(editor.generation(), 1);
     }
 }

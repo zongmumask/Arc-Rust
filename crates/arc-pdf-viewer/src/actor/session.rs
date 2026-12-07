@@ -5,11 +5,11 @@
 //! handle crosses the actor boundary.
 
 use arc_pdf_engine::{
-    apply_watermark, remove_watermark, Command, CommitPayload, EngineError, PdfSession, Result,
-    TextEditSnapshot,
+    apply_watermark, current_document, create_text_markup, remove_text_markup, remove_watermark,
+    Command, CommitPayload, EngineError, PdfSession, Result, TextEditSnapshot,
 };
 
-use super::edit::EditCommand;
+use super::edit::{EditCommand, MarkupEdit};
 
 /// Concrete four-phase session for one watermark edit.
 #[derive(Debug)]
@@ -91,6 +91,71 @@ impl PdfSession for WatermarkSession {
     fn cleanup(&mut self) {
         // Snapshot-only session: nothing to release.
     }
+}
+
+/// Reversible markup creation. The undo command captures the concrete
+/// annotation index returned by PDFium so removal does not depend on
+/// geometry guessing.
+#[derive(Debug)]
+pub struct CreateMarkupCommand {
+    edit: MarkupEdit,
+}
+
+impl CreateMarkupCommand {
+    pub fn new(edit: MarkupEdit) -> Self {
+        Self { edit }
+    }
+}
+
+impl Command for CreateMarkupCommand {
+    fn label(&self) -> &'static str {
+        "Create markup"
+    }
+
+    fn execute(&self) -> Result<Box<dyn Command>> {
+        let document = current_document()?;
+        let page = document.page(self.edit.page)?;
+        let index = create_text_markup(&page, self.edit.style, &self.edit.quads)?;
+        Ok(Box::new(RemoveMarkupCommand {
+            page: self.edit.page,
+            index,
+            edit: self.edit.clone(),
+        }))
+    }
+}
+
+#[derive(Debug)]
+struct RemoveMarkupCommand {
+    page: arc_pdf_core::PageId,
+    index: usize,
+    edit: MarkupEdit,
+}
+
+impl Command for RemoveMarkupCommand {
+    fn label(&self) -> &'static str {
+        "Remove markup"
+    }
+
+    fn execute(&self) -> Result<Box<dyn Command>> {
+        let document = current_document()?;
+        let page = document.page(self.page)?;
+        remove_text_markup(&page, self.index)?;
+        Ok(Box::new(CreateMarkupCommand {
+            edit: self.edit.clone(),
+        }))
+    }
+}
+
+/// Undo/redo pair for a markup that was just created on the worker.
+pub fn markup_commands(edit: &MarkupEdit, index: usize) -> (Box<dyn Command>, Box<dyn Command>) {
+    (
+        Box::new(RemoveMarkupCommand {
+            page: edit.page,
+            index,
+            edit: edit.clone(),
+        }),
+        Box::new(CreateMarkupCommand::new(edit.clone())),
+    )
 }
 
 /// Build the symmetric undo/redo pair from one edit snapshot.
