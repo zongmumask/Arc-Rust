@@ -8,6 +8,7 @@ use crate::subscription::SingleSubscriberSet;
 use crate::taffy::TaffyLayoutEngine;
 use crate::{
     Action, AnyDrag, AnyElement, AnyImageCache, AnyTooltip, AnyView, App, AppContext, Arena, Asset,
+    BlendMode,
     AsyncWindowContext, AtlasTile, AvailableSpace, Background, BorderStyle, Bounds, BoxShadow,
     Capslock, Context, Corners, CursorHideMode, CursorStyle, Decorations, DevicePixels,
     DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity,
@@ -1255,6 +1256,7 @@ pub struct Window {
     pub(crate) rendered_entity_stack: Vec<EntityId>,
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
     pub(crate) element_opacity: f32,
+    pub(crate) element_blend_mode: BlendMode,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
     /// The [`TextInputConfiguration`] most recently forwarded to the platform
@@ -2418,6 +2420,7 @@ impl Window {
             element_offset_stack: Vec::new(),
             content_mask_stack: Vec::new(),
             element_opacity: 1.0,
+            element_blend_mode: BlendMode::Normal,
             requested_autoscroll: None,
             last_text_input_configuration: None,
             focused_text_input: None,
@@ -4654,6 +4657,20 @@ impl Window {
         result
     }
 
+    /// Runs `f` with the framebuffer blend mode used for painted images.
+    pub fn with_blend_mode<R>(
+        &mut self,
+        blend_mode: BlendMode,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_paint_or_prepaint();
+        let previous = self.element_blend_mode;
+        self.element_blend_mode = blend_mode;
+        let result = f(self);
+        self.element_blend_mode = previous;
+        result
+    }
+
     /// Perform prepaint on child elements in a "retryable" manner, so that any side effects
     /// of prepaints can be discarded before prepainting again. This is used to support autoscroll
     /// where we need to prepaint children to detect the autoscroll bounds, then adjust the
@@ -4732,6 +4749,12 @@ impl Window {
     pub(crate) fn element_opacity(&self) -> f32 {
         self.invalidator.debug_assert_paint_or_prepaint();
         self.element_opacity
+    }
+
+    #[inline]
+    pub(crate) fn element_blend_mode(&self) -> BlendMode {
+        self.invalidator.debug_assert_paint_or_prepaint();
+        self.element_blend_mode
     }
 
     /// Obtain the current content mask. This method should only be called during element drawing.
@@ -5438,7 +5461,7 @@ impl Window {
 
             self.next_frame.scene.insert_primitive(PolychromeSprite {
                 order: 0,
-                pad: 0,
+                blend_mode: self.element_blend_mode().as_u32(),
                 grayscale: false.into(),
                 bounds,
                 corner_radii: Default::default(),
@@ -5636,7 +5659,7 @@ impl Window {
 
         self.next_frame.scene.insert_primitive(PolychromeSprite {
             order: 0,
-            pad: 0,
+            blend_mode: self.element_blend_mode().as_u32(),
             grayscale: grayscale.into(),
             bounds: visible_bounds_snapped,
             content_mask,

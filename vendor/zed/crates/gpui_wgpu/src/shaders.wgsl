@@ -104,6 +104,8 @@ const M_PI_F: f32 = 3.1415926;
 const GRAYSCALE_FACTORS: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 
 const SIMPLE_PRIMITIVE_FLAG: u32 = 0x80000000u;
+const MULTIPLY_PRIMITIVE_FLAG: u32 = 0x40000000u;
+const PRIMITIVE_FLAG_MASK: u32 = SIMPLE_PRIMITIVE_FLAG | MULTIPLY_PRIMITIVE_FLAG;
 
 struct Bounds {
     origin: vec2<f32>,
@@ -1413,7 +1415,7 @@ fn fs_mono_sprite(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
 
 struct PolychromeSprite {
     order: u32,
-    pad: u32,
+    blend_mode: u32,
     tile: AtlasTile,
     grayscale: u32,
     opacity: f32,
@@ -1440,24 +1442,37 @@ fn vs_poly_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
     out.position = to_device_position_impl(clipped.position);
     out.tile_position = to_tile_position(clipped.unit_vertex, sprite.tile);
     let simple = !has_rounded_corners(sprite.corner_radii) && sprite.grayscale == 0u;
-    out.sprite_id = instance_id | select(0u, SIMPLE_PRIMITIVE_FLAG, simple);
+    let multiply = sprite.blend_mode == 1u;
+    out.sprite_id = instance_id |
+        select(0u, SIMPLE_PRIMITIVE_FLAG, simple) |
+        select(0u, MULTIPLY_PRIMITIVE_FLAG, multiply);
     out.opacity = sprite.opacity;
     return out;
+}
+
+fn blend_poly_sprite_color(color: vec4<f32>, alpha_factor: f32, multiply: bool) -> vec4<f32> {
+    if (multiply) {
+        let alpha = color.a * alpha_factor;
+        return vec4<f32>(color.rgb * alpha, alpha);
+    }
+    return blend_color(color, alpha_factor);
 }
 
 @fragment
 fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
     var color = textureSample(t_sprite, s_sprite, input.tile_position);
+    let multiply = (input.sprite_id & MULTIPLY_PRIMITIVE_FLAG) != 0u;
     if ((input.sprite_id & SIMPLE_PRIMITIVE_FLAG) != 0u) {
-        return blend_color(color, input.opacity);
+        return blend_poly_sprite_color(color, input.opacity, multiply);
     }
 
-    let sprite = load_poly_sprite(input.sprite_id);
+    let sprite_index = input.sprite_id & ~PRIMITIVE_FLAG_MASK;
+    let sprite = load_poly_sprite(sprite_index);
     if (sprite.grayscale != 0u) {
         color = vec4<f32>(vec3<f32>(dot(color.rgb, GRAYSCALE_FACTORS)), color.a);
     }
     let distance = quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
-    return blend_color(color, input.opacity * saturate(0.5 - distance));
+    return blend_poly_sprite_color(color, input.opacity * saturate(0.5 - distance), multiply);
 }
 
 // --- surfaces --- //

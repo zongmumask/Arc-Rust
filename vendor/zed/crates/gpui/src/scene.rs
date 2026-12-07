@@ -258,7 +258,10 @@ impl Scene {
             (sprite.order, sprite.tile.texture_id.index)
         });
         sort_in_place(&mut self.polychrome_sprites, keys, |sprite| {
-            (sprite.order, sprite.tile.texture_id.index)
+            (
+                sprite.order,
+                (sprite.tile.texture_id.index << 1) | sprite.blend_mode,
+            )
         });
         self.surfaces.sort_by_key(|surface| surface.order);
 
@@ -635,7 +638,9 @@ impl<'a> Iterator for BatchIterator<'a> {
                 })
             }
             PrimitiveKind::PolychromeSprite => {
-                let texture_id = self.polychrome_sprites_iter.peek().unwrap().tile.texture_id;
+                let next = self.polychrome_sprites_iter.peek().unwrap();
+                let texture_id = next.tile.texture_id;
+                let blend_mode = BlendMode::from_u32(next.blend_mode);
                 let sprites_start = self.polychrome_sprites_start;
                 let mut sprites_end = sprites_start + 1;
                 self.polychrome_sprites_iter.next();
@@ -644,6 +649,7 @@ impl<'a> Iterator for BatchIterator<'a> {
                     .next_if(|sprite| {
                         (sprite.order, batch_kind) < max_order_and_kind
                             && sprite.tile.texture_id == texture_id
+                            && sprite.blend_mode == blend_mode.as_u32()
                     })
                     .is_some()
                 {
@@ -653,6 +659,7 @@ impl<'a> Iterator for BatchIterator<'a> {
                 Some(PrimitiveBatch::PolychromeSprites {
                     texture_id,
                     range: sprites_start..sprites_end,
+                    blend_mode,
                 })
             }
             PrimitiveKind::Surface => {
@@ -699,6 +706,7 @@ pub enum PrimitiveBatch {
     PolychromeSprites {
         texture_id: AtlasTextureId,
         range: Range<usize>,
+        blend_mode: BlendMode,
     },
     Surfaces(Range<usize>),
 }
@@ -725,7 +733,7 @@ impl PrimitiveBatch {
                     texture_id.index
                 )
             }
-            Self::PolychromeSprites { texture_id, range } => {
+            Self::PolychromeSprites { texture_id, range, .. } => {
                 format!(
                     "polychrome sprites ({}) on atlas {}",
                     range.len(),
@@ -1021,12 +1029,38 @@ impl From<SubpixelSprite> for Primitive {
     }
 }
 
+/// Framebuffer blend mode for a painted primitive.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub enum BlendMode {
+    /// Standard source-over alpha blending.
+    #[default]
+    Normal,
+    /// Framebuffer RGB is multiplied by the painted image's RGB.
+    Multiply,
+}
+
+impl BlendMode {
+    pub(crate) fn as_u32(self) -> u32 {
+        self as u32
+    }
+
+    pub(crate) fn from_u32(value: u32) -> Self {
+        if value == 1 {
+            Self::Multiply
+        } else {
+            Self::Normal
+        }
+    }
+}
+
 #[derive(Copy, Clone, Debug)]
 #[repr(C)]
 #[expect(missing_docs)]
 pub struct PolychromeSprite {
     pub order: DrawOrder,
-    pub pad: u32,
+    /// 0 = Normal, 1 = Multiply. Reuses the alignment slot so the GPU instance
+    /// layout stays unchanged across all renderers.
+    pub blend_mode: u32,
     pub tile: AtlasTile,
     pub grayscale: PaddedBool32,
     pub opacity: f32,

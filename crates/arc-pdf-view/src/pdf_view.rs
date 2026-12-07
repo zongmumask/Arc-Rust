@@ -14,9 +14,9 @@ use arc_pdf_viewer::{
     RenderScope,
 };
 use gpui::{
-    canvas, div, point, px, size, App, AppContext, Bounds, ClickEvent, Context,
-    Corners, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render,
-    PinchEvent, ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled, Task, Window,
+    canvas, div, point, px, size, App, AppContext, BlendMode, Bounds, ClickEvent, Context, Corners,
+    Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, PinchEvent,
+    Render, ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled, Task, Window,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1084,10 +1084,10 @@ impl PdfView {
                             let target = *target + bounds.origin;
                             if target.intersects(&bounds) {
                                 if *multiply {
-                                    // GPUI has no native multiply blend; reduce
-                                    // opacity so page text remains visible under
-                                    // markup, matching Swift's multiply intent.
-                                    window.with_element_opacity(Some(0.4), |window| {
+                                    // Blend against the framebuffer so the
+                                    // annotation stays a separate, draggable
+                                    // element while page text stays legible.
+                                    window.with_blend_mode(BlendMode::Multiply, |window| {
                                         let _ = window.paint_image(
                                             target,
                                             target,

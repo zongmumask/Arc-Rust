@@ -43,8 +43,7 @@ pub enum AnnotationRepresentation {
 /// Whether the annotation layer must let the page content show through.
 /// Mirrors Swift `AnnotationLayer.usesMultiplyBlend`: markup annotations and
 /// widgets are composited with multiply so text under a highlight stays
-/// legible. GPUI has no multiply blend mode, so the view approximates it with
-/// a reduced layer opacity until the renderer gains a blend primitive.
+/// legible. The view paints these layers with `BlendMode::Multiply`.
 pub fn uses_multiply_blend(subtype: AnnotationSubtype) -> bool {
     matches!(
         subtype,

@@ -4,6 +4,8 @@
 using namespace metal;
 
 constant uint SIMPLE_PRIMITIVE_FLAG = 1u << 31;
+constant uint MULTIPLY_PRIMITIVE_FLAG = 1u << 30;
+constant uint PRIMITIVE_FLAG_MASK = SIMPLE_PRIMITIVE_FLAG | MULTIPLY_PRIMITIVE_FLAG;
 
 float4 hsla_to_rgba(Hsla hsla);
 float3 srgb_to_linear(float3 color);
@@ -737,10 +739,13 @@ vertex PolychromeSpriteFragmentInput polychrome_sprite_vertex(
       to_tile_position(clipped.unit_vertex, sprite.tile, atlas_size);
   bool simple =
       !has_rounded_corners(sprite.corner_radii) && sprite.grayscale == 0u;
+  bool multiply = sprite.blend_mode == 1u;
   return PolychromeSpriteFragmentInput{
       device_position,
       tile_position,
-      sprite_id | (simple ? SIMPLE_PRIMITIVE_FLAG : 0u),
+      sprite_id |
+          (simple ? SIMPLE_PRIMITIVE_FLAG : 0u) |
+          (multiply ? MULTIPLY_PRIMITIVE_FLAG : 0u),
       sprite.opacity};
 }
 
@@ -752,11 +757,17 @@ fragment float4 polychrome_sprite_fragment(
                                           min_filter::linear);
   float4 color =
       atlas_texture.sample(atlas_texture_sampler, input.tile_position);
+  bool multiply = (input.sprite_id & MULTIPLY_PRIMITIVE_FLAG) != 0u;
   if ((input.sprite_id & SIMPLE_PRIMITIVE_FLAG) != 0u) {
-    return float4(color.rgb, color.a * input.opacity);
+    float alpha = color.a * input.opacity;
+    if (multiply) {
+      color.rgb *= alpha;
+    }
+    return float4(color.rgb, alpha);
   }
 
-  PolychromeSprite sprite = sprites[input.sprite_id];
+  uint sprite_index = input.sprite_id & ~PRIMITIVE_FLAG_MASK;
+  PolychromeSprite sprite = sprites[sprite_index];
   if (sprite.grayscale) {
     float grayscale = 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
     color.r = grayscale;
@@ -766,6 +777,9 @@ fragment float4 polychrome_sprite_fragment(
   float distance =
       quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
   color.a *= input.opacity * saturate(0.5 - distance);
+  if (multiply) {
+    color.rgb *= color.a;
+  }
   return color;
 }
 
