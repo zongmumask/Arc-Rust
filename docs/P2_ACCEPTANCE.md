@@ -28,7 +28,7 @@ UI) is explicitly out of scope here.
     the engine executor document only for the duration of replay.
 - `ffi/arc-pdfium-sys`: bindgen includes `fpdf_save.h`; all FPDF calls remain
   inside the process-wide reentrant `with_pdfium` boundary.
-- `arc-pdf-viewer`: `PdfiumActor` exposes `begin_session`, `commit_session`,
+- `arc-pdf-runtime`: `PdfiumActor` exposes `begin_session`, `commit_session`,
   `save`, `undo`, `redo` and `edit_snapshot`. The worker owns the `Document`
   and returns only `EditCommand`, `EditSnapshot`, `SaveReport` and
   `UndoStatus` values; no raw PDFium handle crosses the actor boundary.
@@ -46,7 +46,7 @@ cargo test -p arc-pdf-engine --locked \
 ```
 
 `p2_open_render_text_commit_save_reopen_and_undo_round_trip` is the acceptance
-test. It uses `artifacts/test-fixtures/smoke.pdf` and a `tempfile::tempdir()`;
+test. It uses `tests/fixtures/smoke.pdf` and a `tempfile::tempdir()`;
 it does not touch user file directories. It proves:
 
 1. open fixture → render first page → extract text;

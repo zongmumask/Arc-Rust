@@ -3,6 +3,8 @@
 //! First migration slice: the three-pane workspace shell. Sidebar and
 //! inspector are structural placeholders; the center pane hosts the reader.
 
+mod history;
+
 use crate::style::{
     small_shadow, toolbar_icon_button, toolbar_toggle_button, TitleBarExt, HEADER_CONTENT_INSET,
     PDF_AI_SVG, PDF_CHEVRON_SVG, PDF_EDIT_SVG, PDF_FILLSIGN_SVG, PDF_HOME_SVG, PDF_MARKUP_SVG,
@@ -19,16 +21,19 @@ const PDF_INSPECTOR_WIDTH: Pixels = px(250.);
 const PDF_CENTER_MIN: Pixels = px(400.);
 use crate::text_markup_panel::{MarkupRequested, TextMarkupPanel};
 use arc_pdf_view::{
-    AnnotationSelected, NavigationPanelController, PdfView, SelectionChanged, ToolKind, WorkMode,
+    AnnotationSelected, NavigationPanelState, PdfView, SelectionChanged, ToolKind, WorkMode,
 };
-use arc_pdf_viewer::PdfiumActor;
+use arc_pdf_runtime::PdfiumActor;
 use gpui::prelude::*;
 use gpui::*;
 use std::path::PathBuf;
 
 // Global actions for the PDF window. Registered by the root app so Save and
 // tool changes work anywhere in the window, matching Swift's command menu.
-actions!(pdf, [Save, ReadTool, WatermarkTool, TextTool, CancelTool]);
+actions!(
+    pdf,
+    [Save, ReadTool, WatermarkTool, TextTool, CancelTool, Undo, Redo]
+);
 
 /// Which divider is currently being dragged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,7 +70,7 @@ pub struct PdfWindow {
     sidebar_drag: Option<PaneDrag>,
     actor: PdfiumActor,
     reader: Entity<PdfView>,
-    navigation: Entity<NavigationPanelController>,
+    navigation: Entity<NavigationPanelState>,
     focus: FocusHandle,
     save_status: SaveStatus,
     title_menu_open: bool,
@@ -76,12 +81,15 @@ pub struct PdfWindow {
     text_session_id: Option<u64>,
     /// Anchored panel shown after a text selection gesture completes.
     markup_panel: Entity<TextMarkupPanel>,
+    /// Mirrors Swift's per-document UndoManager canUndo/canRedo menu state.
+    pub(crate) can_undo: bool,
+    pub(crate) can_redo: bool,
 }
 
 impl PdfWindow {
     pub fn new(path: PathBuf, cx: &mut Context<Self>) -> Self {
         let actor = PdfiumActor::spawn(cx, cx.background_executor());
-        let navigation = cx.new(|cx| NavigationPanelController::new(actor.clone(), cx));
+        let navigation = cx.new(|cx| NavigationPanelState::new(actor.clone(), cx));
         let reader = cx.new(|cx| PdfView::new(actor.clone(), cx));
         cx.subscribe(&reader, |this, _, event: &AnnotationSelected, cx| {
             this.selected_annotation = Some(event.0);
@@ -106,6 +114,8 @@ impl PdfWindow {
                     cx,
                 );
             });
+            // A committed markup registers a reversible command on the actor.
+            this.refresh_history_status(cx);
         })
         .detach();
         reader.update(cx, |reader, cx| reader.observe_navigation(&navigation, cx));
@@ -144,6 +154,8 @@ impl PdfWindow {
             text_session: None,
             text_session_id: None,
             markup_panel,
+            can_undo: false,
+            can_redo: false,
         }
     }
 
@@ -188,6 +200,7 @@ impl PdfWindow {
         })
         .detach();
     }
+
 
     fn on_save_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.text_session.is_some() && event.keystroke.key.as_str() == "enter" {
@@ -258,8 +271,8 @@ impl PdfWindow {
                 return;
             }
             let Ok(Ok(id)) = actor
-                .begin_session(arc_pdf_viewer::EditCommand::EditText(Box::new(
-                    arc_pdf_viewer::TextEdit {
+                .begin_session(arc_pdf_runtime::EditCommand::EditText(Box::new(
+                    arc_pdf_runtime::TextEdit {
                         before: before.clone(),
                         after: before.clone(),
                     },
@@ -920,6 +933,8 @@ impl Render for PdfWindow {
             .size_full()
             .on_key_down(cx.listener(Self::on_save_key))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save(window, cx)))
+            .on_action(cx.listener(|this, _: &Undo, _, cx| this.undo(cx)))
+            .on_action(cx.listener(|this, _: &Redo, _, cx| this.redo(cx)))
             .on_action(cx.listener(|this, _: &ReadTool, window, cx| {
                 this.set_read_tool(&ClickEvent::default(), window, cx);
             }))

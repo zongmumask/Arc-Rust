@@ -152,7 +152,6 @@ impl DocumentEditor {
     pub fn undo(&mut self) -> Result<()> {
         let result = super::with_current_document(&self.document, || self.history.undo());
         if result.is_ok() {
-            self.advance_generation();
             self.mark_annotation_dirty(0);
         }
         result
@@ -161,7 +160,6 @@ impl DocumentEditor {
     pub fn redo(&mut self) -> Result<()> {
         let result = super::with_current_document(&self.document, || self.history.redo());
         if result.is_ok() {
-            self.advance_generation();
             self.mark_annotation_dirty(0);
         }
         result
@@ -326,7 +324,7 @@ mod tests {
     fn dirty_flags_and_generation_track_changes() {
         let runtime = crate::PdfiumRuntime::init();
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../artifacts/test-fixtures/smoke.pdf");
+            .join("../../tests/fixtures/smoke.pdf");
         let doc = runtime.open_document(&fixture).expect("open fixture");
         let mut editor = DocumentEditor::new(doc);
         assert!(!editor.dirty().any());

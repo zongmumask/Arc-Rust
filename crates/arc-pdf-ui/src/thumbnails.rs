@@ -110,7 +110,7 @@ mod tests {
     #[test]
     fn renders_first_page_of_a_pdf() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../artifacts/test-fixtures/smoke.pdf");
+            .join("../../tests/fixtures/smoke.pdf");
         let image = generate(&path, ThumbnailKind::List).expect("first-page thumbnail");
         assert!(!image.bytes.is_empty());
         assert_eq!(image.format, ImageFormat::Png);

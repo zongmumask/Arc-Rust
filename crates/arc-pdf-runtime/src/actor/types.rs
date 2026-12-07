@@ -4,19 +4,12 @@ use super::edit::EditSnapshot;
 use arc_pdf_core::{ContentGeneration, Size};
 use arc_pdf_engine::SaveOutcome;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum ActorError {
+    #[error("pdfium actor closed")]
     Closed,
+    #[error("{0}")]
     Engine(String),
-}
-
-impl std::fmt::Display for ActorError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Closed => write!(f, "pdfium actor closed"),
-            Self::Engine(message) => write!(f, "{message}"),
-        }
-    }
 }
 
 #[derive(Debug, Clone)]

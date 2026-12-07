@@ -1,6 +1,6 @@
 //! Rust equivalent of ArcPDFKit's `Document` handle wrapper.
 
-use super::{serial, Bookmark, EngineError, FormHandler, LayerManager, Page, Result};
+use super::{serial, Bookmark, EngineError, FormHandler, LayerRegistry, Page, Result};
 use arc_pdf_core::{ContentGeneration, PageId};
 use arc_pdfium_sys as sys;
 use std::path::Path;
@@ -112,8 +112,8 @@ impl Document {
     }
 
     /// Load annotation layers (OCGs) from this document.
-    pub fn layers(&self) -> LayerManager<'_> {
-        LayerManager::load(self)
+    pub fn layers(&self) -> LayerRegistry<'_> {
+        LayerRegistry::load(self)
     }
 
     /// Read the PDF outline as an owned tree of bookmark snapshots.

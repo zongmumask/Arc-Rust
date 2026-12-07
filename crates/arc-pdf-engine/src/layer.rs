@@ -1,5 +1,5 @@
 //! OCG (optional content group) annotation layers, ported from ArcPDFKit's
-//! `LayerManager` / `AnnotLayer` handle classes.
+//! `LayerRegistry` / `AnnotLayer` handle classes.
 //!
 //! Uses the ArcPDFium OCG C-extension API from `arc-pdfium-ext`; all calls
 //! pass through the same process-wide serial boundary.
@@ -23,13 +23,13 @@ pub struct Layer {
 }
 
 /// Owns the layer list of a document; the borrowed document must outlive it.
-pub struct LayerManager<'doc> {
+pub struct LayerRegistry<'doc> {
     pub layers: Vec<Layer>,
     pub active: Option<usize>,
     _doc: PhantomData<&'doc ()>,
 }
 
-impl<'doc> LayerManager<'doc> {
+impl<'doc> LayerRegistry<'doc> {
     /// Load all OCG layers from the document catalog.
     pub fn load(document: &'doc super::Document) -> Self {
         serial::with_pdfium(|| {

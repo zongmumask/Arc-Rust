@@ -472,6 +472,8 @@ fn snapshot_of(editor: &DocumentEditor) -> EditSnapshot {
         content_generation: editor.content_generation(),
         annotation_count: document.annotation_snapshots().len(),
         watermark_guids: guids,
+        can_undo: editor.can_undo(),
+        can_redo: editor.can_redo(),
     }
 }
 

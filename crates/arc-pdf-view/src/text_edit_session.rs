@@ -8,7 +8,7 @@
 //! contract the view binds to.
 
 use arc_pdf_core::{PageId, TextModel};
-use arc_pdf_viewer::{EditCommand, TextEdit};
+use arc_pdf_runtime::{EditCommand, TextEdit};
 
 /// One text-edit session on a single page.
 #[derive(Clone, Debug)]

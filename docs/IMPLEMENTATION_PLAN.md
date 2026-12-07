@@ -46,10 +46,12 @@
 2. PDFium 构建系统：先只完整支持 macOS arm64/x86_64，但配置与目录结构预留 Windows/Linux。
 3. PDFium public C API binding；扩展机制按 A/B/C 分层预留。
 4. `arc-pdf-core`：文档模型、页几何、generation、viewport。
-5. `arc-pdf-engine`：进程级 PDFium actor。
+5. `arc-pdf-engine`：PDFium 封装、文档/文本/批注与可逆编辑（进程级串行域）。
 6. `arc-pdf-render`：preview + tile + 缓存 + 调度（无 GPUI）。
-7. `arc-pdf-ui`：GPUI `LibraryWindowController` 与 `PDFWindowController` 等价窗口。
-8. `arc-pdf-platform`：文件选择、路径访问、内存压力等平台 trait。
+7. `arc-pdf-ui`：GPUI `LibraryWindow` 与 `PdfWindow` 等价窗口。
+8. `arc-pdf-platform`：平台适配（Dock 图标、原生关窗、窗口图标、侧栏材质）。
+9. `arc-pdf-runtime`：单写入者 PDFium actor、render gate 与 worker。
+10. `arc-pdf-view` / `arc-pdf-i18n` / `arc-pdf`：GPUI 视图层、国际化与门面 crate。
 9. 工程体系：文档、规范、CI/CD、测试、回归、fuzz、benchmark、release。
 
 **【非目标】** 首版不做：
@@ -165,15 +167,19 @@ docs/
 ```text
 arc-pdf-core     无 GPUI / 无 PDFium / 无平台 API
     ↑
-arc-pdf-engine   依赖 arc-pdf-core + arc-pdfium-sys；PDFium actor
+arc-pdf-engine   依赖 arc-pdf-core + arc-pdfium-sys；PDFium 封装 + 进程级串行域
     ↑
-arc-pdf-render   依赖 arc-pdf-core + arc-pdf-engine；调度、缓存、preview/tile；无 GPUI
+arc-pdf-runtime  依赖 engine + core；单写入者 PDFium actor、gate、worker
     ↑
-arc-pdf-ui       依赖 GPUI + arc-pdf-render；窗口、视图、Element
+arc-pdf-render   依赖 arc-pdf-core；调度、缓存、preview/tile；无 GPUI
     ↑
-ArcPdfApp        根二进制；启动、菜单、窗口管理
+arc-pdf-view     依赖 core + render + runtime；GPUI 视图、选择、批注层
+    ↑
+arc-pdf-ui       依赖 GPUI + view + runtime；窗口、面板、Element
+    ↑
+arc-pdf-app      根二进制；启动、菜单、窗口管理
 
-arc-pdf-platform 提供 trait；各平台实现由 target gate 注入
+arc-pdf-platform 平台适配；arc-pdf-i18n 国际化；arc-pdf 门面再导出
 ```
 
 **【验收】**

@@ -238,9 +238,9 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 
 ```bash
 cargo run -p arc-pdf-cli -- render \
-  --pdf artifacts/test-fixtures/smoke.pdf \
+  --pdf tests/fixtures/smoke.pdf \
   --page 0 --scale 1.5 \
-  --out artifacts/test-fixtures/smoke-page0.png
+  --out tests/fixtures/smoke-page0.png
 ```
 
 ### 3.3 启动 GUI
@@ -254,7 +254,7 @@ cargo run -p arc-pdf-app
 直接打开 PDF：
 
 ```bash
-cargo run -p arc-pdf-app -- artifacts/test-fixtures/smoke.pdf
+cargo run -p arc-pdf-app -- tests/fixtures/smoke.pdf
 ```
 
 GUI 需要 macOS 图形会话与 Metal Toolchain。
@@ -320,8 +320,8 @@ scripts/build-pdfium --target macos_x86_64
 
 ```bash
 scripts/check.sh
-cargo run -p arc-pdf-cli -- render --pdf artifacts/test-fixtures/smoke.pdf --page 0 --scale 1.5 --out /tmp/upgraded.png
-cargo run -p arc-pdf-app -- artifacts/test-fixtures/smoke.pdf
+cargo run -p arc-pdf-cli -- render --pdf tests/fixtures/smoke.pdf --page 0 --scale 1.5 --out /tmp/upgraded.png
+cargo run -p arc-pdf-app -- tests/fixtures/smoke.pdf
 ```
 
 检查：

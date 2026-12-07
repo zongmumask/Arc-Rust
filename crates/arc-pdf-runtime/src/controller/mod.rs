@@ -1,4 +1,4 @@
-//! `PdfViewController`: the GPUI entity that hosts the reading pipeline.
+//! `ReadingController`: the GPUI entity that hosts the reading pipeline.
 //!
 //! Responsibilities are split into sibling modules:
 //! - `actor`: PDFium worker thread and guard
@@ -37,7 +37,7 @@ pub(super) trait ReaderState {
     fn preview_cache_mut(&mut self) -> &mut PreviewCache;
 }
 
-pub struct PdfViewController {
+pub struct ReadingController {
     path: PathBuf,
     actor: PdfiumActor,
     page_sizes: Vec<PdfSize>,
@@ -54,7 +54,7 @@ pub struct PdfViewController {
     render_flags: RenderFlags,
 }
 
-impl ReaderState for PdfViewController {
+impl ReaderState for ReadingController {
     fn pages_mut(&mut self) -> &mut HashMap<usize, PageState> {
         &mut self.pages
     }
@@ -64,7 +64,7 @@ impl ReaderState for PdfViewController {
     }
 }
 
-impl PdfViewController {
+impl ReadingController {
     pub fn new(path: PathBuf, actor: PdfiumActor, cx: &mut Context<Self>) -> Self {
         Self {
             path,
@@ -166,14 +166,13 @@ impl PdfViewController {
     }
 
     fn update_viewport(&mut self, viewport: Viewport, window: &mut Window, cx: &mut Context<Self>) {
-        self.viewport = viewport;
+        let wanted = lifecycle::wanted_pages(&viewport, &self.page_frames);
         let content_height = self
             .page_frames
             .last()
             .map(|frame| frame.rect.origin.y + frame.rect.size.height)
             .unwrap_or(0.0)
             + BOTTOM_INSET_PT;
-        let wanted = lifecycle::wanted_pages(&viewport, &self.page_frames);
         let wanted_set: std::collections::HashSet<usize> = wanted.iter().copied().collect();
         for index in &wanted {
             self.pages.entry(*index).or_default();
@@ -219,11 +218,12 @@ impl PdfViewController {
             &mut self.pages,
         );
         self.removal_task = Some(lifecycle::schedule_removal(
-            viewport,
+            viewport.clone(),
             self.page_frames.clone(),
             wanted_set,
             cx,
         ));
+        self.viewport = viewport;
         cx.notify();
     }
 
@@ -308,13 +308,13 @@ impl PdfViewController {
     }
 }
 
-impl Focusable for PdfViewController {
+impl Focusable for ReadingController {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus.clone()
     }
 }
 
-impl Render for PdfViewController {
+impl Render for ReadingController {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_inner(window, cx)
     }

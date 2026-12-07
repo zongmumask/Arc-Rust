@@ -4,6 +4,10 @@
 `libarc_pdf_abi.{dylib,a}`；Rust 句柄（`Document`/`Page`，含 `NonNull`）不会跨
 过 ABI。
 
+命名约定：`ARCPDF_*` 用于常量，`arcpdf_*` 用于函数，`ArcPdf*` 用于类型。
+这是 C ABI 的大小写惯例，与 Rust 侧 `snake_case`/`PascalCase` 的分工不同，
+不要按 Rust 风格统一。
+
 ## 不变量
 
 1. **不透明句柄**：`ArcPdfDocument`、`ArcPdfPage` 均为单个 `u64`，零不是有效

@@ -1,0 +1,266 @@
+//! Transient text selection: hit testing, drag updates, anchor geometry and
+//! markup commit. Selection is UI-only state; only the resulting markup is a
+//! reversible document command.
+
+use super::PdfView;
+use arc_pdf_core::{MarkupStyle, PageId, TextSelection, Vec2};
+use gpui::prelude::*;
+use gpui::{Bounds, Context, Point, Pixels, point, px, size};
+
+/// Emitted whenever the transient text selection changes. `bounds` is in the
+/// reader view's own coordinate space so an anchored panel can be placed
+/// without knowing the reader's internal scroll/zoom state.
+#[derive(Clone, Debug)]
+pub struct SelectionChanged {
+    pub selection: Option<TextSelection>,
+    pub bounds: Option<Bounds<Pixels>>,
+    pub version: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PagePoint {
+    page: usize,
+    x: f32,
+    y: f32,
+}
+
+/// UI-only state for one text-selection gesture. It is deliberately not a
+/// `PdfSession`: selection has no document mutation and must not participate
+/// in save/undo. Only the resulting markup becomes a reversible command.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SelectionState {
+    pub(crate) anchor: Option<PagePoint>,
+    pub(crate) head: Option<PagePoint>,
+    pub(crate) selection: Option<TextSelection>,
+    /// Token for pending actor requests; stale replies are dropped.
+    pub(crate) request_id: u64,
+    /// Bumped on every published selection change.
+    pub(crate) version: u64,
+}
+
+// Methods are copied verbatim from the original impl block. The only change
+// is that fields are accessed through `super::PdfView`, which Rust permits
+// for private fields of a parent module.
+
+impl PdfView {
+    fn page_point_from_window(&self, position: Point<Pixels>) -> Option<PagePoint> {
+        let bounds = self.scroll_handle.bounds();
+        let offset = self.scroll_handle.offset();
+        let inset = self.horizontal_inset();
+        let doc_x =
+            (position.x.as_f32() - bounds.origin.x.as_f32() - inset - offset.x.as_f32()) / self.zoom;
+        let doc_y = (position.y.as_f32() - bounds.origin.y.as_f32() - offset.y.as_f32()) / self.zoom;
+        for (index, frame) in self.frames.iter().enumerate() {
+            let rect = frame.rect;
+            if doc_x >= rect.origin.x
+                && doc_x <= rect.origin.x + rect.size.width
+                && doc_y >= rect.origin.y
+                && doc_y <= rect.origin.y + rect.size.height
+            {
+                return Some(PagePoint {
+                    page: index,
+                    x: doc_x - rect.origin.x,
+                    y: doc_y - rect.origin.y,
+                });
+            }
+        }
+        None
+    }
+
+    pub(crate) fn selection_bounds_in_view(
+        &self,
+        selection: &TextSelection,
+    ) -> Option<Bounds<Pixels>> {
+        let rect = selection.bounds()?;
+        let frame = self.frames.get(selection.page.0 as usize)?;
+        let offset = self.scroll_handle.offset();
+        let inset = self.horizontal_inset();
+        Some(Bounds::new(
+            point(
+                px(inset + (frame.rect.origin.x + rect.origin.x) * self.zoom + offset.x.as_f32()),
+                px((frame.rect.origin.y + rect.origin.y) * self.zoom + offset.y.as_f32()),
+            ),
+            size(px(rect.size.width * self.zoom), px(rect.size.height * self.zoom)),
+        ))
+    }
+
+    fn emit_selection(&mut self, cx: &mut Context<Self>) {
+        self.selection.version = self.selection.version.wrapping_add(1);
+        let bounds = self
+            .selection
+            .selection
+            .as_ref()
+            .and_then(|selection| self.selection_bounds_in_view(selection));
+        cx.emit(SelectionChanged {
+            selection: self.selection.selection.clone(),
+            bounds,
+            version: self.selection.version,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn refresh_selection_bounds(&mut self, cx: &mut Context<Self>) {
+        if self.selection.selection.is_some() {
+            self.emit_selection(cx);
+        }
+    }
+
+    fn request_selection_at(&mut self, at: PagePoint, word: bool, cx: &mut Context<Self>) {
+        let actor = self.actor.clone();
+        let this = cx.entity().downgrade();
+        let page = PageId(at.page as u32);
+        let point = Vec2::new(at.x, at.y);
+        let token = self.selection.request_id.wrapping_add(1);
+        self.selection.request_id = token;
+        cx.spawn(async move |_, cx| {
+            let Some(index) = actor
+                .hit_test_text(page, point)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten()
+            else {
+                return;
+            };
+            let result = actor.select_text(page, index, index, token, word).await;
+            if let Some(this) = this.upgrade() {
+                cx.update_entity(&this, |view: &mut Self, cx| {
+                    if view.selection.request_id != token {
+                        return;
+                    }
+                    if let Ok(Ok(Some(selection))) = result {
+                        view.selection.selection = Some(selection);
+                        view.emit_selection(cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn request_drag_selection(
+        &mut self,
+        anchor: PagePoint,
+        head: PagePoint,
+        cx: &mut Context<Self>,
+    ) {
+        let actor = self.actor.clone();
+        let this = cx.entity().downgrade();
+        let anchor_page = PageId(anchor.page as u32);
+        let head_page = PageId(head.page as u32);
+        let token = self.selection.request_id.wrapping_add(1);
+        self.selection.request_id = token;
+        cx.spawn(async move |_, cx| {
+            let a = actor
+                .hit_test_text(anchor_page, Vec2::new(anchor.x, anchor.y))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten();
+            let b = actor
+                .hit_test_text(head_page, Vec2::new(head.x, head.y))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten();
+            let Some((start, end)) = a.zip(b) else { return };
+            let result = actor.select_text(head_page, start, end, token, false).await;
+            if let Some(this) = this.upgrade() {
+                cx.update_entity(&this, |view: &mut Self, cx| {
+                    if view.selection.request_id != token {
+                        return;
+                    }
+                    if let Ok(Ok(Some(selection))) = result {
+                        view.selection.selection = Some(selection);
+                        view.emit_selection(cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn finish_selection(&mut self, cx: &mut Context<Self>) {
+        self.selection.anchor = None;
+        self.selection.head = None;
+        self.emit_selection(cx);
+    }
+
+    pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.selection = SelectionState {
+            request_id: self.selection.request_id.wrapping_add(1),
+            ..Default::default()
+        };
+        self.emit_selection(cx);
+    }
+
+    pub fn set_mark_style(&mut self, subtype: arc_pdf_core::MarkupSubtype, cx: &mut Context<Self>) {
+        self.mark_style.subtype = subtype;
+        cx.notify();
+    }
+
+    pub fn create_markup(
+        &mut self,
+        selection: &TextSelection,
+        style: MarkupStyle,
+        cx: &mut Context<Self>,
+    ) {
+        if selection.is_empty() {
+            return;
+        }
+        let edit = arc_pdf_runtime::MarkupEdit {
+            page: selection.page,
+            style,
+            quads: selection.rects.clone(),
+        };
+        let actor = self.actor.clone();
+        let this = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let _created = actor.create_markup(edit).await;
+            if let Some(this) = this.upgrade() {
+                cx.update_entity(&this, |view: &mut Self, cx| {
+                    // Markup is an annotation-channel change: only refresh the
+                    // annotation layer, never the page content generation.
+                    view.load_annotations(cx);
+                    view.clear_selection(cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    // Mouse handlers call into these helpers from pdf_view.rs.
+    pub(crate) fn handle_selection_mouse_down(
+        &mut self,
+        at: gpui::Point<Pixels>,
+        click_count: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(point) = self.page_point_from_window(at) else {
+            self.clear_selection(cx);
+            return;
+        };
+        self.selection.anchor = Some(point);
+        self.selection.head = Some(point);
+        self.request_selection_at(point, click_count >= 2, cx);
+    }
+
+    pub(crate) fn handle_selection_mouse_move(
+        &mut self,
+        at: gpui::Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(anchor) = self.selection.anchor else { return };
+        let Some(point) = self.page_point_from_window(at) else { return };
+        let head = self.selection.head.unwrap_or(point);
+        if (point.x - head.x).abs() < 5.0 && (point.y - head.y).abs() < 5.0 {
+            return;
+        }
+        self.selection.head = Some(point);
+        self.request_drag_selection(anchor, point, cx);
+    }
+
+    pub(crate) fn handle_selection_mouse_up(&mut self, cx: &mut Context<Self>) {
+        self.finish_selection(cx);
+    }
+}

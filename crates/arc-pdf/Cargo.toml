@@ -1,0 +1,19 @@
+[package]
+name = "arc-pdf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Facade crate re-exporting the Arc PDF reader's core APIs from a single dependency"
+
+[dependencies]
+arc-pdf-core = { path = "../arc-pdf-core" }
+arc-pdf-engine = { path = "../arc-pdf-engine" }
+arc-pdf-runtime = { path = "../arc-pdf-runtime" }
+arc-pdf-view = { path = "../arc-pdf-view" }
+arc-pdf-ui = { path = "../arc-pdf-ui" }
+arc-pdf-platform = { path = "../arc-pdf-platform" }
+arc-pdf-i18n = { path = "../arc-pdf-i18n" }
+
+[lints]
+workspace = true

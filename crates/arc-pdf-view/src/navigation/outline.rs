@@ -3,7 +3,7 @@
 use super::NavColors;
 use arc_pdf_core::PageId;
 use arc_pdf_engine::OutlineNode;
-use arc_pdf_viewer::PdfiumActor;
+use arc_pdf_runtime::PdfiumActor;
 use gpui::{
     div, px, AppContext, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, StatefulInteractiveElement, Styled, Window,
@@ -45,12 +45,12 @@ impl OutlinePanel {
         self.selected = None;
     }
 
-    pub fn load(&mut self, actor: PdfiumActor, cx: &mut Context<super::NavigationPanelController>) {
+    pub fn load(&mut self, actor: PdfiumActor, cx: &mut Context<super::NavigationPanelState>) {
         let future = actor.outline();
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(nodes)) = future.await {
                 if let Some(this) = this.upgrade() {
-                    cx.update_entity(&this, |panel: &mut super::NavigationPanelController, _| {
+                    cx.update_entity(&this, |panel: &mut super::NavigationPanelState, _| {
                         panel.outline.nodes = nodes;
                         panel.outline.collapsed.clear();
                         panel.outline.selected = None;
@@ -63,7 +63,7 @@ impl OutlinePanel {
 
     pub fn render(
         &mut self,
-        cx: &mut Context<super::NavigationPanelController>,
+        cx: &mut Context<super::NavigationPanelState>,
         query: &str,
         colors: &NavColors,
         focus: &FocusHandle,
@@ -190,12 +190,12 @@ impl OutlinePanel {
 }
 
 fn handle_key(
-    this: &mut super::NavigationPanelController,
+    this: &mut super::NavigationPanelState,
     event: &KeyDownEvent,
     window: &mut Window,
     rows: &[OutlineRow],
     focus: &FocusHandle,
-    cx: &mut Context<super::NavigationPanelController>,
+    cx: &mut Context<super::NavigationPanelState>,
 ) {
     let key = event.keystroke.key.as_str();
     if !matches!(key, "up" | "down" | "left" | "right" | "enter") {

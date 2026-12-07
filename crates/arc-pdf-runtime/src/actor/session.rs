@@ -220,3 +220,58 @@ impl Command for ReplayCommand {
         Ok(Box::new(ReplayCommand(self.0.inverse())))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arc_pdf_core::{MarkupSubtype, PageId, Rect};
+    use arc_pdf_engine::{with_current_document, PdfiumRuntime};
+
+    fn markup_edit() -> MarkupEdit {
+        MarkupEdit {
+            page: PageId(0),
+            style: arc_pdf_core::MarkupStyle {
+                subtype: MarkupSubtype::Highlight,
+                color: (1.0, 0.0, 0.0),
+            },
+            quads: vec![Rect::new(72.0, 640.0, 120.0, 14.0)],
+        }
+    }
+
+    #[test]
+    fn markup_undo_redo_replay_keeps_annotation_count_symmetric() {
+        let runtime = PdfiumRuntime::init();
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/smoke.pdf");
+        let document = runtime.open_document(&fixture).expect("open fixture");
+        let edit = markup_edit();
+        let baseline = document.annotation_snapshots().len();
+
+        let created = with_current_document(&document, || {
+            create_text_markup(
+                &document.page(edit.page).expect("page"),
+                edit.style,
+                &edit.quads,
+            )
+        })
+        .expect("create markup");
+        assert_eq!(document.annotation_snapshots().len(), baseline + 1);
+        let (undo, redo) = markup_commands(&edit, created);
+
+        with_current_document(&document, || {
+            let replay = undo.execute().expect("undo removes markup");
+            assert_eq!(document.annotation_snapshots().len(), baseline);
+            replay.execute().expect("redo recreates markup");
+        });
+        assert_eq!(document.annotation_snapshots().len(), baseline + 1);
+
+        // The redo replay captured a fresh index; undoing it must work too.
+        with_current_document(&document, || {
+            let replay = undo.execute().expect("undo after redo");
+            assert_eq!(document.annotation_snapshots().len(), baseline);
+            drop(replay);
+            drop(redo);
+        });
+        assert_eq!(document.annotation_snapshots().len(), baseline);
+    }
+}

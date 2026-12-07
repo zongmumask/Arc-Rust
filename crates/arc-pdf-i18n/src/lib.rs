@@ -1,4 +1,4 @@
-//! UI strings backed by the Rust translation table in `i18n_data.rs`, which is
+//! UI strings backed by the Rust translation table in `data.rs`, which is
 //! maintained in this project.
 //!
 //! Call `tr("Key")`; when the current language has no translation, the key
@@ -8,9 +8,8 @@
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
-#[path = "i18n_data.rs"]
-mod i18n_data;
-use i18n_data::TRANSLATIONS;
+mod data;
+use data::TRANSLATIONS;
 
 static LANGUAGE: OnceLock<String> = OnceLock::new();
 

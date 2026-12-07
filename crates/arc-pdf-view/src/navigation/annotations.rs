@@ -4,7 +4,7 @@ use super::{NavColors, NavigationEvent};
 use gpui::{AppContext, Context};
 use gpui::{div, px, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled};
 
-impl super::NavigationPanelController {
+impl super::NavigationPanelState {
     pub(crate) fn load_annotations(&mut self, cx: &mut Context<Self>) {
         let future = self.actor.annotations();
         cx.spawn(async move |this, cx| {

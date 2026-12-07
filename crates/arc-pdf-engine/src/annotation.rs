@@ -631,7 +631,7 @@ mod tests {
     fn annotation_render_appearance_produces_transparent_raster() {
         let runtime = crate::PdfiumRuntime::init();
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../artifacts/test-fixtures/smoke.pdf");
+            .join("../../tests/fixtures/smoke.pdf");
         let doc = runtime.open_document(&fixture).expect("open fixture");
         let page = doc.page(arc_pdf_core::PageId(0)).expect("page");
 
@@ -677,7 +677,7 @@ mod tests {
     fn annotation_with_appearance_stream_renders_visible_pixels() {
         let runtime = crate::PdfiumRuntime::init();
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../artifacts/test-fixtures/smoke.pdf");
+            .join("../../tests/fixtures/smoke.pdf");
         let doc = runtime.open_document(&fixture).expect("open fixture");
         let page = doc.page(arc_pdf_core::PageId(0)).expect("page");
         let handle = serial::with_pdfium(|| unsafe {
@@ -715,7 +715,7 @@ mod tests {
     fn created_annotation_survives_save_and_is_listed_as_snapshot() {
         let runtime = crate::PdfiumRuntime::init();
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../artifacts/test-fixtures/smoke.pdf");
+            .join("../../tests/fixtures/smoke.pdf");
         let doc = runtime.open_document(&fixture).expect("open fixture");
         let page = doc.page(arc_pdf_core::PageId(0)).expect("page");
         let handle = serial::with_pdfium(|| unsafe {
@@ -757,7 +757,7 @@ mod tests {
     fn markup_subtypes_have_no_vector_projection() {
         let runtime = crate::PdfiumRuntime::init();
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../artifacts/test-fixtures/smoke.pdf");
+            .join("../../tests/fixtures/smoke.pdf");
         let doc = runtime.open_document(&fixture).expect("open fixture");
         let page = doc.page(arc_pdf_core::PageId(0)).expect("page");
         let handle = serial::with_pdfium(|| unsafe {

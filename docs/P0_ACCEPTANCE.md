@@ -20,7 +20,7 @@ by the workspace build/tests.
    `cargo build -p arc-pdf-abi --locked` and
    `cargo test -p arc-pdf-abi smoke_open_render_text_close --locked` — the named
    smoke calls the exported C ABI entry `arcpdf_smoke`, which opens
-   `artifacts/test-fixtures/smoke.pdf`, renders page 0, extracts text, and closes
+   `tests/fixtures/smoke.pdf`, renders page 0, extracts text, and closes
    the document. See `docs/C_ABI_CONTRACT.md` for the frozen ABI surface.
 3. `cargo clippy --workspace --all-targets --locked -- -D warnings`.
 4. `.github/workflows/ci.yml` runs all of the above on `macos-15`, after

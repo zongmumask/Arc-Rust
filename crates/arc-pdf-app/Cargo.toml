@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
+description = "GPUI desktop application for the Arc PDF reader"
 
 [dependencies]
 gpui = { path = "../../vendor/zed/crates/gpui" }

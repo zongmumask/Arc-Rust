@@ -11,7 +11,7 @@ use std::ptr::NonNull;
 /// the region coordinates keeps each tile distinguishable across redraws
 /// instead of flickering with a fresh random value.
 #[allow(dead_code)]
-pub(crate) fn region_background_color(page_id: u32, x_pt: f32, y_pt: f32, scale: f32) -> u64 {
+pub fn region_background_color(page_id: u32, x_pt: f32, y_pt: f32, scale: f32) -> u64 {
     let mut hash = 0xcbf29ce484222325u64;
     for value in [page_id, x_pt.to_bits(), y_pt.to_bits(), scale.to_bits()] {
         for byte in value.to_le_bytes() {
