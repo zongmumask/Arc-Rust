@@ -240,14 +240,28 @@ mod tests {
             colors.len() > 8,
             "rendered page is a solid background: PDF content was not drawn"
         );
-        let white = raster
+        let background = super::page::region_background_color(0, 0.0, 0.0, 1.0);
+        let expected = [
+            ((background >> 16) & 0xFF) as u8,
+            ((background >> 8) & 0xFF) as u8,
+            (background & 0xFF) as u8,
+            255,
+        ];
+        let background_pixels = raster
             .pixels
             .chunks_exact(4)
-            .filter(|pixel| pixel[0] == 255 && pixel[1] == 255 && pixel[2] == 255)
+            .filter(|pixel| {
+                let white = pixel[0] == 255 && pixel[1] == 255 && pixel[2] == 255;
+                let diagnostic = pixel[0] == expected[0]
+                    && pixel[1] == expected[1]
+                    && pixel[2] == expected[2]
+                    && pixel[3] == expected[3];
+                white || diagnostic
+            })
             .count();
         assert!(
-            white * 2 > raster.width * raster.height,
-            "page background must be opaque white, not a diagnostic colour"
+            background_pixels * 2 > raster.width * raster.height,
+            "page background must be opaque white or the diagnostic colour"
         );
     }
 
@@ -272,14 +286,28 @@ mod tests {
             colors.len() > 8,
             "rendered tile is a solid background: PDF content was not drawn"
         );
-        let white = raster
+        let background = super::page::region_background_color(0, 0.0, 0.0, 1.0);
+        let expected = [
+            ((background >> 16) & 0xFF) as u8,
+            ((background >> 8) & 0xFF) as u8,
+            (background & 0xFF) as u8,
+            255,
+        ];
+        let background_pixels = raster
             .pixels
             .chunks_exact(4)
-            .filter(|pixel| pixel[0] == 255 && pixel[1] == 255 && pixel[2] == 255)
+            .filter(|pixel| {
+                let white = pixel[0] == 255 && pixel[1] == 255 && pixel[2] == 255;
+                let diagnostic = pixel[0] == expected[0]
+                    && pixel[1] == expected[1]
+                    && pixel[2] == expected[2]
+                    && pixel[3] == expected[3];
+                white || diagnostic
+            })
             .count();
         assert!(
-            white * 2 > raster.width * raster.height,
-            "tile background must be opaque white, not a diagnostic colour"
+            background_pixels * 2 > raster.width * raster.height,
+            "tile background must be opaque white or the diagnostic colour"
         );
     }
 

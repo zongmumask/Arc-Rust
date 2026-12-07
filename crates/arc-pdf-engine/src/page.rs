@@ -7,6 +7,24 @@ use arc_pdf_core::PageId;
 use arc_pdfium_sys as sys;
 use std::ptr::NonNull;
 
+/// Stable diagnostic colour for one page-space render region. Deriving it from
+/// the region coordinates keeps each tile distinguishable across redraws
+/// instead of flickering with a fresh random value.
+#[allow(dead_code)]
+pub(crate) fn region_background_color(page_id: u32, x_pt: f32, y_pt: f32, scale: f32) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for value in [page_id, x_pt.to_bits(), y_pt.to_bits(), scale.to_bits()] {
+        for byte in value.to_le_bytes() {
+            hash ^= byte as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    let r = 0x80u8 | (hash & 0x7F) as u8;
+    let g = 0x80u8 | ((hash >> 8) & 0x7F) as u8;
+    let b = 0x80u8 | ((hash >> 16) & 0x7F) as u8;
+    0xFF00_0000 | ((r as u64) << 16) | ((g as u64) << 8) | b as u64
+}
+
 /// A loaded `FPDF_PAGE`. The borrow of `Document` keeps the owner alive.
 pub struct Page<'doc> {
     pub(crate) handle: NonNull<sys::fpdf_page_t__>,
@@ -102,9 +120,11 @@ impl<'doc> Page<'doc> {
         }
         let _bitmap_guard = BitmapGuard(bitmap);
 
-        // Opaque white paper, matching PDF page semantics. Tile/preview
-        // coverage is verified by tests, not by diagnostic tinting.
+        // Opaque white paper, matching PDF page semantics.
+        // Diagnostic colour temporarily disabled; swap these two lines when
+        // tile coverage needs to be inspected again.
         let background: u64 = 0xFFFF_FFFF;
+        // let background = region_background_color(self.id.0, x_pt, y_pt, scale);
         serial::with_pdfium(|| unsafe {
             sys::FPDFBitmap_FillRect(
                 bitmap,

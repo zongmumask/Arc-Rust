@@ -16,7 +16,7 @@ use arc_pdf_viewer::{
 use gpui::{
     canvas, div, point, px, size, App, AppContext, BlendMode, Bounds, ClickEvent, Context, Corners,
     Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, PinchEvent,
-    Render, ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled, Task, Window,
+    Render, ScrollDelta, ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled, Task, Window,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,6 +25,9 @@ use std::time::Duration;
 
 const ZOOM_MIN: f32 = 0.25;
 const ZOOM_MAX: f32 = 8.0;
+const WHEEL_ZOOM_STEP: f32 = 0.25;
+/// Slight overlap hides one-device-pixel seams between adjacent tile images.
+const TILE_SEAM_OVERLAP_PX: f32 = 1.0;
 const REMOVE_DELAY: Duration = Duration::from_millis(150);
 static NEXT_DOCUMENT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -602,15 +605,43 @@ impl PdfView {
     /// Zoom around a document point so the content under the pinch center
     /// stays under the same screen position.
     fn zoom_at(&mut self, factor: f32, screen_point: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        let bounds = self.scroll_handle.bounds();
+        // Zoom in keeps the document point under the fingers fixed. Zoom out
+        // anchors at the viewport centre so the shrinking page stays centred.
+        let zoom_out = factor < 1.0;
+        let anchor = if zoom_out { bounds.center() } else { screen_point };
+        self.zoom_around(
+            factor,
+            anchor,
+            cx,
+            if zoom_out { "viewport-center" } else { "pinch-point" },
+        );
+    }
+
+    /// macOS-style wheel zoom keeps the document point under the pointer fixed
+    /// in both zoom directions.
+    fn zoom_at_cursor(
+        &mut self,
+        factor: f32,
+        screen_point: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.zoom_around(factor, screen_point, cx, "cursor");
+    }
+
+    fn zoom_around(
+        &mut self,
+        factor: f32,
+        anchor: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+        anchor_label: &str,
+    ) {
         let old_zoom = self.zoom;
         let new_zoom = (old_zoom * factor.clamp(0.8, 1.25)).clamp(ZOOM_MIN, ZOOM_MAX);
         if (new_zoom - old_zoom).abs() < 1e-4 {
             return;
         }
         let bounds = self.scroll_handle.bounds();
-        // Zoom in keeps the document point under the fingers fixed. Zoom out
-        // anchors at the viewport centre so the shrinking page stays centred.
-        let anchor = if factor < 1.0 { bounds.center() } else { screen_point };
         let local = anchor - bounds.origin;
         let old_inset = self.horizontal_inset();
         let doc_x = (local.x.as_f32() - self.scroll_handle.offset().x.as_f32() - old_inset)
@@ -624,11 +655,11 @@ impl PdfView {
             px(local.y.as_f32() - doc_y * new_zoom),
         ));
         arc_pdf_log::debug!(
-            "[Render] pinch delta factor: {} zoom: {} -> {} anchor: {} doc: ({:.1}, {:.1})",
+            "[Render] zoom factor: {} zoom: {} -> {} anchor: {} doc: ({:.1}, {:.1})",
             factor,
             old_zoom,
             new_zoom,
-            if factor < 1.0 { "viewport-center" } else { "pinch-point" },
+            anchor_label,
             doc_x,
             doc_y
         );
@@ -965,7 +996,12 @@ impl PdfView {
         gpui::Size::new(px(width_px), px(height * self.zoom))
     }
 
-    fn paint_state(&self, cx: &App) -> PaintState {
+    fn paint_state(
+        &self,
+        cx: &App,
+        bucket: ScaleBucket,
+        generation: ContentGeneration,
+    ) -> PaintState {
         let zoom = self.zoom;
         let inset = self.horizontal_inset();
         let mut previews = Vec::new();
@@ -978,7 +1014,12 @@ impl PdfView {
                     previews.push((page_bounds(frame, zoom, inset), preview.0.clone()));
                 }
             }
-            for (_, tile) in page.tiles() {
+            for (key, tile) in page.tiles() {
+                // Tiles from older zoom buckets stay cached for reuse, but
+                // painting them together makes grid seams visible while zooming.
+                if key.bucket != bucket || key.generation != generation {
+                    continue;
+                }
                 if let Some(frame) = self.frames.get(*index) {
                     tiles.push((tile_bounds(frame, tile, zoom, inset), tile.image.clone()));
                 }
@@ -1026,13 +1067,38 @@ impl PdfView {
         if let Some(viewport) = self.current_viewport() {
             self.update_viewport(viewport, window, cx);
         }
+
         let content_size = self.content_size();
-        let state = self.paint_state(cx);
+        let current_bucket = ScaleBucket::from_scale(self.zoom * window.scale_factor());
+        let state = self.paint_state(cx, current_bucket, self.content_generation);
         div()
             .id("pdf-view")
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll_handle)
+            .capture_scroll(cx.listener(|this: &mut Self, event: &ScrollEvent, window, cx| {
+                // macOS-style wheel zoom keeps the document point under the
+                // pointer fixed. Stop propagation so the scroll container does
+                // not consume the same wheel delta.
+                if !(event.modifiers.platform || event.modifiers.control) {
+                    return;
+                }
+                let scroll_lines = match event.delta {
+                    ScrollDelta::Lines(delta) => delta.y,
+                    ScrollDelta::Pixels(delta) => {
+                        delta.y.as_f32() / window.line_height().as_f32()
+                    }
+                };
+                if scroll_lines.abs() < 1e-4 {
+                    return;
+                }
+                this.zoom_at_cursor(
+                    2.0_f32.powf(scroll_lines * WHEEL_ZOOM_STEP),
+                    event.position,
+                    cx,
+                );
+                cx.stop_propagation();
+            }))
             .on_scroll(cx.listener(|this: &mut Self, _: &ScrollEvent, window, cx| {
                 if let Some(viewport) = this.current_viewport() {
                     this.update_viewport(viewport, window, cx);
@@ -1156,11 +1222,24 @@ fn tile_bounds(frame: &PageFrame, tile: &crate::page_view::TileImage, zoom: f32,
         px((frame.rect.origin.x + tile.rect.origin.x) * zoom + inset),
         px((frame.rect.origin.y + tile.rect.origin.y) * zoom),
     );
+    // Adjacent tiles are snapped to device pixels independently, so their
+    // shared edge can round to different positions. Overlap interior edges
+    // only; page edges stay exact.
+    let overlap_x = if tile.rect.origin.x + tile.rect.size.width < frame.rect.size.width {
+        TILE_SEAM_OVERLAP_PX
+    } else {
+        0.0
+    };
+    let overlap_y = if tile.rect.origin.y + tile.rect.size.height < frame.rect.size.height {
+        TILE_SEAM_OVERLAP_PX
+    } else {
+        0.0
+    };
     Bounds::new(
         origin,
         size(
-            px(tile.rect.size.width * zoom),
-            px(tile.rect.size.height * zoom),
+            px(tile.rect.size.width * zoom + overlap_x),
+            px(tile.rect.size.height * zoom + overlap_y),
         ),
     )
 }

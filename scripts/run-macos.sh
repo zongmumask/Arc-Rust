@@ -9,8 +9,9 @@ cargo build -p arc-pdf-app
 APP="target/debug/Arc PDF.app"
 CONTENTS="$APP/Contents"
 mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources"
-rm -f "$CONTENTS/MacOS/arc-pdf-app"
-cp target/debug/arc-pdf-app "$CONTENTS/MacOS/arc-pdf-app"
+# Overwrite in place. Using rm here can send the running bundle executable to
+# the Trash on some macOS setups.
+cp -f target/debug/arc-pdf-app "$CONTENTS/MacOS/arc-pdf-app"
 cp assets/AppIcon.icns "$CONTENTS/Resources/AppIcon.icns"
 cat > "$CONTENTS/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

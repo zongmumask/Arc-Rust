@@ -245,12 +245,30 @@ impl LibraryWindow {
     fn open_document(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.sort_menu_open = false;
         self.add_document(path.clone());
-        let options = pdf_window_options(cx);
-        cx.open_window(options, |_window, cx| {
-            cx.new(|cx| PdfWindow::new(path.clone(), cx))
+        let current_window = window.window_handle();
+        cx.spawn(async move |_, cx| {
+            // Match the Open button: create the PDF window before closing the
+            // Library, and do both outside the click event's synchronous
+            // dispatch. Closing an NSWindow from inside a mouse listener can
+            // re-enter AppKit teardown and crash the app.
+            let opened = cx.update(|app| {
+                let options = pdf_window_options(app);
+                app.open_window(options, |_window, cx| {
+                    cx.new(|cx| PdfWindow::new(path.clone(), cx))
+                })
+                .is_ok()
+            });
+            if !opened {
+                return Ok::<(), gpui::private::anyhow::Error>(());
+            }
+            cx.update(|app| {
+                let _ = current_window.update(app, |_, window, _| {
+                    crate::native_window::native_close(window);
+                });
+            });
+            Ok::<(), gpui::private::anyhow::Error>(())
         })
-        .ok();
-        crate::native_window::native_close(window);
+        .detach();
     }
 
     fn is_dark(&self) -> bool {
