@@ -203,6 +203,11 @@ impl NavigationPanelController {
             cx.notify();
         }));
         self.ensure_visible_thumbnail(self.current_page, cx);
+        self.outline_loaded = false;
+        self.outline.clear();
+        if self.selected == NavigationPanel::Outline {
+            self.select_panel(NavigationPanel::Outline, cx);
+        }
         cx.notify();
     }
 
@@ -238,7 +243,7 @@ impl NavigationPanelController {
         cx.notify();
     }
 
-    fn render_panel_content(&self, cx: &Context<Self>, width: Pixels, colors: &NavColors) -> AnyElement {
+    fn render_panel_content(&mut self, cx: &mut Context<Self>, width: Pixels, colors: &NavColors) -> AnyElement {
         match self.selected {
             NavigationPanel::Thumbnail => {
                 let width = (width.as_f32() - 20.0).max(40.0);
@@ -268,7 +273,7 @@ impl NavigationPanelController {
                     colors,
                     cx,
                 ))
-                .child(self.outline.render(cx, self.outline_query.as_str(), colors))
+                .child(self.outline.render(cx, self.outline_query.as_str(), colors, &self.focus))
                 .into_any_element(),
             NavigationPanel::Bookmark => div()
                 .size_full()
