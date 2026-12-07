@@ -1,4 +1,4 @@
-use arc_pdf_ui::{pdf_window_options, CancelTool, PdfWindow, Save};
+use arc_pdf_ui::{pdf_window_options, CancelTool, PdfWindow, Redo, Save, Undo};
 use gpui::*;
 use std::path::PathBuf;
 
@@ -18,13 +18,15 @@ fn main() {
         arc_pdf_ui::set_dock_icon();
         // Global PDF actions: key bindings dispatch into PdfWindow's
         // on_action listeners; the window key handler remains a fallback.
-        let save_key = if cfg!(target_os = "macos") {
-            "cmd-s"
+        let (save_key, undo_key, redo_key) = if cfg!(target_os = "macos") {
+            ("cmd-s", "cmd-z", "cmd-shift-z")
         } else {
-            "ctrl-s"
+            ("ctrl-s", "ctrl-z", "ctrl-shift-z")
         };
         cx.bind_keys([
             KeyBinding::new(save_key, Save, None),
+            KeyBinding::new(undo_key, Undo, Some("pdf")),
+            KeyBinding::new(redo_key, Redo, Some("pdf")),
             KeyBinding::new("escape", CancelTool, Some("pdf")),
         ]);
         cx.on_window_closed(|cx, _| {

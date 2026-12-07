@@ -1,4 +1,4 @@
-//! Left navigation panel: Swift `PDFNavigationPanelController` equivalent.
+//! Left navigation panel: Swift `PDFNavigationPanelState` equivalent.
 
 mod bookmark;
 mod annotations;
@@ -8,5 +8,5 @@ mod panel;
 mod search;
 mod thumbnail;
 
-pub use panel::{NavigationEvent, NavigationPanel, NavigationPanelController};
+pub use panel::{NavigationEvent, NavigationPanel, NavigationPanelState};
 pub(crate) use panel::NavColors;

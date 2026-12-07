@@ -11,7 +11,7 @@ pub use actor::edit::{EditCommand, EditSnapshot, MarkupEdit, TextEdit, Watermark
 pub use actor::message::LayerSnapshot;
 pub use actor::session::WatermarkSession;
 pub use actor::types::{SaveReport, UndoStatus};
-pub use controller::PdfViewController;
+pub use controller::ReadingController;
 pub use cache::{DecodeResult, PreviewCache, PreviewKey};
 pub use geometry::{page_frame, preview_scale, strictly_visible_pages, visible_pages, BOTTOM_INSET_PT, PAGE_MARGIN_PT, TILE_SIZE_PT, PageFrame};
 pub use pdfium_gate::PdfiumGate;

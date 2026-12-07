@@ -8,7 +8,7 @@
 use arc_pdf_core::{ContentGeneration, DocumentId, PageId, Rect, Size as PdfSize};
 use arc_pdf_engine::Raster;
 use arc_pdf_render::{Priority, RenderFlags, RenderKey, ScaleBucket, TileCoord, TileGrid, Viewport};
-use arc_pdf_viewer::{PdfiumActor, RenderGuard, RenderScope, TILE_SIZE_PT};
+use arc_pdf_runtime::{PdfiumActor, RenderGuard, RenderScope, TILE_SIZE_PT};
 use gpui::{AppContext, Context, RenderImage, Window};
 use std::collections::HashMap;
 use std::sync::Arc;

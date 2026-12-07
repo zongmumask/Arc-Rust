@@ -3,7 +3,7 @@
 use super::{NavColors, NavigationEvent};
 use arc_pdf_core::{DocumentId, PageId};
 use arc_pdf_render::{Priority, RenderFlags, RenderKey, RenderRole, ScaleBucket, TileCoord};
-use arc_pdf_viewer::{PdfiumActor, RenderGuard, RenderScope};
+use arc_pdf_runtime::{PdfiumActor, RenderGuard, RenderScope};
 use gpui::{
     div, img, px, AppContext, Context, ImageSource, InteractiveElement, IntoElement, ObjectFit,
     ParentElement, StatefulInteractiveElement, Styled, StyledImage,
@@ -18,7 +18,7 @@ pub(crate) struct Thumbnail {
 }
 
 
-impl super::NavigationPanelController {
+impl super::NavigationPanelState {
     pub(crate) fn ensure_visible_thumbnail(&mut self, index: usize, cx: &mut Context<Self>) {
         if index >= self.thumbnails.len() {
             return;

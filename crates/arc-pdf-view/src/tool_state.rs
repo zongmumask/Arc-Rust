@@ -5,7 +5,7 @@
 //! only; PDFium work stays behind the actor using send-safe snapshots.
 
 use arc_pdf_core::PageId;
-use arc_pdf_viewer::EditCommand;
+use arc_pdf_runtime::EditCommand;
 
 /// Swift `ArcPDFKit.WorkMode` raw values (§5.8 of the migration spec).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -176,7 +176,7 @@ mod tests {
     use arc_pdf_core::{Size, WatermarkDefinition};
 
     fn add_command(id: &str) -> EditCommand {
-        EditCommand::AddWatermark(Box::new(arc_pdf_viewer::WatermarkEdit {
+        EditCommand::AddWatermark(Box::new(arc_pdf_runtime::WatermarkEdit {
             page: PageId(0),
             definition: WatermarkDefinition {
                 id: id.to_string(),

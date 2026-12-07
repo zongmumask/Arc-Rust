@@ -6,7 +6,7 @@
 use gpui::Window;
 
 #[cfg(target_os = "macos")]
-pub(crate) fn native_close(window: &Window) {
+pub fn native_close(window: &Window) {
     use objc2::msg_send;
     use objc2::runtime::AnyObject;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -25,6 +25,6 @@ pub(crate) fn native_close(window: &Window) {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn native_close(window: &Window) {
+pub fn native_close(window: &Window) {
     window.remove_window();
 }

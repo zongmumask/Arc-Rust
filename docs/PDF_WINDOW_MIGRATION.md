@@ -25,7 +25,7 @@
   - `tool_state.rs`：P3 Tool/Session 纯状态机（六个 Swift work mode、单一活动 session、
     `switch_tool` 顺序与 ESC 语义）。
   - `annotation_layer.rs`：批注稳定身份、subtype+生命周期表示选择与幂等 layer key。
-- `crates/arc-pdf-viewer/src/`：阅读管线，按职责拆分：
+- `crates/arc-pdf-runtime/src/`：阅读管线，按职责拆分：
   - `actor.rs` + `actor/{guard,message,types,worker}.rs`：专用线程 PDFium actor、请求消息、可见性守卫。
   - `actor/{edit,session}.rs`：send-safe 编辑快照与四阶段提交会话；
     `controller` 仅消费快照，裸 PDFium 句柄留在 worker。
@@ -56,7 +56,7 @@
 
 ## 5. 左侧 Navigation 迁移（阅读优先）
 
-Swift `PDFSidebarPanelController` / `PDFNavigationPanelController` 的子面板按 `PDFNavigationType` 顺序迁移：
+Swift `PDFSidebarPanelController` / `PDFNavigationPanelState` 的子面板按 `PDFNavigationType` 顺序迁移：
 
 - `Thumbnail`：首个实现面板。单列缩略图列表，按页面尺寸计算行高；当前页跟随 `PdfView` 的严格可见页 (`VisiblePageChanged`)；点击缩略图通过 `NavigationEvent::SelectPage` 调用 `PdfView::go_to_page`。缩略图统一 2× 渲染，状态在 `navigation/panel.rs` 的 `Thumbnail`，随 panel 生命周期释放。
 - `Outline`：PDF outline 树（send-safe `OutlineNode`），缩进展示，点击按 destination y 跳转到页面。
@@ -66,4 +66,4 @@ Swift `PDFSidebarPanelController` / `PDFNavigationPanelController` 的子面板�
   `NavigationEvent::SelectAnnotation` 携带稳定身份，批注编辑仍未迁移。
 - `Search`：逐页文本搜索（`TextPage::find`），显示页码与命中片段；点击跳转到命中 rect；输入采用键盘事件追加/退格，未做中文输入法/组合编辑。
 
-Rust 对应：`crates/arc-pdf-view/src/navigation/{mod,panel}.rs`。`PdfWindow` 左栏展开时挂载 `NavigationPanelController` entity，并在文档打开后同步页数与当前页。
+Rust 对应：`crates/arc-pdf-view/src/navigation/{mod,panel}.rs`。`PdfWindow` 左栏展开时挂载 `NavigationPanelState` entity，并在文档打开后同步页数与当前页。

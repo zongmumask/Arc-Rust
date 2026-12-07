@@ -24,7 +24,7 @@ struct Frame {
     height: f64,
 }
 
-struct GlassView {
+struct SidebarView {
     view: *mut AnyObject,
     frame: Frame,
     hidden: bool,
@@ -34,7 +34,7 @@ struct GlassView {
 /// Owns the native glass view; dropped with the LibraryWindow entity.
 #[derive(Default)]
 pub struct NativeSidebarGlass {
-    slot: RefCell<Option<GlassView>>,
+    slot: RefCell<Option<SidebarView>>,
 }
 
 impl NativeSidebarGlass {
@@ -84,7 +84,7 @@ impl NativeSidebarGlass {
                 let _: () =
                     msg_send![parent, addSubview:view positioned:-1isize relativeTo:gpui_view];
                 window.present_next_frame_in_transaction();
-                *slot = Some(GlassView {
+                *slot = Some(SidebarView {
                     view,
                     frame,
                     hidden: false,
@@ -127,7 +127,7 @@ impl NativeSidebarGlass {
     }
 }
 
-impl Drop for GlassView {
+impl Drop for SidebarView {
     fn drop(&mut self) {
         unsafe {
             let _: () = msg_send![self.view, removeFromSuperview];

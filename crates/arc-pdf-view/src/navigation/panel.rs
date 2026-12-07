@@ -4,7 +4,7 @@
 //! and Search are backed by send-safe snapshots from the PDFium actor.
 
 use crate::pdf_view::VisiblePageChanged;
-use arc_pdf_viewer::PdfiumActor;
+use arc_pdf_runtime::PdfiumActor;
 use gpui::{
     div, px, svg, AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollHandle,
@@ -123,7 +123,7 @@ pub enum NavigationEvent {
     SearchHighlight { page: usize, rect: arc_pdf_core::Rect },
 }
 
-pub struct NavigationPanelController {
+pub struct NavigationPanelState {
     pub(crate) selected: NavigationPanel,
     pub(crate) page_count: usize,
     pub(crate) current_page: usize,
@@ -137,7 +137,7 @@ pub struct NavigationPanelController {
     pub(crate) outline: super::outline::OutlinePanel,
     pub(crate) user_bookmarks: Vec<arc_pdf_engine::UserBookmark>,
     pub(crate) bookmarks_loaded: bool,
-    pub(crate) layers: Vec<arc_pdf_viewer::LayerSnapshot>,
+    pub(crate) layers: Vec<arc_pdf_runtime::LayerSnapshot>,
     pub(crate) layers_loaded: bool,
     pub(crate) annotations: Vec<arc_pdf_engine::AnnotationSnapshot>,
     pub(crate) annotations_loaded: bool,
@@ -150,7 +150,7 @@ pub struct NavigationPanelController {
     pub(crate) outline_loaded: bool,
 }
 
-impl NavigationPanelController {
+impl NavigationPanelState {
     pub fn new(actor: PdfiumActor, cx: &mut Context<Self>) -> Self {
         Self {
             selected: NavigationPanel::Thumbnail,
@@ -407,15 +407,15 @@ impl Render for NavTooltip {
     }
 }
 
-impl EventEmitter<NavigationEvent> for NavigationPanelController {}
+impl EventEmitter<NavigationEvent> for NavigationPanelState {}
 
-impl Focusable for NavigationPanelController {
+impl Focusable for NavigationPanelState {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus.clone()
     }
 }
 
-impl Render for NavigationPanelController {
+impl Render for NavigationPanelState {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = self.sidebar_width;
         let colors = NavColors::new(matches!(

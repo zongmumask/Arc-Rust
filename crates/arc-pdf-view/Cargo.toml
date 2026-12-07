@@ -4,13 +4,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
+description = "GPUI view layer: PDF scrolling, selection, annotation layers and tools"
 
 [dependencies]
 arc-pdf-core = { path = "../arc-pdf-core" }
 arc-pdf-log = { path = "../arc-pdf-log" }
 arc-pdf-engine = { path = "../arc-pdf-engine" }
 arc-pdf-render = { path = "../arc-pdf-render" }
-arc-pdf-viewer = { path = "../arc-pdf-viewer" }
+arc-pdf-runtime = { path = "../arc-pdf-runtime" }
 gpui = { path = "../../vendor/zed/crates/gpui" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 

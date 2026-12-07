@@ -146,7 +146,7 @@ mod tests {
     fn save_failure_is_reported_without_overwriting_destination() {
         let runtime = crate::PdfiumRuntime::init();
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../artifacts/test-fixtures/smoke.pdf");
+            .join("../../tests/fixtures/smoke.pdf");
         let doc = runtime.open_document(&fixture).expect("open fixture");
         let dir = tempfile::tempdir().expect("temp dir");
         let dir = dir.path();

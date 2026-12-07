@@ -77,14 +77,14 @@ full Swift P3 surface (see Known boundaries).
 export PATH="$HOME/.cargo/bin:$PATH"
 scripts/check.sh
 cargo test -p arc-pdf-view page_view::tests::generation_mismatch_drops_stale_pixels --locked
-cargo test -p arc-pdf-viewer cache --locked
-cargo test -p arc-pdf-viewer actor::tests::actor_boundary_snapshots_are_send --locked
+cargo test -p arc-pdf-runtime cache --locked
+cargo test -p arc-pdf-runtime actor::tests::actor_boundary_snapshots_are_send --locked
 cargo test -p arc-pdf-view tool_state --locked
 cargo test -p arc-pdf-view annotation_layer --locked
 cargo test -p arc-pdf-engine annotation_render_appearance --locked
 cargo test -p arc-pdf-core --locked
 cargo test -p arc-pdf-engine --locked p3_text_edit_extract_mutate_writeback_and_reopen_round_trip -- --test-threads=1
-cargo test -p arc-pdf-viewer --locked text_edit_inverse
+cargo test -p arc-pdf-runtime --locked text_edit_inverse
 cargo test -p arc-pdf-view --locked text_edit_session
 ```
 
@@ -153,7 +153,7 @@ cargo test -p arc-pdf-view --locked text_edit_session
 - The text-edit UI currently edits the first glyph of the current page's
   first text object; it is a vertical slice proving the commit/save/undo
   chain, not the full Swift text editor.
-- The `PdfViewController` pipeline under `arc-pdf-viewer/controller` shares the
+- The `ReadingController` pipeline under `arc-pdf-runtime/controller` shares the
   same `PreviewCache` implementation; the active GPUI window uses
   `arc-pdf-view::{PdfView, PageView}`.
 - Full GPUI actor runtime tests remain blocked by the unvendored

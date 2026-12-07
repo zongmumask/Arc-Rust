@@ -109,4 +109,8 @@ pub struct EditSnapshot {
     pub content_generation: arc_pdf_core::ContentGeneration,
     pub annotation_count: usize,
     pub watermark_guids: Vec<String>,
+    /// History availability for the per-document UndoManager, mirroring Swift's
+    /// `canUndo` / `canRedo` menu validation.
+    pub can_undo: bool,
+    pub can_redo: bool,
 }

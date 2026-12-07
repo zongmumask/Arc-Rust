@@ -25,7 +25,7 @@ the artifact, process-wide executor, representative core-extension calls from Ru
    - annotation/form/layer/watermark wrappers exercised against a real PDF
 5. **Executors** — process-global reentrant serial boundary tests in
    `arc-pdf-engine/src/serial.rs`; the single FIFO PDFium actor in
-   `arc-pdf-viewer/src/actor.rs`.
+   `arc-pdf-runtime/src/actor.rs`.
 
 ## Run locally
 

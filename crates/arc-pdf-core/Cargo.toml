@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
+description = "GPUI-free, PDFium-free core value types for the Arc PDF reader"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
