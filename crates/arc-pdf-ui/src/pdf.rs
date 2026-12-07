@@ -17,8 +17,9 @@ const PDF_INSPECTOR_MAX: Pixels = px(400.);
 const PDF_SIDEBAR_WIDTH: Pixels = px(250.);
 const PDF_INSPECTOR_WIDTH: Pixels = px(250.);
 const PDF_CENTER_MIN: Pixels = px(400.);
+use crate::text_markup_panel::{MarkupRequested, TextMarkupPanel};
 use arc_pdf_view::{
-    AnnotationSelected, NavigationPanelController, PdfView, ToolKind, WorkMode,
+    AnnotationSelected, NavigationPanelController, PdfView, SelectionChanged, ToolKind, WorkMode,
 };
 use arc_pdf_viewer::PdfiumActor;
 use gpui::prelude::*;
@@ -73,6 +74,8 @@ pub struct PdfWindow {
     text_session: Option<arc_pdf_view::TextEditSession>,
     /// Session id registered with the actor when the text session began.
     text_session_id: Option<u64>,
+    /// Anchored panel shown after a text selection gesture completes.
+    markup_panel: Entity<TextMarkupPanel>,
 }
 
 impl PdfWindow {
@@ -83,6 +86,26 @@ impl PdfWindow {
         cx.subscribe(&reader, |this, _, event: &AnnotationSelected, cx| {
             this.selected_annotation = Some(event.0);
             cx.notify();
+        })
+        .detach();
+        let markup_panel = cx.new(|_| TextMarkupPanel::new());
+        cx.subscribe(&reader, |this, _, event: &SelectionChanged, cx| {
+            this.markup_panel.update(cx, |panel, cx| {
+                panel.update_selection(event.selection.clone(), event.bounds, cx);
+            });
+        })
+        .detach();
+        cx.subscribe(&markup_panel, |this, _, event: &MarkupRequested, cx| {
+            this.reader.update(cx, |reader, cx| {
+                reader.create_markup(
+                    &event.selection,
+                    arc_pdf_core::MarkupStyle {
+                        subtype: event.subtype,
+                        color: arc_pdf_core::MarkupStyle::default().color,
+                    },
+                    cx,
+                );
+            });
         })
         .detach();
         reader.update(cx, |reader, cx| reader.observe_navigation(&navigation, cx));
@@ -120,6 +143,7 @@ impl PdfWindow {
             selected_annotation: None,
             text_session: None,
             text_session_id: None,
+            markup_panel,
         }
     }
 
@@ -322,7 +346,12 @@ impl PdfWindow {
         let reader = self.reader.clone();
         let (receipt, sessions) =
             reader.update(cx, |reader, _| reader.switch_tool(mode, tool));
-        let _ = receipt; // alignment/panel/selection are UI-only in this slice.
+        if receipt.dismiss_panel || receipt.clear_selection {
+            reader.update(cx, |reader, cx| reader.clear_selection(cx));
+            self.markup_panel.update(cx, |panel, cx| {
+                panel.update_selection(None, None, cx);
+            });
+        }
         let actor = self.actor.clone();
         let reader_weak = reader.downgrade();
         cx.spawn_in(window, async move |this, cx| {
@@ -357,7 +386,7 @@ impl PdfWindow {
     }
 
     fn set_markup_tool(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.switch_tool(WorkMode::Markup, ToolKind::Read, window, cx);
+        self.switch_tool(WorkMode::Markup, ToolKind::TextSelect, window, cx);
     }
 
     fn set_fillsign_tool(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -918,11 +947,13 @@ impl Render for PdfWindow {
                     .child(
                         div()
                             .id("pdf-center")
+                            .relative()
                             .flex_1()
                             .h_full()
                             .min_w(PDF_CENTER_MIN)
                             .child(reader)
-                            .children(self.text_edit_panel(cx)),
+                            .children(self.text_edit_panel(cx))
+                            .child(self.markup_panel.clone()),
                     )
                     .child(right)
                     .child(if self.sidebar_open && drag != Some(PaneDrag::Inspector) {

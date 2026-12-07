@@ -7,7 +7,7 @@ mod geometry;
 mod pdfium_gate;
 
 pub use actor::{DocumentInfo, PdfiumActor, RenderGuard, RenderScope};
-pub use actor::edit::{EditCommand, EditSnapshot, TextEdit, WatermarkEdit};
+pub use actor::edit::{EditCommand, EditSnapshot, MarkupEdit, TextEdit, WatermarkEdit};
 pub use actor::message::LayerSnapshot;
 pub use actor::session::WatermarkSession;
 pub use actor::types::{SaveReport, UndoStatus};

@@ -3,7 +3,7 @@
 //! No PDFium handle appears in this module. The worker receives snapshots,
 //! applies them on its owned document, and returns snapshots or plain results.
 
-use arc_pdf_core::{PageId, TextModel};
+use arc_pdf_core::{MarkupStyle, PageId, Rect, TextModel};
 
 /// Snapshot of a text watermark to add, with its stable GUID.
 #[derive(Clone, Debug, PartialEq)]
@@ -84,6 +84,21 @@ impl EditCommand {
                 after: edit.before.clone(),
             })),
         }
+    }
+}
+
+/// Send-safe request to create one text markup annotation. Quads are page-view
+/// space line boxes; the worker converts them to PDF user space.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarkupEdit {
+    pub page: PageId,
+    pub style: MarkupStyle,
+    pub quads: Vec<Rect>,
+}
+
+impl MarkupEdit {
+    pub fn is_empty(&self) -> bool {
+        self.quads.is_empty()
     }
 }
 

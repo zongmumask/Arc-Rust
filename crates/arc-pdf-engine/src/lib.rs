@@ -17,6 +17,7 @@ mod editor;
 mod error;
 mod form;
 mod layer;
+mod markup;
 mod ocr;
 mod page;
 mod page_link;
@@ -37,7 +38,7 @@ pub use annotation::{
 };
 pub use bookmark::{Bookmark, Destination};
 pub use document::Document;
-pub use commands::{with_current_document, WatermarkSnapshot};
+pub use commands::{current_document, with_current_document, WatermarkSnapshot};
 pub use edit::{apply_watermark, remove_watermark};
 pub use editor::{DirtyState, DocumentEditor, PendingSession, SaveOutcome};
 pub use error::{EngineError, Result};
@@ -45,6 +46,7 @@ pub use session::{CommitData, CommitGate, CommitPayload, DeferredSession, PdfSes
 pub use undo::{Command, UndoStack};
 pub use form::FormHandler;
 pub use layer::{Layer, LayerManager};
+pub use markup::{create_text_markup, remove_text_markup};
 pub use ocr::{OcrRecognizer, OcrText, OcrTextBox, OcrTextSourceKind};
 pub use page::Page;
 pub use page_link::PageLink;
@@ -554,6 +556,38 @@ mod tests {
             let restored = extract_text_model(&page).expect("extract after redo");
             assert_eq!(restored.characters[0].char_code, replacement);
         }
+    }
+
+    #[test]
+    fn text_selection_hit_test_and_markup_round_trip() {
+        let runtime = PdfiumRuntime::init();
+        let doc = runtime
+            .open_document(&fixture())
+            .unwrap_or_else(|e| panic!("open fixture: {e}"));
+        let page = doc.page(PageId(0)).expect("load page");
+        let text = page.text_page().expect("load text page");
+        assert!(text.char_count() > 0, "fixture has selectable text");
+
+        let first = text.char_box(0).expect("first char box");
+        let x = (first.origin.x + first.size.width * 0.5) as f64;
+        let y = (first.origin.y + first.size.height * 0.5) as f64;
+        let index = text.char_index_at(x, y, 4.0, 4.0);
+        assert!(index.is_some(), "character hit test should find the first char");
+
+        let count = text.char_count().min(5);
+        let selection = text.selection_snapshot(0, count, 9).expect("selection snapshot");
+        assert_eq!(selection.generation, 9);
+        assert_eq!(selection.count, count);
+        assert!(!selection.rects.is_empty(), "selection has line boxes");
+        assert!(!selection.text.is_empty(), "selection carries text snapshot");
+
+        let before = page.annotations().len();
+        let created = create_text_markup(&page, arc_pdf_core::MarkupStyle::default(), &selection.rects)
+            .expect("create markup");
+        assert!(created < page.annotations().len(), "annotation was appended");
+        assert_eq!(page.annotations().len(), before + 1);
+        remove_text_markup(&page, created).expect("remove markup");
+        assert_eq!(page.annotations().len(), before, "undo replay removed the annotation");
     }
 
     #[derive(Debug)]

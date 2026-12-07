@@ -7,11 +7,11 @@
 use super::edit::EditSnapshot;
 use super::guard::RenderGuard;
 use super::message::{LayerSnapshot, Request};
-use super::session::{commands_for, WatermarkSession};
+use super::session::{commands_for, markup_commands, WatermarkSession};
 use super::types::{ActorError, DocumentInfo, SaveReport, UndoStatus};
 use crate::pdfium_gate::PdfiumGate;
-use arc_pdf_core::PageId;
-use arc_pdf_engine::{Document, DocumentEditor, PendingSession};
+use arc_pdf_core::{PageId, TextSelection};
+use arc_pdf_engine::{create_text_markup, Document, DocumentEditor, PendingSession};
 use futures::StreamExt;
 use std::path::PathBuf;
 
@@ -174,6 +174,87 @@ fn handle(
                         })?);
                     }
                     Ok(hits)
+                });
+            let _ = reply.send(result);
+        }
+        Request::HitTestText {
+            page,
+            point,
+            reply,
+        } => {
+            let result: std::result::Result<Option<usize>, ActorError> = doc
+                .as_ref()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|document| {
+                    let handle = document
+                        .page(page)
+                        .map_err(|error| ActorError::Engine(error.to_string()))?;
+                    let text = handle
+                        .text_page()
+                        .map_err(|error| ActorError::Engine(error.to_string()))?;
+                    let height = handle
+                        .size()
+                        .map_err(|error| ActorError::Engine(error.to_string()))?
+                        .height;
+                    Ok(text.char_index_at(
+                        point.x as f64,
+                        (height - point.y) as f64,
+                        6.0,
+                        6.0,
+                    ))
+                });
+            let _ = reply.send(result);
+        }
+        Request::SelectText {
+            page,
+            start,
+            end,
+            generation,
+            word,
+            reply,
+        } => {
+            let result: std::result::Result<Option<TextSelection>, ActorError> = doc
+                .as_ref()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|document| {
+                    let handle = document
+                        .page(page)
+                        .map_err(|error| ActorError::Engine(error.to_string()))?;
+                    let text = handle
+                        .text_page()
+                        .map_err(|error| ActorError::Engine(error.to_string()))?;
+                    let range = if word {
+                        let (a, b) = text.word_range(start);
+                        TextSelection::from_indices(page, a, b, generation)
+                    } else {
+                        TextSelection::from_indices(page, start, end, generation)
+                    };
+                    text.selection_snapshot(range.start, range.count, generation)
+                        .map(Some)
+                        .map_err(|error| ActorError::Engine(error.to_string()))
+                });
+            let _ = reply.send(result);
+        }
+        Request::CreateMarkup { edit, reply } => {
+            let result: std::result::Result<Option<usize>, ActorError> = editor
+                .as_mut()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    if edit.is_empty() {
+                        return Ok(None);
+                    }
+                    let index = {
+                        let document = editor.document();
+                        let page = document
+                            .page(edit.page)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?;
+                        create_text_markup(&page, edit.style, &edit.quads)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?
+                    };
+                    let (undo, redo) = markup_commands(&edit, index);
+                    editor.register_undo(undo, redo);
+                    editor.mark_annotation_dirty(edit.page.0);
+                    Ok(Some(index))
                 });
             let _ = reply.send(result);
         }

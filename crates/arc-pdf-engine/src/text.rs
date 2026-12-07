@@ -3,7 +3,7 @@
 use super::Page;
 use super::{serial, wide};
 use super::{EngineError, Result};
-use arc_pdf_core::Rect;
+use arc_pdf_core::{Rect, TextSelection};
 use arc_pdfium_sys as sys;
 use std::ptr::NonNull;
 
@@ -82,6 +82,76 @@ impl<'page> TextPage<'page> {
             (right - left) as f32,
             (top - bottom) as f32,
         ))
+    }
+
+    /// Character index at a PDF user-space point, with hit tolerance in
+    /// points. `-1` means no text nearby; `-3` means an engine error.
+    pub fn char_index_at(&self, x: f64, y: f64, tolerance_x: f64, tolerance_y: f64) -> Option<usize> {
+        let index = serial::with_pdfium(|| unsafe {
+            sys::FPDFText_GetCharIndexAtPos(
+                self.handle.as_ptr(),
+                x,
+                y,
+                tolerance_x,
+                tolerance_y,
+            )
+        });
+        (index >= 0).then_some(index as usize)
+    }
+
+    /// Character range of the word containing `index`, used by double-click.
+    pub fn word_range(&self, index: usize) -> (usize, usize) {
+        let count = self.char_count();
+        if count == 0 {
+            return (0, 0);
+        }
+        let index = index.min(count - 1);
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        if !self.unicode_at(index).is_some_and(is_word) {
+            return (index, index + 1);
+        }
+        let mut start = index;
+        while start > 0 && self.unicode_at(start - 1).is_some_and(is_word) {
+            start -= 1;
+        }
+        let mut end = index + 1;
+        while end < count && self.unicode_at(end).is_some_and(is_word) {
+            end += 1;
+        }
+        (start, end)
+    }
+
+    /// Immutable selection snapshot. Line boxes are converted from PDF's
+    /// bottom-left origin to the reader's top-left page space.
+    pub fn selection_snapshot(
+        &self,
+        start: usize,
+        count: usize,
+        generation: u64,
+    ) -> Result<TextSelection> {
+        if count == 0 {
+            return Ok(TextSelection::from_indices(self._page.id(), start, start, generation));
+        }
+        let page_height = self._page.size()?.height;
+        let mut rects = Vec::new();
+        for index in 0..self.rect_count(start, count) {
+            if let Some(rect) = self.rect_at(index) {
+                rects.push(Rect::new(
+                    rect.origin.x,
+                    page_height - rect.origin.y - rect.size.height,
+                    rect.size.width,
+                    rect.size.height,
+                ));
+            }
+        }
+        Ok(TextSelection {
+            page: self._page.id(),
+            start,
+            count,
+            text: self.text(start, count)?,
+            rects,
+            generation,
+        })
     }
 
     pub fn rect_count(&self, start: usize, count: usize) -> usize {
