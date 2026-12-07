@@ -405,6 +405,23 @@ impl Interactivity {
         self.on_scroll(listener);
     }
 
+    /// Bind the given callback to scroll events during the capture phase.
+    ///
+    /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
+    pub fn capture_scroll(
+        &mut self,
+        listener: impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static,
+    ) {
+        self.scroll_listeners
+            .push(Box::new(move |event, phase, _hitbox, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    (listener)(event, window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }));
+    }
+
     /// Bind the given callback to pinch gesture events during the bubble phase.
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
@@ -1118,6 +1135,18 @@ pub trait InteractiveElement: Sized {
         listener: impl Fn(&BackGestureEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.interactivity().on_back_gesture(listener);
+        self
+    }
+
+    /// Bind the given callback to scroll events during the capture phase.
+    /// The fluent API equivalent to [`Interactivity::capture_scroll`].
+    ///
+    /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
+    fn capture_scroll(
+        mut self,
+        listener: impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.interactivity().capture_scroll(listener);
         self
     }
 
