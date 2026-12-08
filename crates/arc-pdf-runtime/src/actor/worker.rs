@@ -8,14 +8,15 @@ use super::edit::EditSnapshot;
 use super::guard::RenderGuard;
 use super::message::{LayerSnapshot, Request};
 use super::session::{
-    annotation_commands, annotation_removal_commands, commands_for, markup_commands,
-    WatermarkSession,
+    annotation_commands, annotation_removal_commands, commands_for, image_commands,
+    markup_commands, object_matrix_commands, reorder_commands, WatermarkSession,
 };
 use super::types::{ActorError, DocumentInfo, SaveReport, UndoStatus};
 use crate::pdfium_gate::PdfiumGate;
 use arc_pdf_core::{PageId, TextSelection};
 use arc_pdf_engine::{
-    annotation_edit_at, create_annotation, create_text_markup, remove_annotation, Document,
+    annotation_edit_at, create_annotation, create_image, create_text_markup, object_matrix,
+    paragraph_at, remove_annotation, remove_object, reorder_object, transform_object, Document,
     DocumentEditor, PendingSession,
 };
 use futures::StreamExt;
@@ -211,6 +212,19 @@ fn handle(
                 });
             let _ = reply.send(result);
         }
+        Request::ParagraphAt { page, point, reply } => {
+            let result: std::result::Result<Option<arc_pdf_engine::ParagraphSnapshot>, ActorError> =
+                doc.as_ref()
+                    .ok_or_else(|| ActorError::Engine("no document open".into()))
+                    .and_then(|document| {
+                        let handle = document
+                            .page(page)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?;
+                        paragraph_at(&handle, point)
+                            .map_err(|error| ActorError::Engine(error.to_string()))
+                    });
+            let _ = reply.send(result);
+        }
         Request::SelectText {
             page,
             start,
@@ -314,6 +328,106 @@ fn handle(
                     let (undo, redo) = annotation_removal_commands(page, index, &edit);
                     editor.register_undo(undo, redo);
                     editor.mark_annotation_dirty(page.0);
+                    Ok(true)
+                });
+            let _ = reply.send(result);
+        }
+        Request::CreateImage { edit, reply } => {
+            let result: std::result::Result<Option<usize>, ActorError> = editor
+                .as_mut()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    let index = {
+                        let document = editor.document();
+                        let page = document
+                            .page(edit.page)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?;
+                        create_image(&page, &edit)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?
+                    };
+                    let (undo, redo) = image_commands(&edit, index);
+                    editor.register_undo(undo, redo);
+                    editor.mark_content_dirty(edit.page.0);
+                    Ok(Some(index))
+                });
+            let _ = reply.send(result);
+        }
+        Request::SetObjectMatrix {
+            page,
+            index,
+            matrix,
+            reply,
+        } => {
+            let result: std::result::Result<bool, ActorError> = editor
+                .as_mut()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    let before = {
+                        let document = editor.document();
+                        let page_handle = document
+                            .page(page)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?;
+                        object_matrix(&page_handle, index)
+                    };
+                    let Some(before) = before else {
+                        return Ok(false);
+                    };
+                    {
+                        let document = editor.document();
+                        let page_handle = document
+                            .page(page)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?;
+                        transform_object(&page_handle, index, matrix)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?;
+                    }
+                    let (undo, redo) = object_matrix_commands(page, index, before, matrix);
+                    editor.register_undo(undo, redo);
+                    editor.mark_content_dirty(page.0);
+                    Ok(true)
+                });
+            let _ = reply.send(result);
+        }
+        Request::RemoveObject { edit, index, reply } => {
+            let result: std::result::Result<bool, ActorError> = editor
+                .as_mut()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    {
+                        let document = editor.document();
+                        let page = document
+                            .page(edit.page)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?;
+                        remove_object(&page, index)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?;
+                    }
+                    let (undo, redo) = image_commands(&edit, index);
+                    editor.register_undo(redo, undo);
+                    editor.mark_content_dirty(edit.page.0);
+                    Ok(true)
+                });
+            let _ = reply.send(result);
+        }
+        Request::ReorderObject {
+            page,
+            from,
+            to,
+            reply,
+        } => {
+            let result: std::result::Result<bool, ActorError> = editor
+                .as_mut()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    {
+                        let document = editor.document();
+                        let page_handle = document
+                            .page(page)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?;
+                        reorder_object(&page_handle, from, to)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?;
+                    }
+                    let (undo, redo) = reorder_commands(page, from, to);
+                    editor.register_undo(undo, redo);
+                    editor.mark_content_dirty(page.0);
                     Ok(true)
                 });
             let _ = reply.send(result);

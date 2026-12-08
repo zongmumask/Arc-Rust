@@ -16,6 +16,7 @@ pub enum AnnotationKind {
     Line,
     Arrow,
     Stamp,
+    Link,
 }
 
 impl AnnotationKind {
@@ -29,6 +30,7 @@ impl AnnotationKind {
             Self::Line => "Line",
             Self::Arrow => "Arrow",
             Self::Stamp => "Sticker",
+            Self::Link => "Link",
         }
     }
 }

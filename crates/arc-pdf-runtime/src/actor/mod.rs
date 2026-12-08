@@ -125,6 +125,19 @@ impl PdfiumActor {
         receiver
     }
 
+    /// Editable paragraph containing a top-left page point.
+    pub fn paragraph_at(
+        &self,
+        page: PageId,
+        point: Vec2,
+    ) -> oneshot::Receiver<Result<Option<arc_pdf_engine::ParagraphSnapshot>, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self
+            .sender
+            .unbounded_send(Request::ParagraphAt { page, point, reply });
+        receiver
+    }
+
     /// Immutable selection snapshot for a character range.
     pub fn select_text(
         &self,
@@ -176,6 +189,57 @@ impl PdfiumActor {
         let _ = self
             .sender
             .unbounded_send(Request::RemoveAnnotation { page, index, reply });
+        receiver
+    }
+
+    pub fn create_image(
+        &self,
+        edit: arc_pdf_engine::ImageEdit,
+    ) -> oneshot::Receiver<Result<Option<usize>, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::CreateImage { edit, reply });
+        receiver
+    }
+
+    pub fn set_object_matrix(
+        &self,
+        page: PageId,
+        index: usize,
+        matrix: arc_pdf_engine::ObjectMatrix,
+    ) -> oneshot::Receiver<Result<bool, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::SetObjectMatrix {
+            page,
+            index,
+            matrix,
+            reply,
+        });
+        receiver
+    }
+
+    pub fn remove_object(
+        &self,
+        edit: arc_pdf_engine::ImageEdit,
+        index: usize,
+    ) -> oneshot::Receiver<Result<bool, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::RemoveObject { edit, index, reply });
+        receiver
+    }
+
+    pub fn reorder_object(
+        &self,
+        page: PageId,
+        from: usize,
+        to: usize,
+    ) -> oneshot::Receiver<Result<bool, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::ReorderObject {
+            page,
+            from,
+            to,
+            reply,
+        });
         receiver
     }
 

@@ -23,6 +23,7 @@ pub fn create_annotation(page: &Page<'_>, edit: &AnnotationEdit) -> Result<usize
         AnnotationKind::Circle => AnnotationKindRaw::Circle,
         AnnotationKind::Line | AnnotationKind::Arrow => AnnotationKindRaw::Line,
         AnnotationKind::Stamp => AnnotationKindRaw::Stamp,
+        AnnotationKind::Link => AnnotationKindRaw::Link,
     };
 
     let left = edit.rect.origin.x;
@@ -209,6 +210,7 @@ pub fn annotation_edit_at(page: &Page<'_>, index: usize) -> Option<AnnotationEdi
         AnnotationSubtypeLocal::Square => AnnotationKind::Rectangle,
         AnnotationSubtypeLocal::Circle => AnnotationKind::Circle,
         AnnotationSubtypeLocal::Stamp => AnnotationKind::Stamp,
+        AnnotationSubtypeLocal::Link => AnnotationKind::Link,
         _ => return None,
     };
 
@@ -251,6 +253,7 @@ enum AnnotationKindRaw {
     Circle,
     Line,
     Stamp,
+    Link,
 }
 
 impl AnnotationKindRaw {
@@ -262,6 +265,7 @@ impl AnnotationKindRaw {
             Self::Circle => 6,
             Self::Line => 4,
             Self::Stamp => 13,
+            Self::Link => 2,
         }
     }
 }
@@ -275,11 +279,13 @@ enum AnnotationSubtypeLocal {
     Circle,
     Ink,
     Stamp,
+    Link,
 }
 
 impl AnnotationSubtypeLocal {
     fn from_raw(raw: i32) -> Self {
         match raw {
+            2 => Self::Link,
             1 => Self::Text,
             4 => Self::Line,
             5 => Self::Square,
@@ -378,6 +384,13 @@ fn appearance_stream(edit: &AnnotationEdit, rect: &sys::FS_RECTF, height: f32) -
             cy - 5.,
             1.6,
             10.
+        ),
+        AnnotationKind::Link => format!(
+            "q 0.20 0.45 0.95 RG {width:.2} w {:.2} {:.2} {:.2} {:.2} re S Q\n",
+            rect.left + 1.,
+            rect.bottom + 1.,
+            rect.right - rect.left - 2.,
+            rect.top - rect.bottom - 2.
         ),
         AnnotationKind::Stamp => format!(
             "q {r:.3} {g:.3} {b:.3} rg {:.2} {:.2} {:.2} {:.2} re f q 1 1 1 rg {:.2} {:.2} 2 2 re f {:.2} {:.2} 2 2 re f Q Q\n",

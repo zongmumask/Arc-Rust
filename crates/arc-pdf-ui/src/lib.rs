@@ -1,5 +1,6 @@
 //! Minimal GPUI views for the Arc PDF reader.
 
+mod edit_toolbar;
 mod library;
 mod markup_toolbar;
 mod menu;
@@ -15,13 +16,14 @@ mod window_icon;
 #[cfg(target_os = "macos")]
 pub use arc_pdf_platform::set_dock_icon;
 pub use library::{open_library_window, pdf_window_options, LibraryWindow};
+pub use edit_toolbar::{EditTool, EditToolSelected, EditToolbar};
 pub use markup_toolbar::{MarkupStampSelected, MarkupTool, MarkupToolSelected, MarkupToolbar};
 pub use menu::{bind_global_actions, set_menus};
 #[cfg(target_os = "linux")]
 pub use window_icon::window_icon;
 pub use pdf_window::{
     CancelTool, MarkupHighlight, MarkupNote, MarkupStrikeout, MarkupUnderline, PdfWindow, ReadTool,
-    Redo, Save, SaveStatus, TextTool, Undo, WatermarkTool,
+    EditMode, Redo, Save, SaveStatus, TextTool, Undo,
 };
 pub use recents::record as record_recent_document;
 pub use style::{LIBRARY_DEFAULT_SIZE, LIBRARY_MIN_SIZE};

@@ -5,8 +5,8 @@
 //! point; handlers live on `PdfWindow` / App-level `cx.on_action`.
 
 use crate::pdf_window::{
-    MarkupHighlight, MarkupNote, MarkupStrikeout, MarkupUnderline, PdfWindow, Redo, Save, Undo,
-    WatermarkTool,
+    EditMode, MarkupHighlight, MarkupNote, MarkupStrikeout, MarkupUnderline, PdfWindow, Redo, Save,
+    Undo,
 };
 use gpui::{App, Menu, MenuItem, OsAction};
 
@@ -172,7 +172,7 @@ fn menu_bar() -> Vec<Menu> {
                 MenuItem::action("Batch Processing…", BatchProcessing),
                 MenuItem::action("OCR…", OCR),
                 MenuItem::action("Merge…", Merge),
-                MenuItem::action("Watermark…", WatermarkTool),
+                MenuItem::action("Edit Mode", EditMode),
                 MenuItem::action("Export…", Export),
             ],
         ),

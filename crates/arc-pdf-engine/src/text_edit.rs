@@ -163,6 +163,256 @@ pub fn extract_text_model(page: &super::Page<'_>) -> Result<TextModel> {
     Ok(model)
 }
 
+/// One editable paragraph detected from page objects. `rect` is converted to
+/// top-left page space for the reader overlay.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParagraphSnapshot {
+    pub page: arc_pdf_core::PageId,
+    pub start: usize,
+    pub end: usize,
+    pub rect: Rect,
+    /// Character boxes in top-left page space, in reading order.
+    pub char_rects: Vec<Rect>,
+    pub text: String,
+}
+
+#[derive(Clone, Copy)]
+struct ParagraphObjectInfo {
+    handle: ext::FPDF_PAGEOBJECT,
+    bounds: Rect,
+    baseline: f32,
+    x: f32,
+    font_size: f32,
+    char_count: usize,
+}
+
+fn union_rect(a: Rect, b: Rect) -> Rect {
+    let left = a.origin.x.min(b.origin.x);
+    let top = a.origin.y.min(b.origin.y);
+    let right = (a.origin.x + a.size.width).max(b.origin.x + b.size.width);
+    let bottom = (a.origin.y + a.size.height).max(b.origin.y + b.size.height);
+    Rect::new(left, top, right - left, bottom - top)
+}
+
+fn expanded_rect(rect: Rect, margin: f32) -> Rect {
+    Rect::new(
+        rect.origin.x - margin,
+        rect.origin.y - margin,
+        rect.size.width + margin * 2.0,
+        rect.size.height + margin * 2.0,
+    )
+}
+
+fn rect_contains(rect: Rect, point: Vec2) -> bool {
+    point.x >= rect.origin.x
+        && point.x <= rect.origin.x + rect.size.width
+        && point.y >= rect.origin.y
+        && point.y <= rect.origin.y + rect.size.height
+}
+
+fn paragraph_geometry(
+    group: &[usize],
+    infos: &[ParagraphObjectInfo],
+) -> (Rect, Vec<Rect>) {
+    let mut bounds = Rect::default();
+    let mut char_rects = Vec::new();
+    for &index in group {
+        let info = &infos[index];
+        for char_index in 0..info.char_count {
+            let rect = rect_of(info.handle, char_index);
+            if rect.size.width <= 0.0 || rect.size.height <= 0.0 {
+                continue;
+            }
+            char_rects.push(rect);
+            bounds = if char_rects.len() == 1 {
+                rect
+            } else {
+                union_rect(bounds, rect)
+            };
+        }
+    }
+    if char_rects.is_empty() {
+        let mut first = true;
+        for &index in group {
+            let info = &infos[index];
+            let rect = Rect::new(
+                info.x,
+                info.baseline,
+                info.bounds.size.width,
+                info.bounds.size.height,
+            );
+            char_rects.push(rect);
+            bounds = if first { rect } else { union_rect(bounds, rect) };
+            first = false;
+        }
+    }
+    (bounds, char_rects)
+}
+
+/// Direct port of Swift `ParagraphDetector.detectParagraphs` plus
+/// `EditableElementDetector.elementAt` for paragraphs. `point` is in the
+/// reader's top-left page space; PDFium geometry is bottom-left.
+pub fn paragraph_at(page: &super::Page<'_>, point: Vec2) -> Result<Option<ParagraphSnapshot>> {
+    let page_height = page.size()?.height;
+    let pdf_point = Vec2::new(point.x, page_height - point.y);
+    let objects = page.objects();
+    let mut infos = Vec::with_capacity(objects.len());
+
+    for object in &objects {
+        if object.object_type() != sys::FPDF_PAGEOBJ_TEXT as i32 {
+            continue;
+        }
+        let Some(bounds) = object.bounds() else {
+            continue;
+        };
+        let matrix = object.matrix();
+        let handle = object.handle.as_ptr() as ext::FPDF_PAGEOBJECT;
+        let mut font_size = 0.0f32;
+        serial::with_pdfium(|| unsafe {
+            ext::FPDFTextObj_GetFontSize(handle, &mut font_size);
+        });
+        let scale_y = (matrix.b * matrix.b + matrix.d * matrix.d).sqrt();
+        let char_count = serial::with_pdfium(|| unsafe {
+            ext::FPDFTextObj_CountChars(handle).max(0) as usize
+        });
+        infos.push(ParagraphObjectInfo {
+            handle,
+            bounds,
+            baseline: matrix.f,
+            x: matrix.e,
+            font_size: font_size * scale_y,
+            char_count,
+        });
+    }
+    if infos.is_empty() {
+        return Ok(None);
+    }
+
+    infos.sort_by(|a, b| {
+        let tolerance = a.font_size.min(b.font_size) * 0.35;
+        if (a.baseline - b.baseline).abs() < tolerance {
+            a.x.total_cmp(&b.x)
+        } else {
+            b.baseline.total_cmp(&a.baseline)
+        }
+    });
+
+    let mut assigned = vec![false; infos.len()];
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for seed in 0..infos.len() {
+        if assigned[seed] {
+            continue;
+        }
+        assigned[seed] = true;
+        let mut stack = vec![seed];
+        let mut group = Vec::new();
+        while let Some(index) = stack.pop() {
+            group.push(index);
+            let bounds = expanded_rect(infos[index].bounds, infos[index].font_size * 0.5);
+            for other in 0..infos.len() {
+                if assigned[other] {
+                    continue;
+                }
+                let other_bounds =
+                    expanded_rect(infos[other].bounds, infos[other].font_size * 0.5);
+                if bounds.intersects(other_bounds) {
+                    assigned[other] = true;
+                    stack.push(other);
+                }
+            }
+        }
+        group.sort_by_key(|&index| index);
+        groups.push(group);
+    }
+
+    let Some((group, bounds, pdf_char_rects)) = groups.into_iter().find_map(|group| {
+        let (bounds, char_rects) = paragraph_geometry(&group, &infos);
+        rect_contains(bounds, pdf_point).then_some((group, bounds, char_rects))
+    }) else {
+        return Ok(None);
+    };
+
+    let rect = Rect::new(
+        bounds.origin.x,
+        page_height - bounds.origin.y - bounds.size.height,
+        bounds.size.width,
+        bounds.size.height,
+    );
+    let char_rects = pdf_char_rects
+        .into_iter()
+        .map(|char_rect| {
+            Rect::new(
+                char_rect.origin.x,
+                page_height - char_rect.origin.y - char_rect.size.height,
+                char_rect.size.width,
+                char_rect.size.height,
+            )
+        })
+        .collect();
+
+    let mut start = None;
+    let mut end = 0usize;
+    let mut cursor = 0usize;
+    let mut text = String::new();
+    for (index, info) in infos.iter().enumerate() {
+        if group.contains(&index) {
+            if start.is_none() {
+                start = Some(cursor);
+            }
+            for char_index in 0..info.char_count {
+                text.push_str(&semantic_string_of(info.handle, char_index));
+            }
+            cursor += info.char_count;
+            end = cursor;
+        } else {
+            cursor += info.char_count;
+        }
+    }
+    Ok(Some(ParagraphSnapshot {
+        page: page.id(),
+        start: start.unwrap_or(0),
+        end,
+        rect,
+        char_rects,
+        text,
+    }))
+}
+
+/// Direct port of Swift `ParagraphDataModel.getCursorIndex(at:)`. Returns a
+/// **paragraph-local** caret index in `0..=char_rects.len()`, matching the
+/// index space of `ParagraphSnapshot::char_rects`. `point` is in the reader's
+/// top-left page space (the same space as `char_rects`).
+pub fn paragraph_caret_at(paragraph: &ParagraphSnapshot, point: Vec2) -> usize {
+    let mut closest_index = 0usize;
+    let mut closest_distance = f32::INFINITY;
+    for (index, rect) in paragraph.char_rects.iter().enumerate() {
+        let mid_x = rect.origin.x + rect.size.width * 0.5;
+        if rect_contains(*rect, point) {
+            // Inside a glyph box: left half snaps before, right half snaps after.
+            return if point.x < mid_x { index } else { index + 1 };
+        }
+        let mid_y = rect.origin.y + rect.size.height * 0.5;
+        let dx = point.x - mid_x;
+        let dy = point.y - mid_y;
+        let distance = (dx * dx + dy * dy).sqrt();
+        if distance < closest_distance {
+            closest_distance = distance;
+            closest_index = index;
+        }
+    }
+    if closest_distance != f32::INFINITY {
+        if let Some(rect) = paragraph.char_rects.get(closest_index) {
+            let mid_x = rect.origin.x + rect.size.width * 0.5;
+            return if point.x < mid_x {
+                closest_index
+            } else {
+                (closest_index + 1).min(paragraph.char_rects.len())
+            };
+        }
+    }
+    paragraph.char_rects.len()
+}
+
 /// Write a `TextModel` back to the page objects it came from. Each object's
 /// glyph run is encoded through `FPDFTextObj_SetCharcodesWithKerning2`, which
 /// takes explicit raw charcodes and lengths (the safe variant that preserves
