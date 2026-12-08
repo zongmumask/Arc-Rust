@@ -24,6 +24,9 @@ pub(super) const PDF_EDIT_SVG: &[u8] = include_bytes!("../../../assets/svg/mode_
 pub(super) const PDF_FILLSIGN_SVG: &[u8] = include_bytes!("../../../assets/svg/mode_fillsign.svg");
 pub(super) const PDF_PAGES_SVG: &[u8] = include_bytes!("../../../assets/svg/mode_pages.svg");
 pub(super) const PDF_TOOLS_SVG: &[u8] = include_bytes!("../../../assets/svg/mode_tools.svg");
+pub(super) const TOOLS_OCR_SVG: &[u8] = include_bytes!("../../../assets/svg/tools_ocr.svg");
+pub(super) const TOOLS_MERGE_SVG: &[u8] = include_bytes!("../../../assets/svg/tools_merge.svg");
+pub(super) const EDIT_WATERMARK_SVG: &[u8] = include_bytes!("../../../assets/svg/edit_watermark.svg");
 pub(super) const PDF_SHARE_SVG: &[u8] = include_bytes!("../../../assets/svg/toolbar_share.svg");
 pub(super) const PDF_CHEVRON_SVG: &[u8] = include_bytes!("../../../assets/svg/arrow_down.svg");
 

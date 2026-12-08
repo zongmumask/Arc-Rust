@@ -4,6 +4,7 @@
 //! inspector are structural placeholders; the center pane hosts the reader.
 
 mod history;
+mod tools;
 
 use arc_pdf_core::{
     AnnotationEdit, AnnotationKind, GlyphInfo, MarkupStyle, MarkupSubtype, PageSelection, Rect,
@@ -118,6 +119,8 @@ pub struct PdfWindow {
     pages_view_active: bool,
     page_selection: PageSelection,
     pages_error: Option<String>,
+    /// Mirrors `toolsPopover?.isShown`: transient launcher, not a work mode.
+    tools_popover_open: bool,
     sidebar_width: Pixels,
     inspector_width: Pixels,
     sidebar_drag: Option<PaneDrag>,
@@ -327,6 +330,7 @@ impl PdfWindow {
             pages_view_active: false,
             page_selection: PageSelection::new(),
             pages_error: None,
+            tools_popover_open: false,
             sidebar_width: PDF_SIDEBAR_WIDTH,
             inspector_width: PDF_INSPECTOR_WIDTH,
             sidebar_drag: None,
@@ -542,6 +546,10 @@ impl PdfWindow {
 
     /// Cancel the active draft without committing, then return to read mode.
     pub fn cancel_tool(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.tools_popover_open {
+            self.close_tools_popover(cx);
+            return;
+        }
         if self.pages_view_active {
             self.pages_view_active = false;
             self.reader
@@ -1143,10 +1151,12 @@ impl PdfWindow {
     }
 
     fn set_read_tool(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.close_tools_popover(cx);
         self.switch_tool(WorkMode::Read, ToolKind::Read, cx);
     }
 
     fn set_edit_tool(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.close_tools_popover(cx);
         if self.reader.read(cx).work_mode() == WorkMode::Edit {
             self.switch_tool(WorkMode::Read, ToolKind::Read, cx);
             return;
@@ -1161,6 +1171,7 @@ impl PdfWindow {
     }
 
     fn set_markup_tool(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.close_tools_popover(cx);
         // Toggle: tapping Markup while already in markup returns to Read,
         // matching Swift PDFWindowController.toggleMarkup.
         if self.reader.read(cx).work_mode() == WorkMode::Markup {
@@ -1236,29 +1247,42 @@ impl PdfWindow {
         self.markup_toolbar.update(cx, |toolbar, cx| toolbar.select(tool, cx));
     }
 
-    fn set_pages_view(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        self.pages_view_active = !self.pages_view_active;
-        self.reader.update(cx, |reader, cx| {
-            reader.set_pages_view_active(self.pages_view_active, cx);
-        });
-        if self.pages_view_active {
-            self.end_text_session(cx);
-            self.cancel_link_edit(cx);
-            self.fillsign_draft = None;
-            self.active_form_field = None;
-            self.actor.reset_form_focus();
-            self.page_selection.clear();
-            self.pages_error = None;
-            let count = self.reader.read(cx).page_count();
-            self.navigation.update(cx, |navigation, cx| {
-                for index in 0..count {
-                    navigation.request_thumbnail(index, cx);
-                }
-            });
-        } else {
-            self.page_selection.clear();
-            self.pages_error = None;
+    /// Swift `exitPagesModeIfNeeded`: Tools and every work-mode toggle leave
+    /// the page organizer first so the document surface is interactive again.
+    fn exit_pages_mode_if_needed(&mut self, cx: &mut Context<Self>) {
+        if !self.pages_view_active {
+            return;
         }
+        self.pages_view_active = false;
+        self.reader
+            .update(cx, |reader, cx| reader.set_pages_view_active(false, cx));
+        self.page_selection.clear();
+        self.pages_error = None;
+        cx.notify();
+    }
+
+    fn set_pages_view(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.pages_view_active {
+            self.exit_pages_mode_if_needed(cx);
+            return;
+        }
+        self.close_tools_popover(cx);
+        self.pages_view_active = true;
+        self.reader
+            .update(cx, |reader, cx| reader.set_pages_view_active(true, cx));
+        self.end_text_session(cx);
+        self.cancel_link_edit(cx);
+        self.fillsign_draft = None;
+        self.active_form_field = None;
+        self.actor.reset_form_focus();
+        self.page_selection.clear();
+        self.pages_error = None;
+        let count = self.reader.read(cx).page_count();
+        self.navigation.update(cx, |navigation, cx| {
+            for index in 0..count {
+                navigation.request_thumbnail(index, cx);
+            }
+        });
         cx.notify();
     }
 
@@ -1389,6 +1413,7 @@ impl PdfWindow {
     }
 
     fn set_fillsign_tool(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.close_tools_popover(cx);
         if self.reader.read(cx).work_mode() == WorkMode::FillSign {
             self.switch_tool(WorkMode::Read, ToolKind::Read, cx);
             return;
@@ -1532,6 +1557,7 @@ impl PdfWindow {
     }
 
     fn toggle_title_menu(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.close_tools_popover(cx);
         self.title_menu_open = !self.title_menu_open;
         cx.notify();
     }
@@ -1562,6 +1588,7 @@ impl PdfWindow {
     }
 
     fn toggle_sidebar(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.close_tools_popover(cx);
         self.sidebar_open = !self.sidebar_open;
         cx.notify();
     }
@@ -2328,7 +2355,8 @@ impl PdfWindow {
             .child(
                 toolbar_icon_button("pdf-home", PDF_HOME_SVG, dark, icon_color)
                     .no_drag()
-                    .on_click(cx.listener(|_, _, _, cx| {
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_tools_popover(cx);
                         // Home opens the library above this PDF window; the
                         // PDF stays open underneath.
                         cx.spawn(async move |_, cx| {
@@ -2491,9 +2519,33 @@ impl PdfWindow {
                 .on_click(cx.listener(Self::set_pages_view)),
             )
             .child(
-                toolbar_icon_button("pdf-tools", PDF_TOOLS_SVG, dark, icon_color)
-                    .no_drag()
-                    .opacity(0.5),
+                div()
+                    .relative()
+                    .child(
+                        toolbar_toggle_button(
+                            "pdf-tools",
+                            PDF_TOOLS_SVG,
+                            dark,
+                            icon_color,
+                            self.tools_popover_open,
+                        )
+                        .no_drag()
+                        .on_click(cx.listener(Self::toggle_tools)),
+                    )
+                    .when(self.tools_popover_open, |d| {
+                        d.child(deferred(
+                            div()
+                                .id("pdf-tools-dismiss")
+                                .absolute()
+                                .top(px(0.))
+                                .left(px(0.))
+                                .size(px(0.))
+                                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                    this.close_tools_popover(cx);
+                                })),
+                        ))
+                        .child(self.render_tools_popover(dark, border, muted, cx))
+                    }),
             )
             .child(div().flex_1().min_w_0().title_bar())
             .child(
