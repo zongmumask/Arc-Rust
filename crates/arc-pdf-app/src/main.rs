@@ -16,6 +16,11 @@ fn main() {
     app.run(move |cx: &mut App| {
         #[cfg(target_os = "macos")]
         arc_pdf_ui::set_dock_icon();
+        // Native macOS menu bar and App-level action handlers. Registering
+        // Undo/Redo globally (quiet-md style) avoids the action being lost
+        // when a child view holds focus.
+        arc_pdf_ui::set_menus(cx);
+        arc_pdf_ui::bind_global_actions(cx);
         // Global PDF actions: key bindings dispatch into PdfWindow's
         // on_action listeners; the window key handler remains a fallback.
         let (save_key, undo_key, redo_key) = if cfg!(target_os = "macos") {

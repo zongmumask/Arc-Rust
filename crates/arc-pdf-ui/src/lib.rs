@@ -1,6 +1,7 @@
 //! Minimal GPUI views for the Arc PDF reader.
 
 mod library;
+mod menu;
 mod pdf_window;
 mod recents;
 mod style;
@@ -13,6 +14,7 @@ mod window_icon;
 #[cfg(target_os = "macos")]
 pub use arc_pdf_platform::set_dock_icon;
 pub use library::{open_library_window, pdf_window_options, LibraryWindow};
+pub use menu::{bind_global_actions, set_menus};
 #[cfg(target_os = "linux")]
 pub use window_icon::window_icon;
 pub use pdf_window::{

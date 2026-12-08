@@ -1146,6 +1146,7 @@ impl PdfView {
         let state = self.paint_state(cx, current_bucket, self.content_generation);
         div()
             .id("pdf-view")
+            .track_focus(&self.focus)
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll_handle)
