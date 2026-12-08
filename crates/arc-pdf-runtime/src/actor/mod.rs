@@ -156,6 +156,29 @@ impl PdfiumActor {
         receiver
     }
 
+    /// Create one drawing annotation through the engine worker.
+    pub fn create_annotation(
+        &self,
+        edit: arc_pdf_core::AnnotationEdit,
+    ) -> oneshot::Receiver<Result<Option<usize>, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::CreateAnnotation { edit, reply });
+        receiver
+    }
+
+    /// Remove one annotation and register a reversible command for it.
+    pub fn remove_annotation(
+        &self,
+        page: PageId,
+        index: usize,
+    ) -> oneshot::Receiver<Result<bool, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self
+            .sender
+            .unbounded_send(Request::RemoveAnnotation { page, index, reply });
+        receiver
+    }
+
     pub fn metadata(&self) -> oneshot::Receiver<Result<DocumentInfo, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self.sender.unbounded_send(Request::Metadata(reply));

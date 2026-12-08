@@ -7,11 +7,17 @@
 use super::edit::EditSnapshot;
 use super::guard::RenderGuard;
 use super::message::{LayerSnapshot, Request};
-use super::session::{commands_for, markup_commands, WatermarkSession};
+use super::session::{
+    annotation_commands, annotation_removal_commands, commands_for, markup_commands,
+    WatermarkSession,
+};
 use super::types::{ActorError, DocumentInfo, SaveReport, UndoStatus};
 use crate::pdfium_gate::PdfiumGate;
 use arc_pdf_core::{PageId, TextSelection};
-use arc_pdf_engine::{create_text_markup, Document, DocumentEditor, PendingSession};
+use arc_pdf_engine::{
+    annotation_edit_at, create_annotation, create_text_markup, remove_annotation, Document,
+    DocumentEditor, PendingSession,
+};
 use futures::StreamExt;
 use std::path::PathBuf;
 
@@ -255,6 +261,60 @@ fn handle(
                     editor.register_undo(undo, redo);
                     editor.mark_annotation_dirty(edit.page.0);
                     Ok(Some(index))
+                });
+            let _ = reply.send(result);
+        }
+        Request::CreateAnnotation { edit, reply } => {
+            let result: std::result::Result<Option<usize>, ActorError> = editor
+                .as_mut()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    let index = {
+                        let document = editor.document();
+                        let page = document
+                            .page(edit.page)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?;
+                        create_annotation(&page, &edit)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?
+                    };
+                    let (undo, redo) = annotation_commands(&edit, index);
+                    editor.register_undo(undo, redo);
+                    editor.mark_annotation_dirty(edit.page.0);
+                    Ok(Some(index))
+                });
+            let _ = reply.send(result);
+        }
+        Request::RemoveAnnotation {
+            page,
+            index,
+            reply,
+        } => {
+            let result: std::result::Result<bool, ActorError> = editor
+                .as_mut()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    let snapshot = {
+                        let document = editor.document();
+                        let page_handle = document
+                            .page(page)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?;
+                        annotation_edit_at(&page_handle, index)
+                    };
+                    let Some(edit) = snapshot else {
+                        return Ok(false);
+                    };
+                    {
+                        let document = editor.document();
+                        let page_handle = document
+                            .page(page)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?;
+                        remove_annotation(&page_handle, index)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?;
+                    }
+                    let (undo, redo) = annotation_removal_commands(page, index, &edit);
+                    editor.register_undo(undo, redo);
+                    editor.mark_annotation_dirty(page.0);
+                    Ok(true)
                 });
             let _ = reply.send(result);
         }

@@ -3,7 +3,7 @@
 use super::edit::{EditCommand, EditSnapshot, MarkupEdit};
 use super::guard::RenderGuard;
 use super::types::{ActorError, DocumentInfo, SaveReport, UndoStatus};
-use arc_pdf_core::{PageId, Rect, TextSelection, Vec2};
+use arc_pdf_core::{AnnotationEdit, PageId, Rect, TextSelection, Vec2};
 use arc_pdf_engine::Raster;
 use futures::channel::oneshot;
 use std::path::PathBuf;
@@ -63,6 +63,17 @@ pub enum Request {
     CreateMarkup {
         edit: MarkupEdit,
         reply: Reply<Option<usize>>,
+    },
+    /// Create a drawing annotation (ink, shape, note or sticker).
+    CreateAnnotation {
+        edit: AnnotationEdit,
+        reply: Reply<Option<usize>>,
+    },
+    /// Remove an annotation, snapshotting it first so the eraser is undoable.
+    RemoveAnnotation {
+        page: PageId,
+        index: usize,
+        reply: Reply<bool>,
     },
     RenderPage {
         page: PageId,

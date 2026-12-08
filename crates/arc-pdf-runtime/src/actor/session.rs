@@ -5,8 +5,9 @@
 //! handle crosses the actor boundary.
 
 use arc_pdf_engine::{
-    apply_watermark, current_document, create_text_markup, remove_text_markup, remove_watermark,
-    Command, CommitPayload, EngineError, PdfSession, Result, TextEditSnapshot,
+    apply_watermark, create_annotation, create_text_markup, current_document, remove_annotation,
+    remove_text_markup, remove_watermark, Command, CommitPayload, EngineError, PdfSession, Result,
+    TextEditSnapshot,
 };
 
 use super::edit::{EditCommand, MarkupEdit};
@@ -155,6 +156,82 @@ pub fn markup_commands(edit: &MarkupEdit, index: usize) -> (Box<dyn Command>, Bo
             edit: edit.clone(),
         }),
         Box::new(CreateMarkupCommand::new(edit.clone())),
+    )
+}
+
+/// Reversible drawing-annotation creation.
+#[derive(Debug)]
+pub struct CreateAnnotationCommand {
+    edit: arc_pdf_core::AnnotationEdit,
+}
+
+impl Command for CreateAnnotationCommand {
+    fn label(&self) -> &'static str {
+        self.edit.kind.label()
+    }
+
+    fn execute(&self) -> Result<Box<dyn Command>> {
+        let document = current_document()?;
+        let page = document.page(self.edit.page)?;
+        let index = create_annotation(&page, &self.edit)?;
+        Ok(Box::new(RemoveAnnotationCommand {
+            page: self.edit.page,
+            index,
+            edit: self.edit.clone(),
+        }))
+    }
+}
+
+#[derive(Debug)]
+pub struct RemoveAnnotationCommand {
+    page: arc_pdf_core::PageId,
+    index: usize,
+    edit: arc_pdf_core::AnnotationEdit,
+}
+
+impl Command for RemoveAnnotationCommand {
+    fn label(&self) -> &'static str {
+        "Remove annotation"
+    }
+
+    fn execute(&self) -> Result<Box<dyn Command>> {
+        let document = current_document()?;
+        let page = document.page(self.page)?;
+        remove_annotation(&page, self.index)?;
+        Ok(Box::new(CreateAnnotationCommand {
+            edit: self.edit.clone(),
+        }))
+    }
+}
+
+pub fn annotation_commands(
+    edit: &arc_pdf_core::AnnotationEdit,
+    index: usize,
+) -> (Box<dyn Command>, Box<dyn Command>) {
+    (
+        Box::new(RemoveAnnotationCommand {
+            page: edit.page,
+            index,
+            edit: edit.clone(),
+        }),
+        Box::new(CreateAnnotationCommand { edit: edit.clone() }),
+    )
+}
+
+/// Undo pair for a removal performed by the eraser. The snapshot is read from
+/// PDFium before deletion, so any annotation we can describe can be restored.
+pub fn annotation_removal_commands(
+    page: arc_pdf_core::PageId,
+    index: usize,
+    edit: &arc_pdf_core::AnnotationEdit,
+) -> (Box<dyn Command>, Box<dyn Command>) {
+    (
+        Box::new(CreateAnnotationCommand { edit: edit.clone() }),
+        Box::new(RemoveAnnotationCommand {
+            page,
+            index,
+            edit: edit.clone(),
+        }),
     )
 }
 

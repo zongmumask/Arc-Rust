@@ -1,23 +1,71 @@
-//! Native macOS menu bar, following quiet-md's `cx.set_menus` approach.
+//! Native macOS menu bar, aligned to Arc-macOS `Main.storyboard`.
 //!
-//! Menu items dispatch the same GPUI actions as key bindings, so the menu is
-//! only an entry point: the actual handlers live on `PdfWindow` / App-level
-//! `cx.on_action`. This file only declares the menu tree and the global
-//! action handlers.
+//! Menu structure mirrors the Swift app 1:1. Menu items dispatch GPUI actions
+//! (or `OsAction` for the standard Edit items), so the menu is only an entry
+//! point; handlers live on `PdfWindow` / App-level `cx.on_action`.
 
-use crate::pdf_window::{CancelTool, PdfWindow, ReadTool, Redo, Save, TextTool, Undo, WatermarkTool};
+use crate::pdf_window::{
+    MarkupHighlight, MarkupNote, MarkupStrikeout, MarkupUnderline, PdfWindow, Redo, Save, Undo,
+    WatermarkTool,
+};
 use gpui::{App, Menu, MenuItem, OsAction};
 
+// Menu-only actions. Those without a backend yet are registered as no-ops
+// (entry points first, per the migration plan).
 gpui::actions!(
     app,
     [
+        About,
+        Preferences,
         HideApp,
+        HideOthers,
+        ShowAll,
         QuitApp,
+        NewTab,
+        CloseTab,
         OpenDocument,
-        CloseWindow,
+        OpenRecent,
+        ClearRecent,
+        SaveAs,
+        Print,
+        Find,
+        Cut,
+        Copy,
+        Paste,
+        Delete,
+        SelectAll,
+        AddBookmark,
+        AddOutlineItem,
+        PageLabels,
+        LabelCover,
+        LabelArabic,
+        LabelRoman,
+        SinglePageContinuous,
+        TwoPagesContinuous,
+        ZoomIn,
+        ZoomOut,
+        FitWidth,
+        FitPage,
+        Theme,
+        Day,
+        Night,
+        BatchProcessing,
+        OCR,
+        Merge,
+        Export,
+        PreviousPage,
+        NextPage,
+        FirstPage,
+        LastPage,
+        ScrollUp,
+        ScrollDown,
+        GoBack,
+        GoForward,
         MinimizeWindow,
         ZoomWindow,
-        ToggleFullscreen
+        MainWindow,
+        BringAllToFront,
+        Help
     ]
 );
 
@@ -26,72 +74,156 @@ pub fn set_menus(cx: &mut App) {
     cx.set_menus(menu_bar());
 }
 
+fn menu(name: &str, items: Vec<MenuItem>) -> Menu {
+    Menu {
+        name: name.into(),
+        items,
+        disabled: false,
+    }
+}
+
 fn menu_bar() -> Vec<Menu> {
     vec![
-        Menu {
-            name: "Arc PDF".into(),
-            items: vec![
+        menu(
+            "Arc PDF",
+            vec![
+                MenuItem::action("About Arc PDF", About),
+                MenuItem::separator(),
+                MenuItem::action("Preferences…", Preferences),
+                MenuItem::separator(),
+                MenuItem::os_submenu("Services", gpui::SystemMenuType::Services),
+                MenuItem::separator(),
                 MenuItem::action("Hide Arc PDF", HideApp),
+                MenuItem::action("Hide Others", HideOthers),
+                MenuItem::action("Show All", ShowAll),
                 MenuItem::separator(),
                 MenuItem::action("Quit Arc PDF", QuitApp),
             ],
-            disabled: false,
-        },
-        Menu {
-            name: "File".into(),
-            items: vec![
-                MenuItem::action("Open…", OpenDocument),
+        ),
+        menu(
+            "File",
+            vec![
+                MenuItem::action("New Tab Page", NewTab),
+                MenuItem::action("Close Tab Page", CloseTab),
                 MenuItem::separator(),
-                MenuItem::action("Close Window", CloseWindow),
+                MenuItem::action("Open…", OpenDocument),
+                MenuItem::submenu(menu(
+                    "Open Recent",
+                    vec![MenuItem::action("Clear Menu", ClearRecent)],
+                )),
+                MenuItem::separator(),
+                MenuItem::action("Save…", Save),
+                MenuItem::action("Save As…", SaveAs),
+                MenuItem::separator(),
+                MenuItem::action("Print", Print),
+                MenuItem::separator(),
+                MenuItem::action("Find…", Find),
             ],
-            disabled: false,
-        },
-        Menu {
-            name: "Edit".into(),
-            items: vec![
+        ),
+        menu(
+            "Edit",
+            vec![
                 MenuItem::os_action("Undo", Undo, OsAction::Undo),
                 MenuItem::os_action("Redo", Redo, OsAction::Redo),
-            ],
-            disabled: false,
-        },
-        Menu {
-            name: "Tools".into(),
-            items: vec![
-                MenuItem::action("Read", ReadTool),
-                MenuItem::action("Watermark", WatermarkTool),
-                MenuItem::action("Text", TextTool),
                 MenuItem::separator(),
-                MenuItem::action("Cancel Tool", CancelTool),
+                MenuItem::os_action("Cut", Cut, OsAction::Cut),
+                MenuItem::os_action("Copy", Copy, OsAction::Copy),
+                MenuItem::os_action("Paste", Paste, OsAction::Paste),
+                MenuItem::os_action("Delete", Delete, OsAction::Cut),
+                MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+                MenuItem::separator(),
+                MenuItem::action("Add Bookmark", AddBookmark),
+                MenuItem::action("Add Outline Item", AddOutlineItem),
+                MenuItem::separator(),
+                MenuItem::submenu(menu(
+                    "Page Labels",
+                    vec![
+                        MenuItem::action("Label as Cover", LabelCover),
+                        MenuItem::action("Label This Page Forward as 1, 2, 3…", LabelArabic),
+                        MenuItem::action("Label This Page Forward as i, ii, iii…", LabelRoman),
+                    ],
+                )),
             ],
-            disabled: false,
-        },
-        Menu {
-            name: "View".into(),
-            items: vec![MenuItem::action("Save", Save)],
-            disabled: false,
-        },
-        Menu {
-            name: "Window".into(),
-            items: vec![
+        ),
+        menu(
+            "View",
+            vec![
+                MenuItem::action("Single Page Continuous", SinglePageContinuous),
+                MenuItem::action("Two Pages Continuous", TwoPagesContinuous),
+                MenuItem::separator(),
+                MenuItem::action("Zoom in", ZoomIn),
+                MenuItem::action("Zoom out", ZoomOut),
+                MenuItem::action("Fit Width", FitWidth),
+                MenuItem::action("Fit Page", FitPage),
+                MenuItem::separator(),
+                MenuItem::submenu(menu(
+                    "Theme",
+                    vec![
+                        MenuItem::action("Day", Day),
+                        MenuItem::action("Night", Night),
+                    ],
+                )),
+                MenuItem::separator(),
+            ],
+        ),
+        menu(
+            "Tools",
+            vec![
+                MenuItem::action("Batch Processing…", BatchProcessing),
+                MenuItem::action("OCR…", OCR),
+                MenuItem::action("Merge…", Merge),
+                MenuItem::action("Watermark…", WatermarkTool),
+                MenuItem::action("Export…", Export),
+            ],
+        ),
+        menu(
+            "Annotate",
+            vec![
+                MenuItem::action("Highlight", MarkupHighlight),
+                MenuItem::action("Underline", MarkupUnderline),
+                MenuItem::action("Strikeout", MarkupStrikeout),
+                MenuItem::separator(),
+                MenuItem::action("Note", MarkupNote),
+            ],
+        ),
+        menu(
+            "Go",
+            vec![
+                MenuItem::action("Previous Page", PreviousPage),
+                MenuItem::action("Next Page", NextPage),
+                MenuItem::action("First Page", FirstPage),
+                MenuItem::action("Last Page", LastPage),
+                MenuItem::action("Up", ScrollUp),
+                MenuItem::action("Down", ScrollDown),
+                MenuItem::separator(),
+                MenuItem::action("Go Back", GoBack),
+                MenuItem::action("Go Forward", GoForward),
+            ],
+        ),
+        menu(
+            "Window",
+            vec![
                 MenuItem::action("Minimize", MinimizeWindow),
                 MenuItem::action("Zoom", ZoomWindow),
-                MenuItem::action("Full Screen", ToggleFullscreen),
+                MenuItem::separator(),
+                MenuItem::action("Main Window", MainWindow),
+                MenuItem::action("Bring All to Front", BringAllToFront),
             ],
-            disabled: false,
-        },
+        ),
+        menu("Help", vec![MenuItem::action("Arc PDF Help", Help)]),
     ]
 }
 
-/// Register App-level handlers so actions work regardless of which element
-/// has focus — the reason `cmd-z` previously never reached `PdfWindow`.
-/// Mirrors quiet-md `app.rs:226-249`.
+/// Register App-level handlers for actions that do not need a focused window.
+/// Window-scoped actions (Undo/Redo/Save/tools/navigation) are handled by
+/// `PdfWindow`'s `on_action`/`capture_action` listeners.
 pub fn bind_global_actions(cx: &mut App) {
-    // Undo/Redo are handled by PdfWindow's on_action (now reachable because
-    // the root tracks focus). Registering them globally as well would run
-    // them twice.
     cx.on_action(|_: &QuitApp, cx| cx.quit());
     cx.on_action(|_: &HideApp, cx| cx.hide());
-    cx.on_action(|_: &CloseWindow, cx| {
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &OpenDocument, cx| crate::open_library_window(cx));
+    cx.on_action(|_: &CloseTab, cx| {
         if let Some(window) = cx.active_window() {
             cx.defer(move |cx| {
                 if let Some(handle) = window.downcast::<PdfWindow>() {
@@ -118,19 +250,44 @@ pub fn bind_global_actions(cx: &mut App) {
             });
         }
     });
-    cx.on_action(|_: &ToggleFullscreen, cx| {
-        if let Some(window) = cx.active_window() {
-            cx.defer(move |cx| {
-                if let Some(handle) = window.downcast::<PdfWindow>() {
-                    let _ = handle.update(cx, |_, window, _| window.toggle_fullscreen());
-                }
-            });
-        }
-    });
-    // Open… is only an entry point for now: opening the Library does the job.
-    cx.on_action(|_: &OpenDocument, cx| {
-        crate::open_library_window(cx);
-    });
+    cx.on_action(|_: &BringAllToFront, cx| cx.defer(|cx| cx.activate(false)));
+
+    // Entry points without a backend yet: no-op handlers keep GPUI from
+    // logging "unhandled action" and let the menu items stay clickable.
+    cx.on_action(|_: &About, _| {});
+    cx.on_action(|_: &Preferences, _| {});
+    cx.on_action(|_: &OpenRecent, _| {});
+    cx.on_action(|_: &ClearRecent, _| {});
+    cx.on_action(|_: &SaveAs, _| {});
+    cx.on_action(|_: &Print, _| {});
+    cx.on_action(|_: &Find, _| {});
+    cx.on_action(|_: &AddBookmark, _| {});
+    cx.on_action(|_: &AddOutlineItem, _| {});
+    cx.on_action(|_: &PageLabels, _| {});
+    cx.on_action(|_: &LabelCover, _| {});
+    cx.on_action(|_: &LabelArabic, _| {});
+    cx.on_action(|_: &LabelRoman, _| {});
+    cx.on_action(|_: &SinglePageContinuous, _| {});
+    cx.on_action(|_: &TwoPagesContinuous, _| {});
+    cx.on_action(|_: &ZoomIn, _| {});
+    cx.on_action(|_: &ZoomOut, _| {});
+    cx.on_action(|_: &FitWidth, _| {});
+    cx.on_action(|_: &FitPage, _| {});
+    cx.on_action(|_: &Theme, _| {});
+    cx.on_action(|_: &Day, _| {});
+    cx.on_action(|_: &Night, _| {});
+    cx.on_action(|_: &BatchProcessing, _| {});
+    cx.on_action(|_: &OCR, _| {});
+    cx.on_action(|_: &Merge, _| {});
+    cx.on_action(|_: &Export, _| {});
+    cx.on_action(|_: &PreviousPage, _| {});
+    cx.on_action(|_: &NextPage, _| {});
+    cx.on_action(|_: &FirstPage, _| {});
+    cx.on_action(|_: &LastPage, _| {});
+    cx.on_action(|_: &ScrollUp, _| {});
+    cx.on_action(|_: &ScrollDown, _| {});
+    cx.on_action(|_: &GoBack, _| {});
+    cx.on_action(|_: &GoForward, _| {});
+    cx.on_action(|_: &MainWindow, _| {});
+    cx.on_action(|_: &Help, _| {});
 }
-
-

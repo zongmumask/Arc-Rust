@@ -17,11 +17,19 @@ pub struct SelectionChanged {
     pub version: u64,
 }
 
+/// Emitted once when a selection gesture completes. Text-markup creation must
+/// wait for this event: `SelectionChanged` also fires on every drag update,
+/// which would otherwise create an annotation mid-gesture and break selection.
+#[derive(Clone, Debug)]
+pub struct SelectionCommitted {
+    pub selection: TextSelection,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct PagePoint {
-    page: usize,
-    x: f32,
-    y: f32,
+    pub(crate) page: usize,
+    pub(crate) x: f32,
+    pub(crate) y: f32,
 }
 
 /// UI-only state for one text-selection gesture. It is deliberately not a
@@ -36,6 +44,9 @@ pub(crate) struct SelectionState {
     pub(crate) request_id: u64,
     /// Bumped on every published selection change.
     pub(crate) version: u64,
+    /// Set once the gesture's final selection has been committed, so a late
+    /// actor reply cannot create a second markup.
+    pub(crate) committed: bool,
 }
 
 // Methods are copied verbatim from the original impl block. The only change
@@ -43,7 +54,7 @@ pub(crate) struct SelectionState {
 // for private fields of a parent module.
 
 impl PdfView {
-    fn page_point_from_window(&self, position: Point<Pixels>) -> Option<PagePoint> {
+    pub(crate) fn page_point_from_window(&self, position: Point<Pixels>) -> Option<PagePoint> {
         let bounds = self.scroll_handle.bounds();
         let offset = self.scroll_handle.offset();
         let inset = self.horizontal_inset();
@@ -99,6 +110,67 @@ impl PdfView {
         cx.notify();
     }
 
+    fn emit_selection_committed(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.selection.committed {
+            return false;
+        }
+        let Some(selection) = self.selection.selection.clone() else {
+            return false;
+        };
+        if selection.is_empty() {
+            return false;
+        }
+        self.selection.committed = true;
+        cx.emit(SelectionCommitted { selection });
+        true
+    }
+
+    /// Async text hit test for the hover cursor. Throttled to cell-sized moves
+    /// so dragging or idle jitter does not flood the pdfium actor.
+    pub(crate) fn update_hover_cursor(
+        &mut self,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(point) = self.page_point_from_window(at) else {
+            self.last_hover_point = None;
+            if self.hover_text {
+                self.hover_text = false;
+                cx.notify();
+            }
+            return;
+        };
+        let cell = (point.page, (point.x / 4.0).floor() as i32, (point.y / 4.0).floor() as i32);
+        if self.last_hover_point.is_some_and(|last| last == cell) {
+            return;
+        }
+        self.last_hover_point = Some(cell);
+        let token = self.hover_token.wrapping_add(1);
+        self.hover_token = token;
+        let actor = self.actor.clone();
+        let this = cx.entity().downgrade();
+        let page = PageId(point.page as u32);
+        let position = Vec2::new(point.x, point.y);
+        cx.spawn(async move |_, cx| {
+            let hit = actor
+                .hit_test_text(page, position)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten()
+                .is_some();
+            if let Some(this) = this.upgrade() {
+                cx.update_entity(&this, |view: &mut Self, cx| {
+                    if view.hover_token == token && view.hover_text != hit {
+                        view.hover_text = hit;
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
     pub(crate) fn refresh_selection_bounds(&mut self, cx: &mut Context<Self>) {
         if self.selection.selection.is_some() {
             self.emit_selection(cx);
@@ -131,6 +203,9 @@ impl PdfView {
                     if let Ok(Ok(Some(selection))) = result {
                         view.selection.selection = Some(selection);
                         view.emit_selection(cx);
+                        if view.selection.anchor.is_none() {
+                            view.emit_selection_committed(cx);
+                        }
                     }
                 });
             }
@@ -173,6 +248,9 @@ impl PdfView {
                     if let Ok(Ok(Some(selection))) = result {
                         view.selection.selection = Some(selection);
                         view.emit_selection(cx);
+                        if view.selection.anchor.is_none() {
+                            view.emit_selection_committed(cx);
+                        }
                     }
                 });
             }
@@ -183,6 +261,7 @@ impl PdfView {
     fn finish_selection(&mut self, cx: &mut Context<Self>) {
         self.selection.anchor = None;
         self.selection.head = None;
+        self.emit_selection_committed(cx);
         self.emit_selection(cx);
     }
 
@@ -242,6 +321,8 @@ impl PdfView {
         };
         self.selection.anchor = Some(point);
         self.selection.head = Some(point);
+        self.selection.selection = None;
+        self.selection.committed = false;
         self.request_selection_at(point, click_count >= 2, cx);
     }
 

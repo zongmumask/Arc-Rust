@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::Once;
 
 mod annotation;
+mod annotation_edit;
 mod bookmark;
 mod commands;
 mod document;
@@ -47,6 +48,7 @@ pub use session::{CommitData, CommitGate, CommitPayload, DeferredSession, PdfSes
 pub use undo::{Command, UndoStack};
 pub use form::FormHandler;
 pub use layer::{Layer, LayerRegistry};
+pub use annotation_edit::{annotation_edit_at, create_annotation, remove_annotation};
 pub use markup::{create_text_markup, remove_text_markup};
 pub use ocr::{OcrRecognizer, OcrText, OcrTextBox, OcrTextSourceKind};
 pub use page::{region_background_color, Page};
