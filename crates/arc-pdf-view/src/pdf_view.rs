@@ -56,7 +56,7 @@ use arc_pdf_runtime::{
 use gpui::{
     canvas, div, point, px, size, App, AppContext, BlendMode, Bounds, ClickEvent, Context, Corners,
     CursorStyle, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton,
-    MouseMoveEvent, ParentElement, PinchEvent, Render, ScrollDelta, ScrollEvent,
+    MouseMoveEvent, ParentElement, Pixels, PinchEvent, Render, ScrollDelta, ScrollEvent,
     ScrollHandle, StatefulInteractiveElement, Styled, Task, Window,
 };
 use std::collections::{HashMap, HashSet};
@@ -74,6 +74,18 @@ static NEXT_DOCUMENT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Emitted when the strictly-visible page changes, used by the thumbnail panel.
 pub struct VisiblePageChanged(pub usize);
+
+/// A PDF page snapshot and its rect in PDF-view local coordinates.
+///
+/// Mirrors Swift `PagesTransitionCoordinator.SourcePage`: the image is the
+/// existing page preview (no extra PDFium render) and the rect is converted
+/// into the reader's coordinate space, where the Pages grid overlay lives.
+#[derive(Clone)]
+pub struct PageFlightSource {
+    pub index: usize,
+    pub image: Arc<gpui::RenderImage>,
+    pub bounds: Bounds<Pixels>,
+}
 
 /// Emitted when an annotation is selected from the navigation list or layer.
 #[derive(Clone, Copy, Debug)]
@@ -486,6 +498,54 @@ impl PdfView {
 
     pub fn page_size(&self, index: usize) -> Option<PdfSize> {
         self.frames.get(index).map(|frame| frame.size_pt)
+    }
+
+    pub fn document_id(&self) -> DocumentId {
+        self.document_id
+    }
+
+    /// Snapshots for `PagesTransitionCoordinator.playShow/playDismiss`.
+    ///
+    /// Uses the page preview already rendered for the reader, so entering Pages
+    /// never triggers another PDFium render. Frames are in reader-local space,
+    /// already adjusted for zoom and the current scroll viewport.
+    pub fn visible_page_flight_sources(&self, cx: &App) -> Vec<PageFlightSource> {
+        strictly_visible_pages(&self.frames, &self.viewport)
+            .into_iter()
+            .filter_map(|index| {
+                let image = self.pages.get(&index)?.read(cx).preview()?.0.clone();
+                Some(PageFlightSource {
+                    index,
+                    image,
+                    bounds: self.page_bounds_in_view(index)?,
+                })
+            })
+            .collect()
+    }
+
+    /// Visible page rects without requiring a preview. Used as the fallback
+    /// source when the Pages transition can borrow a cached thumbnail instead.
+    pub fn visible_page_bounds(&self) -> Vec<(usize, Bounds<Pixels>)> {
+        strictly_visible_pages(&self.frames, &self.viewport)
+            .into_iter()
+            .filter_map(|index| Some((index, self.page_bounds_in_view(index)?)))
+            .collect()
+    }
+
+    fn page_bounds_in_view(&self, index: usize) -> Option<Bounds<Pixels>> {
+        let frame = self.frames.get(index)?;
+        let origin = self.viewport.visible.origin;
+        let zoom = self.zoom;
+        Some(Bounds {
+            origin: point(
+                px((frame.rect.origin.x - origin.x) * zoom),
+                px((frame.rect.origin.y - origin.y) * zoom),
+            ),
+            size: size(
+                px(frame.rect.size.width * zoom),
+                px(frame.rect.size.height * zoom),
+            ),
+        })
     }
 
     pub fn current_page(&self) -> usize {

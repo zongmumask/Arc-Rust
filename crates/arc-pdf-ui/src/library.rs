@@ -853,6 +853,7 @@ impl LibraryWindow {
             .text_color(fg)
             .child(content)
     }
+
 }
 
 impl Focusable for LibraryWindow {
@@ -931,6 +932,9 @@ impl Render for LibraryWindow {
                     .text_color(batch_fg)
                     .text_size(px(13.))
                     .hover(move |s| s.bg(batch_hover_bg))
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        crate::batch_window::open_batch_window(cx, None, Vec::new());
+                    }))
                     .child(Self::icon_tinted(TOOLS_BATCH_SVG, batch_fg, px(16.)))
                     .child(tr("Batch Processing").into_owned()),
             );
@@ -1007,6 +1011,7 @@ impl Render for LibraryWindow {
                 .with_priority(4),
             );
         }
+
         root
     }
 }

@@ -41,6 +41,7 @@ pub static TRANSLATIONS: &[(&str, &[(&str, &str)])] = &[
     ("Background", &[("de", "Hintergrund"), ("es", "Fondo"), ("fr", "Fond"), ("it", "Sfondo"), ("ja", "背景"), ("ko", "배경"), ("pt-BR", "Fundo"), ("ru", "Фон"), ("uk", "Фон"), ("zh-Hans", "背景"), ("zh-Hant", "背景"), ]),
     ("Background Color", &[("de", "Hintergrundfarbe"), ("fr", "Couleur d'arrière-plan"), ("it", "Colore di sfondo"), ("ja", "背景色"), ("ko", "배경색"), ("ru", "Цвет фона"), ("uk", "Колір фону"), ("zh-Hans", "背景颜色"), ("zh-Hant", "背景顏色"), ]),
     ("Batch Processing", &[("zh-Hans", "批处理"), ("zh-Hant", "批次處理"), ]),
+    ("Batch execution is not migrated yet", &[("zh-Hans", "批处理执行尚未迁移"), ("zh-Hant", "批次處理執行尚未遷移"), ]),
     ("Bates Number", &[("de", "Bates-Nummer"), ("fr", "Numéro Bates"), ("it", "Numero Bates"), ("ja", "ベイツ番号"), ("ko", "베이츠 번호"), ("ru", "Номер Bates"), ("uk", "Номер Bates"), ("zh-Hans", "Bates 编号"), ("zh-Hant", "Bates 編號"), ]),
     ("Bates Numbers", &[("de", "Bates-Nummern"), ("fr", "Numéros Bates"), ("it", "Numeri Bates"), ("ja", "ベイツ番号"), ("ko", "베이츠 번호"), ("ru", "Номера Bates"), ("uk", "Номери Bates"), ("zh-Hans", "Bates 编号"), ("zh-Hant", "Bates 編號"), ]),
     ("Bold", &[("de", "Fett"), ("es", "Negrita"), ("fr", "Gras"), ("it", "Grassetto"), ("ja", "太字"), ("ko", "굵게"), ("pt-BR", "Negrito"), ("ru", "Полужирный"), ("uk", "Жирний"), ("zh-Hans", "粗体"), ("zh-Hant", "粗體"), ]),

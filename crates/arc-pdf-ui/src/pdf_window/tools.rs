@@ -6,42 +6,10 @@
 //! are separate migrations, so dispatch is intentionally a seam here.
 
 use super::PdfWindow;
-use crate::style::{small_shadow, EDIT_WATERMARK_SVG, TOOLS_MERGE_SVG, TOOLS_OCR_SVG};
+use crate::batch::BatchTask;
+use crate::style::small_shadow;
 use arc_pdf_i18n::tr;
 use gpui::*;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ToolsTask {
-    Ocr,
-    Merge,
-    Watermark,
-}
-
-impl ToolsTask {
-    fn id(self) -> &'static str {
-        match self {
-            Self::Ocr => "tools-task-ocr",
-            Self::Merge => "tools-task-merge",
-            Self::Watermark => "tools-task-watermark",
-        }
-    }
-
-    fn title_key(self) -> &'static str {
-        match self {
-            Self::Ocr => "OCR",
-            Self::Merge => "tools.merge",
-            Self::Watermark => "batch.category.watermark",
-        }
-    }
-
-    fn icon(self) -> &'static [u8] {
-        match self {
-            Self::Ocr => TOOLS_OCR_SVG,
-            Self::Merge => TOOLS_MERGE_SVG,
-            Self::Watermark => EDIT_WATERMARK_SVG,
-        }
-    }
-}
 
 impl PdfWindow {
     /// Mirrors `PDFWindowController.toggleTools`: if shown, dismiss; otherwise
@@ -72,7 +40,7 @@ impl PdfWindow {
     /// dispatch the selected task.
     pub(super) fn select_tools_task(
         &mut self,
-        task: ToolsTask,
+        task: BatchTask,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -81,15 +49,15 @@ impl PdfWindow {
         self.dispatch_tools_task(task, cx);
     }
 
-    fn dispatch_tools_task(&mut self, task: ToolsTask, _cx: &mut Context<Self>) {
+    fn dispatch_tools_task(&mut self, task: BatchTask, _cx: &mut Context<Self>) {
         match task {
             // ArcPDFKit exposes the watermark primitives, but the Rust window
             // still needs the WatermarkViewController workspace before this
             // can open a real editor.
-            ToolsTask::Watermark => {}
+            BatchTask::Watermark => {}
             // BatchWindowController has no Rust equivalent yet; OCR and Merge
             // both launch it from the macOS grid.
-            ToolsTask::Ocr | ToolsTask::Merge => {}
+            BatchTask::Ocr | BatchTask::Merge => {}
         }
     }
 
@@ -108,7 +76,7 @@ impl PdfWindow {
         };
         let hover_bg = hsla(0.58, 0.9, 0.6, 0.12);
         let hover_border = hsla(0.58, 0.9, 0.6, 0.45);
-        let task_cell = |task: ToolsTask| {
+        let task_cell = |task: BatchTask| {
             div()
                 .id(task.id())
                 .w(px(128.))
@@ -175,9 +143,9 @@ impl PdfWindow {
                 div()
                     .flex()
                     .gap(px(12.))
-                    .child(task_cell(ToolsTask::Ocr))
-                    .child(task_cell(ToolsTask::Merge))
-                    .child(task_cell(ToolsTask::Watermark)),
+                    .child(task_cell(BatchTask::Ocr))
+                    .child(task_cell(BatchTask::Merge))
+                    .child(task_cell(BatchTask::Watermark)),
             )
             .into_any_element()
     }

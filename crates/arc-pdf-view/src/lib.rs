@@ -13,7 +13,7 @@ pub use navigation::{NavigationEvent, NavigationPanel, NavigationPanelState};
 pub use page_view::PageView;
 pub use pdf_view::{
     AnnotationEdited, AnnotationSelected, EditActionRequested, EditPhase,
-    FillSignActionRequested, PdfView, SelectionChanged, SelectionCommitted,
+    FillSignActionRequested, PageFlightSource, PdfView, SelectionChanged, SelectionCommitted,
 };
 pub use text_edit_session::TextEditSession;
 pub use tool_state::{ActiveSession, SwitchReceipt, ToolKind, ToolState, WorkMode};
