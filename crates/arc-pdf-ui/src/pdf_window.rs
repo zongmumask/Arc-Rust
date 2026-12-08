@@ -929,12 +929,20 @@ impl Render for PdfWindow {
         );
 
         div()
+            .id("pdf-workspace")
             .key_context("pdf")
+            .track_focus(&self.focus)
             .size_full()
             .on_key_down(cx.listener(Self::on_save_key))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save(window, cx)))
-            .on_action(cx.listener(|this, _: &Undo, _, cx| this.undo(cx)))
-            .on_action(cx.listener(|this, _: &Redo, _, cx| this.redo(cx)))
+            .capture_action(cx.listener(|this, _: &Undo, _, cx| {
+                this.undo(cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(|this, _: &Redo, _, cx| {
+                this.redo(cx);
+                cx.stop_propagation();
+            }))
             .on_action(cx.listener(|this, _: &ReadTool, window, cx| {
                 this.set_read_tool(&ClickEvent::default(), window, cx);
             }))
