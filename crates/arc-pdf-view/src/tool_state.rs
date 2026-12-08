@@ -66,6 +66,14 @@ pub enum ToolKind {
     StickyNote,
     Eraser,
     Stamp,
+    /// Fill & Sign tools. Swift maps Text/Date to FreeText, Check/Cross/
+    /// Signature/Stamp to text stamps (`/Name`), and drawn signatures to Ink.
+    FillText,
+    FillSignature,
+    FillDate,
+    FillCheck,
+    FillCross,
+    FillStamp,
 }
 
 impl ToolKind {
@@ -87,6 +95,12 @@ impl ToolKind {
             Self::StickyNote => "Sticky Note",
             Self::Eraser => "Eraser",
             Self::Stamp => "Sticker",
+            Self::FillText => "Text",
+            Self::FillSignature => "Signature",
+            Self::FillDate => "Date",
+            Self::FillCheck => "Check",
+            Self::FillCross => "Cross",
+            Self::FillStamp => "Stamp",
         }
     }
 }

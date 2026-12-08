@@ -5,9 +5,10 @@
 //! handle crosses the actor boundary.
 
 use arc_pdf_engine::{
-    apply_watermark, create_annotation, create_image, create_text_markup, current_document,
-    remove_annotation, remove_object, remove_text_markup, remove_watermark, reorder_object,
-    transform_object, Command, CommitPayload, EngineError, PdfSession, Result, TextEditSnapshot,
+    apply_watermark, create_annotation, create_fill_sign, create_image, create_text_markup,
+    current_document, remove_annotation, remove_object, remove_text_markup, remove_watermark,
+    reorder_object, transform_object, Command, CommitPayload, EngineError, PdfSession, Result,
+    TextEditSnapshot,
 };
 
 use super::edit::{EditCommand, MarkupEdit};
@@ -215,6 +216,64 @@ pub fn annotation_commands(
             edit: edit.clone(),
         }),
         Box::new(CreateAnnotationCommand { edit: edit.clone() }),
+    )
+}
+
+#[derive(Debug)]
+struct CreateFillSignCommand {
+    edit: arc_pdf_core::FillSignEdit,
+}
+
+impl Command for CreateFillSignCommand {
+    fn label(&self) -> &'static str {
+        self.edit.tool.label()
+    }
+
+    fn execute(&self) -> Result<Box<dyn Command>> {
+        let document = current_document()?;
+        let page = document.page(self.edit.page)?;
+        let index = create_fill_sign(&page, &self.edit)?;
+        Ok(Box::new(RemoveFillSignCommand {
+            page: self.edit.page,
+            index,
+            edit: self.edit.clone(),
+        }))
+    }
+}
+
+#[derive(Debug)]
+struct RemoveFillSignCommand {
+    page: arc_pdf_core::PageId,
+    index: usize,
+    edit: arc_pdf_core::FillSignEdit,
+}
+
+impl Command for RemoveFillSignCommand {
+    fn label(&self) -> &'static str {
+        "Remove Fill & Sign"
+    }
+
+    fn execute(&self) -> Result<Box<dyn Command>> {
+        let document = current_document()?;
+        let page = document.page(self.page)?;
+        remove_annotation(&page, self.index)?;
+        Ok(Box::new(CreateFillSignCommand {
+            edit: self.edit.clone(),
+        }))
+    }
+}
+
+pub fn fillsign_commands(
+    edit: &arc_pdf_core::FillSignEdit,
+    index: usize,
+) -> (Box<dyn Command>, Box<dyn Command>) {
+    (
+        Box::new(RemoveFillSignCommand {
+            page: edit.page,
+            index,
+            edit: edit.clone(),
+        }),
+        Box::new(CreateFillSignCommand { edit: edit.clone() }),
     )
 }
 

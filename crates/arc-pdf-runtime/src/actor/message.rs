@@ -39,6 +39,16 @@ pub enum Request {
         page: PageId,
         reply: Reply<arc_pdf_core::TextModel>,
     },
+    /// Per-keystroke text write-back: apply an edited model to the page,
+    /// regenerate its content stream, register one reversible `EditTextAction`
+    /// (`before` → `after`) like macOS `ParagraphMutation.commit`, mark the page
+    /// dirty and return the new generation snapshot so the UI can repaint.
+    PreviewText {
+        page: PageId,
+        before: arc_pdf_core::TextModel,
+        after: arc_pdf_core::TextModel,
+        reply: Reply<EditSnapshot>,
+    },
     Search {
         query: String,
         reply: Reply<Vec<arc_pdf_engine::TextSearchHit>>,
@@ -75,6 +85,26 @@ pub enum Request {
         edit: AnnotationEdit,
         reply: Reply<Option<usize>>,
     },
+    /// Create a Fill & Sign block (FreeText, text stamp or drawn signature).
+    CreateFillSign {
+        edit: arc_pdf_core::FillSignEdit,
+        reply: Reply<Option<usize>>,
+    },
+    /// Widget under a page-view point, with value and editor rectangle.
+    FormFieldAt {
+        page: PageId,
+        point: Vec2,
+        reply: Reply<Option<arc_pdf_engine::FormFieldInfo>>,
+    },
+    /// Write a complete widget value and regenerate its appearance.
+    SetFormFieldValue {
+        page: PageId,
+        point: Vec2,
+        value: String,
+        reply: Reply<bool>,
+    },
+    /// Flush an uncommitted form edit before switching tools or pages.
+    ResetFormFocus,
     /// Remove an annotation, snapshotting it first so the eraser is undoable.
     RemoveAnnotation {
         page: PageId,
