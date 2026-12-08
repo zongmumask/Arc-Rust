@@ -5,6 +5,8 @@
 
 mod history;
 
+use arc_pdf_core::{MarkupStyle, MarkupSubtype};
+
 use crate::style::{
     small_shadow, toolbar_icon_button, toolbar_toggle_button, TitleBarExt, HEADER_CONTENT_INSET,
     PDF_AI_SVG, PDF_CHEVRON_SVG, PDF_EDIT_SVG, PDF_FILLSIGN_SVG, PDF_HOME_SVG, PDF_MARKUP_SVG,
@@ -19,9 +21,13 @@ const PDF_INSPECTOR_MAX: Pixels = px(400.);
 const PDF_SIDEBAR_WIDTH: Pixels = px(250.);
 const PDF_INSPECTOR_WIDTH: Pixels = px(250.);
 const PDF_CENTER_MIN: Pixels = px(400.);
+use crate::markup_toolbar::{
+    MarkupStampSelected, MarkupTool, MarkupToolSelected, MarkupToolbar,
+};
 use crate::text_markup_panel::{MarkupRequested, TextMarkupPanel};
 use arc_pdf_view::{
-    AnnotationSelected, NavigationPanelState, PdfView, SelectionChanged, ToolKind, WorkMode,
+    AnnotationEdited, AnnotationSelected, NavigationPanelState, PdfView, SelectionChanged,
+    SelectionCommitted, ToolKind, WorkMode,
 };
 use arc_pdf_runtime::PdfiumActor;
 use gpui::prelude::*;
@@ -32,7 +38,19 @@ use std::path::PathBuf;
 // tool changes work anywhere in the window, matching Swift's command menu.
 actions!(
     pdf,
-    [Save, ReadTool, WatermarkTool, TextTool, CancelTool, Undo, Redo]
+    [
+        Save,
+        ReadTool,
+        WatermarkTool,
+        TextTool,
+        CancelTool,
+        Undo,
+        Redo,
+        MarkupHighlight,
+        MarkupUnderline,
+        MarkupStrikeout,
+        MarkupNote,
+    ]
 );
 
 /// Which divider is currently being dragged.
@@ -81,6 +99,11 @@ pub struct PdfWindow {
     text_session_id: Option<u64>,
     /// Anchored panel shown after a text selection gesture completes.
     markup_panel: Entity<TextMarkupPanel>,
+    /// Markup work-mode toolbar; only visible in `WorkMode::Markup`.
+    markup_toolbar: Entity<MarkupToolbar>,
+    /// Swift `ReadToolController.markupMode`: when set, a completed text
+    /// selection creates a markup directly instead of showing the panel.
+    markup_style: Option<MarkupStyle>,
     /// Mirrors Swift's per-document UndoManager canUndo/canRedo menu state.
     pub(crate) can_undo: bool,
     pub(crate) can_redo: bool,
@@ -96,11 +119,40 @@ impl PdfWindow {
             cx.notify();
         })
         .detach();
+        cx.subscribe(&reader, |this, _, _: &AnnotationEdited, cx| {
+            this.refresh_history_status(cx);
+        })
+        .detach();
         let markup_panel = cx.new(|_| TextMarkupPanel::new());
+        let markup_toolbar = cx.new(|_| MarkupToolbar::new());
         cx.subscribe(&reader, |this, _, event: &SelectionChanged, cx| {
+            // `SelectionChanged` also fires during a drag. Only update the
+            // floating panel here; markup creation waits for `SelectionCommitted`.
             this.markup_panel.update(cx, |panel, cx| {
                 panel.update_selection(event.selection.clone(), event.bounds, cx);
             });
+        })
+        .detach();
+        cx.subscribe(&reader, |this, _, event: &SelectionCommitted, cx| {
+            // Swift `showSelectionPanelIfNeeded`: markupMode present means
+            // create the annotation directly, no floating panel.
+            let Some(style) = this.markup_style else {
+                return;
+            };
+            this.reader.update(cx, |reader, cx| {
+                reader.create_markup(&event.selection, style, cx)
+            });
+            this.refresh_history_status(cx);
+            this.reader.update(cx, |reader, cx| reader.clear_selection(cx));
+        })
+        .detach();
+        cx.subscribe(&markup_toolbar, |this, _, event: &MarkupToolSelected, cx| {
+            this.on_markup_tool_selected(event.0, cx);
+        })
+        .detach();
+        cx.subscribe(&markup_toolbar, |this, _, event: &MarkupStampSelected, cx| {
+            this.reader
+                .update(cx, |reader, cx| reader.set_stamp_text(event.0.clone(), cx));
         })
         .detach();
         cx.subscribe(&markup_panel, |this, _, event: &MarkupRequested, cx| {
@@ -154,6 +206,8 @@ impl PdfWindow {
             text_session: None,
             text_session_id: None,
             markup_panel,
+            markup_toolbar,
+            markup_style: None,
             can_undo: false,
             can_redo: false,
         }
@@ -168,6 +222,10 @@ impl PdfWindow {
         }
         let actor = self.actor.clone();
         let path = self.path.clone();
+        // Save is another Swift commit boundary; pending ink is written to
+        // the actor queue before the save request on the same serial worker.
+        self.reader
+            .update(cx, |reader, cx| reader.commit_pending_annotations(cx));
         let sessions = self.reader.read(cx).commit_data();
         let reader = self.reader.downgrade();
         self.save_status = SaveStatus::Saving;
@@ -231,7 +289,7 @@ impl PdfWindow {
     }
 
     /// Cancel the active draft without committing, then return to read mode.
-    pub fn cancel_tool(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn cancel_tool(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         // Cancel any pending text session slot on the actor first so a draft
         // is never persisted (§5.8 ESC semantics).
         if let Some(id) = self.text_session_id.take() {
@@ -250,7 +308,7 @@ impl PdfWindow {
             })
             .detach();
         }
-        self.switch_tool(WorkMode::Read, ToolKind::Read, window, cx);
+        self.switch_tool(WorkMode::Read, ToolKind::Read, cx);
     }
 
     /// Begin a text-edit session on the current page. The text model is
@@ -349,14 +407,11 @@ impl PdfWindow {
     /// Switch the active tool through the Swift tool-switch order: compute
     /// the receipt on the view, commit any active session on the actor, then
     /// activate the new tool and refresh the generation snapshot.
-    fn switch_tool(
-        &mut self,
-        mode: WorkMode,
-        tool: ToolKind,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn switch_tool(&mut self, mode: WorkMode, tool: ToolKind, cx: &mut Context<Self>) {
         let reader = self.reader.clone();
+        // Swift `switchToTool` calls `commitAllActiveSessions()` first: pen
+        // strokes stay as draft layers until this boundary.
+        reader.update(cx, |reader, cx| reader.commit_pending_annotations(cx));
         let (receipt, sessions) =
             reader.update(cx, |reader, _| reader.switch_tool(mode, tool));
         if receipt.dismiss_panel || receipt.clear_selection {
@@ -367,7 +422,7 @@ impl PdfWindow {
         }
         let actor = self.actor.clone();
         let reader_weak = reader.downgrade();
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             for (id, command) in sessions {
                 let _ = actor.commit_session(id, command).await;
             }
@@ -385,25 +440,97 @@ impl PdfWindow {
         .detach();
     }
 
-    fn set_read_tool(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.switch_tool(WorkMode::Read, ToolKind::Read, window, cx);
+    fn set_read_tool(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.switch_tool(WorkMode::Read, ToolKind::Read, cx);
     }
 
     fn set_watermark_tool(
         &mut self,
         _: &ClickEvent,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.switch_tool(WorkMode::Edit, ToolKind::Watermark, window, cx);
+        self.switch_tool(WorkMode::Edit, ToolKind::Watermark, cx);
     }
 
-    fn set_markup_tool(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.switch_tool(WorkMode::Markup, ToolKind::TextSelect, window, cx);
+    fn set_markup_tool(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        // Toggle: tapping Markup while already in markup returns to Read,
+        // matching Swift PDFWindowController.toggleMarkup.
+        if self.reader.read(cx).work_mode() == WorkMode::Markup {
+            self.markup_style = None;
+            self.switch_tool(WorkMode::Read, ToolKind::Read, cx);
+        } else {
+            // Restore the toolbar's last tool, as Swift re-activates the
+            // previously selected Markup tool controller.
+            let selected = self.markup_toolbar.read(cx).selected();
+            self.on_markup_tool_selected(selected, cx);
+        }
     }
 
-    fn set_fillsign_tool(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.switch_tool(WorkMode::FillSign, ToolKind::Read, window, cx);
+    /// Toolbar button event. Text-markup subtypes set `markup_style` and
+    /// enter the select tool; drawing tools activate their view tool with
+    /// Swift's default stroke/shape properties.
+    fn on_markup_tool_selected(&mut self, tool: MarkupTool, cx: &mut Context<Self>) {
+        if let Some(subtype) = tool.subtype() {
+            let style = self.markup_toolbar.read(cx).style();
+            self.markup_style = Some(MarkupStyle {
+                subtype,
+                color: style.color,
+            });
+            self.switch_tool(WorkMode::Markup, ToolKind::TextSelect, cx);
+            return;
+        }
+        self.markup_style = None;
+        let kind = match tool {
+            MarkupTool::Select => ToolKind::Read,
+            MarkupTool::Hand => ToolKind::Hand,
+            MarkupTool::StickyNote => ToolKind::StickyNote,
+            MarkupTool::Pen => {
+                self.reader
+                    .update(cx, |reader, cx| reader.set_draw_style((0.0, 0.0, 0.0), 1.0, 2.0, cx));
+                ToolKind::InkPen
+            }
+            MarkupTool::Highlighter => {
+                self.reader.update(cx, |reader, cx| {
+                    reader.set_draw_style((1.0, 0.84, 0.0), 0.5, 20.0, cx)
+                });
+                ToolKind::InkHighlighter
+            }
+            MarkupTool::Rectangle
+            | MarkupTool::Circle
+            | MarkupTool::Line
+            | MarkupTool::Arrow => {
+                self.reader
+                    .update(cx, |reader, cx| reader.set_draw_style((0.9, 0.2, 0.2), 1.0, 2.0, cx));
+                match tool {
+                    MarkupTool::Rectangle => ToolKind::Rectangle,
+                    MarkupTool::Circle => ToolKind::Circle,
+                    MarkupTool::Line => ToolKind::Line,
+                    _ => ToolKind::Arrow,
+                }
+            }
+            MarkupTool::Eraser => ToolKind::Eraser,
+            MarkupTool::Emoji => ToolKind::Stamp,
+            _ => ToolKind::Read,
+        };
+        self.switch_tool(WorkMode::Markup, kind, cx);
+    }
+
+    /// Select a markup subtype from the Annotate menu. The toolbar is the
+    /// single source of truth: selecting a tool emits `MarkupToolSelected`,
+    /// whose subscriber sets `markup_style` and switches the view tool.
+    pub fn apply_markup_from_menu(&mut self, subtype: MarkupSubtype, cx: &mut Context<Self>) {
+        let tool = match subtype {
+            MarkupSubtype::Highlight => MarkupTool::Highlight,
+            MarkupSubtype::Underline => MarkupTool::Underline,
+            MarkupSubtype::Strikeout => MarkupTool::Strikeout,
+            MarkupSubtype::Squiggly => MarkupTool::Squiggly,
+        };
+        self.markup_toolbar.update(cx, |toolbar, cx| toolbar.select(tool, cx));
+    }
+
+    fn set_fillsign_tool(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.switch_tool(WorkMode::FillSign, ToolKind::Read, cx);
     }
 
     fn toggle_title_menu(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -923,6 +1050,15 @@ impl Render for PdfWindow {
             self.inspector_open,
         );
         let reader = self.reader.clone();
+        let center_width = window.viewport_size().width
+            - if self.sidebar_open { self.sidebar_width } else { px(0.) }
+            - if self.inspector_open {
+                self.inspector_width
+            } else {
+                px(0.)
+            };
+        self.markup_toolbar
+            .update(cx, |toolbar, _| toolbar.set_available_width(center_width));
         let dark = matches!(
             window.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
@@ -955,6 +1091,18 @@ impl Render for PdfWindow {
             .on_action(cx.listener(|this, _: &CancelTool, window, cx| {
                 this.cancel_tool(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &MarkupHighlight, _, cx| {
+                this.apply_markup_from_menu(MarkupSubtype::Highlight, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MarkupUnderline, _, cx| {
+                this.apply_markup_from_menu(MarkupSubtype::Underline, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MarkupStrikeout, _, cx| {
+                this.apply_markup_from_menu(MarkupSubtype::Strikeout, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MarkupNote, _, cx| {
+                this.on_markup_tool_selected(MarkupTool::StickyNote, cx);
+            }))
             .flex()
             .flex_col()
             .child(self.render_chrome(dark, cx))
@@ -965,7 +1113,6 @@ impl Render for PdfWindow {
                     .flex_1()
                     .flex()
                     .flex_row()
-                    .overflow_hidden()
                     .child(left)
                     .child(
                         div()
@@ -975,6 +1122,13 @@ impl Render for PdfWindow {
                             .h_full()
                             .min_w(PDF_CENTER_MIN)
                             .child(reader)
+                            // MarkupToolbar is an overlay on the PDF area,
+                            // matching UnifiedOverlayController: it must not
+                            // take part in flex layout or shrink the reader.
+                            .when(
+                                self.reader.read(cx).work_mode() == WorkMode::Markup,
+                                |d| d.child(self.markup_toolbar.clone()),
+                            )
                             .children(self.text_edit_panel(cx))
                             .child(self.markup_panel.clone()),
                     )

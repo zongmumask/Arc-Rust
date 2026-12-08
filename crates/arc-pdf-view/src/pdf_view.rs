@@ -4,9 +4,12 @@
 //! prefetch band owns a `PageView` entity; the entity (and its tiles) dies
 //! after 150ms outside the band.
 
+mod drawing;
 mod selection;
 
-pub use selection::SelectionChanged;
+pub use drawing::AnnotationEdited;
+pub use selection::{SelectionChanged, SelectionCommitted};
+use drawing::DrawingDraft;
 use selection::SelectionState;
 
 use crate::page_view::PageView;
@@ -22,7 +25,7 @@ use arc_pdf_runtime::{
 };
 use gpui::{
     canvas, div, point, px, size, App, AppContext, BlendMode, Bounds, ClickEvent, Context, Corners,
-    Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton,
+    CursorStyle, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton,
     MouseMoveEvent, ParentElement, PinchEvent, Render, ScrollDelta, ScrollEvent,
     ScrollHandle, StatefulInteractiveElement, Styled, Task, Window,
 };
@@ -89,7 +92,22 @@ pub struct PdfView {
     /// navigation-panel selection.
     annotation_snapshots: Vec<arc_pdf_engine::AnnotationSnapshot>,
     selection: SelectionState,
+    /// Text hit-test result for the current hover position, drives I-beam.
+    hover_text: bool,
+    hover_token: u64,
+    last_hover_point: Option<(usize, i32, i32)>,
     mark_style: MarkupStyle,
+    /// Style snapshot used by pen/highlighter/shape tools.
+    draw_color: (f32, f32, f32),
+    draw_opacity: f32,
+    draw_line_width: f32,
+    /// Glyph placed by the sticker tool.
+    stamp_text: String,
+    /// In-flight gesture for drawing tools, erased during pan/ink/shape/eraser.
+    drawing: DrawingDraft,
+    /// Finished ink strokes still shown as draft layers. Like Swift's
+    /// `InkDrawingSession`, they stay out of the PDF until a commit boundary.
+    draft_edits: Vec<arc_pdf_core::AnnotationEdit>,
     /// 1x1 opaque blue pixel stretched over selection rects. GPUI applies
     /// `element_blend_mode` only to painted images, not `paint_path`, so the
     /// multiply highlight must go through `paint_image` (§5.7).
@@ -125,7 +143,16 @@ impl PdfView {
             multiply_annotations: HashSet::new(),
             annotation_snapshots: Vec::new(),
             selection: SelectionState::default(),
+            hover_text: false,
+            hover_token: 0,
+            last_hover_point: None,
             mark_style: MarkupStyle::default(),
+            draw_color: (0.0, 0.0, 0.0),
+            draw_opacity: 1.0,
+            draw_line_width: 2.0,
+            stamp_text: "⭐".to_string(),
+            drawing: DrawingDraft::None,
+            draft_edits: Vec::new(),
             selection_tint: Arc::new(gpui::RenderImage::new([image::Frame::new({
                 // A large solid tile avoids atlas edge sampling bleeding dark
                 // padding into the highlighted rect when a 1x1 image is
@@ -1108,15 +1135,18 @@ impl PdfView {
             }
         }
         let mut vectors = Vec::new();
+        let scroll_origin = self.scroll_handle.bounds().origin;
+        let vector_inset = inset + scroll_origin.x.as_f32();
+        let vector_origin_y = scroll_origin.y.as_f32() / zoom;
         for (key, snapshot) in &self.annotation_vector_layers {
             if let Some(frame) = self.frames.get(key.selection.page.0 as usize) {
                 vectors.extend(crate::annotation_layer::build_vector_paths(
                     snapshot,
                     frame.rect.origin.x,
-                    frame.rect.origin.y,
+                    frame.rect.origin.y + vector_origin_y,
                     frame.size_pt.height,
                     zoom,
-                    inset,
+                    vector_inset,
                 ));
             }
         }
@@ -1125,6 +1155,7 @@ impl PdfView {
             tiles,
             annotations,
             vectors,
+            draft: self.draft_paint_paths(),
             selections,
             selection_tint: self.selection_tint.clone(),
         }
@@ -1144,10 +1175,25 @@ impl PdfView {
         let content_size = self.content_size();
         let current_bucket = ScaleBucket::from_scale(self.zoom * window.scale_factor());
         let state = self.paint_state(cx, current_bucket, self.content_generation);
+        let cursor = match self.tool_state.tool() {
+            ToolKind::TextSelect if self.hover_text => CursorStyle::IBeam,
+            ToolKind::Hand => CursorStyle::OpenHand,
+            ToolKind::InkPen
+            | ToolKind::InkHighlighter
+            | ToolKind::Rectangle
+            | ToolKind::Circle
+            | ToolKind::Line
+            | ToolKind::Arrow
+            | ToolKind::StickyNote
+            | ToolKind::Stamp
+            | ToolKind::Eraser => CursorStyle::Crosshair,
+            _ => CursorStyle::Arrow,
+        };
         div()
             .id("pdf-view")
             .track_focus(&self.focus)
             .size_full()
+            .cursor(cursor)
             .overflow_y_scroll()
             .track_scroll(&self.scroll_handle)
             .capture_scroll(cx.listener(|this: &mut Self, event: &ScrollEvent, window, cx| {
@@ -1191,23 +1237,40 @@ impl PdfView {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this: &mut Self, event: &gpui::MouseDownEvent, _, cx| {
+                cx.listener(|this: &mut Self, event: &gpui::MouseDownEvent, window, cx| {
+                    if this.handle_drawing_mouse_down(event.position, window, cx) {
+                        return;
+                    }
                     this.handle_selection_mouse_down(event.position, event.click_count, cx);
                 }),
             )
-            .on_mouse_move(cx.listener(|this: &mut Self, event: &MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(|this: &mut Self, event: &MouseMoveEvent, window, cx| {
                 if event.pressed_button != Some(MouseButton::Left) {
+                    this.update_hover_cursor(event.position, cx);
+                    return;
+                }
+                if this.handle_drawing_mouse_move(event.position, window, cx) {
                     return;
                 }
                 this.handle_selection_mouse_move(event.position, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this: &mut Self, _, _, cx| this.handle_selection_mouse_up(cx)),
+                cx.listener(|this: &mut Self, _, _, cx| {
+                    if this.handle_drawing_mouse_up(cx) {
+                        return;
+                    }
+                    this.handle_selection_mouse_up(cx);
+                }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this: &mut Self, _, _, cx| this.handle_selection_mouse_up(cx)),
+                cx.listener(|this: &mut Self, _, _, cx| {
+                    if this.handle_drawing_mouse_up(cx) {
+                        return;
+                    }
+                    this.handle_selection_mouse_up(cx);
+                }),
             )
             .child(
                 canvas(
@@ -1299,6 +1362,9 @@ impl PdfView {
                         for vector in &state.vectors {
                             window.paint_path(vector.path.clone(), vector.color);
                         }
+                        for vector in &state.draft {
+                            window.paint_path(vector.path.clone(), vector.color);
+                        }
                     },
                 )
                 .w(content_size.width)
@@ -1313,6 +1379,7 @@ struct PaintState {
     tiles: Vec<(Bounds<gpui::Pixels>, std::sync::Arc<gpui::RenderImage>)>,
     annotations: Vec<(Bounds<gpui::Pixels>, std::sync::Arc<gpui::RenderImage>, bool)>,
     vectors: Vec<crate::annotation_layer::VectorPaintPath>,
+    draft: Vec<crate::annotation_layer::VectorPaintPath>,
     selections: Vec<Bounds<gpui::Pixels>>,
     selection_tint: Arc<gpui::RenderImage>,
 }
@@ -1368,6 +1435,7 @@ fn tile_bounds(frame: &PageFrame, tile: &crate::page_view::TileImage, zoom: f32,
 impl gpui::EventEmitter<VisiblePageChanged> for PdfView {}
 impl gpui::EventEmitter<AnnotationSelected> for PdfView {}
 impl gpui::EventEmitter<SelectionChanged> for PdfView {}
+impl gpui::EventEmitter<SelectionCommitted> for PdfView {}
 
 impl Focusable for PdfView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {

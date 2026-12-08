@@ -4,11 +4,13 @@
 //! shared by the engine, render scheduler and UI layers. It must remain
 //! platform-independent and easy to test without a window.
 
+mod annotation_edit;
 mod page_label;
 mod text_model;
 mod text_selection;
 mod watermark;
 
+pub use annotation_edit::{AnnotationEdit, AnnotationKind};
 pub use page_label::{PageLabelRange, PageLabelStyle};
 pub use text_model::{
     CharacterInfo, GlyphInfo, SemanticTextSource, TextModel, TextObjectInfo, TextRun,

@@ -53,6 +53,17 @@ pub enum ToolKind {
     /// the document session/commit path; the resulting markup is committed
     /// as a separate reversible command.
     TextSelect,
+    /// Scroll-only tool, matching Swift `HandTool`.
+    Hand,
+    InkPen,
+    InkHighlighter,
+    Rectangle,
+    Circle,
+    Line,
+    Arrow,
+    StickyNote,
+    Eraser,
+    Stamp,
 }
 
 impl ToolKind {
@@ -62,6 +73,16 @@ impl ToolKind {
             Self::Watermark => "Watermark",
             Self::Text => "Text",
             Self::TextSelect => "Select",
+            Self::Hand => "Hand",
+            Self::InkPen => "Pen",
+            Self::InkHighlighter => "Highlighter",
+            Self::Rectangle => "Rectangle",
+            Self::Circle => "Circle",
+            Self::Line => "Line",
+            Self::Arrow => "Arrow",
+            Self::StickyNote => "Sticky Note",
+            Self::Eraser => "Eraser",
+            Self::Stamp => "Sticker",
         }
     }
 }
