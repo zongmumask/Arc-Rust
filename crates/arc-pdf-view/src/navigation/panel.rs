@@ -7,9 +7,10 @@ use crate::pdf_view::VisiblePageChanged;
 use arc_pdf_runtime::PdfiumActor;
 use gpui::{
     div, px, svg, AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Render, RenderImage,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
 };
+use std::sync::Arc;
 
 const NAV_THUMBNAIL_SVG: &[u8] = include_bytes!("../../../../assets/svg/nav_thumbnail.svg");
 const NAV_OUTLINE_SVG: &[u8] = include_bytes!("../../../../assets/svg/nav_outline.svg");
@@ -209,6 +210,11 @@ impl NavigationPanelState {
             self.select_panel(NavigationPanel::Outline, cx);
         }
         cx.notify();
+    }
+
+    /// Cached thumbnail image for the Pages organizer grid.
+    pub fn thumbnail_image(&self, index: usize) -> Option<Arc<RenderImage>> {
+        self.thumbnails.get(index)?.image.clone()
     }
 
     /// Called by the PDF window on every frame; only stores the real pane width.

@@ -207,6 +207,33 @@ impl PdfiumActor {
         receiver
     }
 
+    /// Rotate one page clockwise.
+    pub fn rotate_page(&self, index: usize) -> oneshot::Receiver<Result<bool, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::RotatePage { index, reply });
+        receiver
+    }
+
+    /// Delete one page; undo restores it from an in-memory single-page PDF.
+    pub fn delete_page(&self, index: usize) -> oneshot::Receiver<Result<bool, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::DeletePage { index, reply });
+        receiver
+    }
+
+    /// Move one page to another position.
+    pub fn move_page(
+        &self,
+        from: usize,
+        to: usize,
+    ) -> oneshot::Receiver<Result<bool, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self
+            .sender
+            .unbounded_send(Request::MovePage { from, to, reply });
+        receiver
+    }
+
     /// Widget snapshot at a page-view point.
     pub fn form_field_at(
         &self,

@@ -8,16 +8,17 @@ use super::edit::EditSnapshot;
 use super::guard::RenderGuard;
 use super::message::{LayerSnapshot, Request};
 use super::session::{
-    annotation_commands, annotation_removal_commands, commands_for, fillsign_commands,
-    image_commands, markup_commands, object_matrix_commands, reorder_commands, WatermarkSession,
+    annotation_commands, annotation_removal_commands, commands_for, delete_page_commands,
+    fillsign_commands, image_commands, markup_commands, move_page_commands,
+    object_matrix_commands, reorder_commands, rotate_page_commands, WatermarkSession,
 };
 use super::types::{ActorError, DocumentInfo, SaveReport, UndoStatus};
 use crate::pdfium_gate::PdfiumGate;
 use arc_pdf_core::{PageId, TextSelection};
 use arc_pdf_engine::{
     annotation_edit_at, create_annotation, create_fill_sign, create_image, create_text_markup,
-    object_matrix, paragraph_at, remove_annotation, remove_object, reorder_object, transform_object,
-    Document, DocumentEditor, PendingSession,
+    delete_page, move_page, object_matrix, paragraph_at, remove_annotation, remove_object,
+    reorder_object, rotate_page, transform_object, Document, DocumentEditor, PendingSession,
 };
 use futures::StreamExt;
 use std::path::PathBuf;
@@ -350,6 +351,49 @@ fn handle(
                     editor.register_undo(undo, redo);
                     editor.mark_annotation_dirty(edit.page.0);
                     Ok(Some(index))
+                });
+            let _ = reply.send(result);
+        }
+        Request::RotatePage { index, reply } => {
+            let result = editor
+                .as_mut()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    let rotation = rotate_page(editor.document(), index).map_err(|error| {
+                        ActorError::Engine(error.to_string())
+                    })?;
+                    let (undo, redo) = rotate_page_commands(index, rotation.0, rotation.1);
+                    editor.register_undo(undo, redo);
+                    editor.mark_structure_dirty();
+                    Ok(true)
+                });
+            let _ = reply.send(result);
+        }
+        Request::DeletePage { index, reply } => {
+            let result = editor
+                .as_mut()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    let data = delete_page(editor.document(), index)
+                        .map_err(|error| ActorError::Engine(error.to_string()))?;
+                    let (undo, redo) = delete_page_commands(index, data);
+                    editor.register_undo(undo, redo);
+                    editor.mark_structure_dirty();
+                    Ok(true)
+                });
+            let _ = reply.send(result);
+        }
+        Request::MovePage { from, to, reply } => {
+            let result = editor
+                .as_mut()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    let (old_order, new_order) = move_page(editor.document(), from, to)
+                        .map_err(|error| ActorError::Engine(error.to_string()))?;
+                    let (undo, redo) = move_page_commands(old_order, new_order);
+                    editor.register_undo(undo, redo);
+                    editor.mark_structure_dirty();
+                    Ok(true)
                 });
             let _ = reply.send(result);
         }

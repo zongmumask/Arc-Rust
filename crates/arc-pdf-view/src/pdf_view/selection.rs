@@ -132,6 +132,13 @@ impl PdfView {
         at: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        if self.pages_view_active {
+            if self.hover_text {
+                self.hover_text = false;
+                cx.notify();
+            }
+            return;
+        }
         let Some(point) = self.page_point_from_window(at) else {
             self.last_hover_point = None;
             if self.hover_text {

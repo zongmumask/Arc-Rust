@@ -6,9 +6,9 @@
 
 use arc_pdf_engine::{
     apply_watermark, create_annotation, create_fill_sign, create_image, create_text_markup,
-    current_document, remove_annotation, remove_object, remove_text_markup, remove_watermark,
-    reorder_object, transform_object, Command, CommitPayload, EngineError, PdfSession, Result,
-    TextEditSnapshot,
+    current_document, delete_page, insert_page, remove_annotation, remove_object,
+    remove_text_markup, remove_watermark, reorder_object, reorder_pages, set_page_rotation,
+    transform_object, Command, CommitPayload, EngineError, PdfSession, Result, TextEditSnapshot,
 };
 
 use super::edit::{EditCommand, MarkupEdit};
@@ -431,6 +431,134 @@ pub fn reorder_commands(
     (
         Box::new(ReorderObjectCommand { page, from: to, to: from }),
         Box::new(ReorderObjectCommand { page, from, to }),
+    )
+}
+
+#[derive(Debug)]
+struct RotatePageCommand {
+    index: usize,
+    from: i32,
+    to: i32,
+}
+
+impl Command for RotatePageCommand {
+    fn label(&self) -> &'static str {
+        "pages.rotate"
+    }
+
+    fn execute(&self) -> Result<Box<dyn Command>> {
+        let document = current_document()?;
+        set_page_rotation(&document, self.index, self.to)?;
+        Ok(Box::new(RotatePageCommand {
+            index: self.index,
+            from: self.to,
+            to: self.from,
+        }))
+    }
+
+    fn touches_content(&self) -> bool {
+        true
+    }
+}
+
+#[derive(Debug)]
+struct DeletePageCommand {
+    index: usize,
+}
+
+impl Command for DeletePageCommand {
+    fn label(&self) -> &'static str {
+        "pages.delete"
+    }
+
+    fn execute(&self) -> Result<Box<dyn Command>> {
+        let document = current_document()?;
+        let data = delete_page(&document, self.index)?;
+        Ok(Box::new(InsertPageCommand {
+            index: self.index,
+            data,
+        }))
+    }
+
+    fn touches_content(&self) -> bool {
+        true
+    }
+}
+
+#[derive(Debug)]
+struct InsertPageCommand {
+    index: usize,
+    data: Vec<u8>,
+}
+
+impl Command for InsertPageCommand {
+    fn label(&self) -> &'static str {
+        "pages.insertPage"
+    }
+
+    fn execute(&self) -> Result<Box<dyn Command>> {
+        let document = current_document()?;
+        insert_page(&document, &self.data, self.index)?;
+        Ok(Box::new(DeletePageCommand { index: self.index }))
+    }
+
+    fn touches_content(&self) -> bool {
+        true
+    }
+}
+
+#[derive(Debug)]
+struct MovePageCommand {
+    order: Vec<i32>,
+    inverse: Vec<i32>,
+}
+
+impl Command for MovePageCommand {
+    fn label(&self) -> &'static str {
+        "pages.move"
+    }
+
+    fn execute(&self) -> Result<Box<dyn Command>> {
+        let document = current_document()?;
+        reorder_pages(&document, &self.order)?;
+        Ok(Box::new(MovePageCommand {
+            order: self.inverse.clone(),
+            inverse: self.order.clone(),
+        }))
+    }
+
+    fn touches_content(&self) -> bool {
+        true
+    }
+}
+
+pub fn rotate_page_commands(index: usize, from: i32, to: i32) -> (Box<dyn Command>, Box<dyn Command>) {
+    (
+        Box::new(RotatePageCommand { index, from: to, to: from }),
+        Box::new(RotatePageCommand { index, from, to }),
+    )
+}
+
+pub fn delete_page_commands(index: usize, data: Vec<u8>) -> (Box<dyn Command>, Box<dyn Command>) {
+    (
+        Box::new(InsertPageCommand { index, data }),
+        Box::new(DeletePageCommand { index }),
+    )
+}
+
+pub fn move_page_commands(
+    old_order: Vec<i32>,
+    new_order: Vec<i32>,
+) -> (Box<dyn Command>, Box<dyn Command>) {
+    (
+        Box::new(MovePageCommand {
+            order: old_order.clone(),
+            inverse: new_order.clone(),
+        }),
+        Box::new(MovePageCommand {
+            order: new_order,
+            inverse: old_order,
+        }),
     )
 }
 
