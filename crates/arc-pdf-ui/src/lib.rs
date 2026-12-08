@@ -1,5 +1,7 @@
 //! Minimal GPUI views for the Arc PDF reader.
 
+mod batch;
+mod batch_window;
 mod edit_toolbar;
 mod fillsign_toolbar;
 mod library;

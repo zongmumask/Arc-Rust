@@ -7,6 +7,7 @@ pub(super) const LIBRARY_SIDEBAR_SVG: &[u8] = include_bytes!("../../../assets/sv
 pub(super) const LIBRARY_RECENT_SVG: &[u8] = include_bytes!("../../../assets/svg/library_recent.svg");
 pub(super) const LIBRARY_STARRED_SVG: &[u8] = include_bytes!("../../../assets/svg/library_starred.svg");
 pub(super) const LIBRARY_FOLDER_SVG: &[u8] = include_bytes!("../../../assets/svg/library_folder.svg");
+pub(super) const DELETE_SVG: &[u8] = include_bytes!("../../../assets/svg/delete.svg");
 pub(super) const LIBRARY_SORT_SVG: &[u8] = include_bytes!("../../../assets/svg/library_sort_arrows.svg");
 pub(super) const LIBRARY_SEARCH_SVG: &[u8] = include_bytes!("../../../assets/svg/library_search.svg");
 pub(super) const MODE_PAGES_SVG: &[u8] = include_bytes!("../../../assets/svg/mode_pages.svg");

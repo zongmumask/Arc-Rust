@@ -25,6 +25,19 @@ const PDF_INSPECTOR_MAX: Pixels = px(400.);
 const PDF_SIDEBAR_WIDTH: Pixels = px(250.);
 const PDF_INSPECTOR_WIDTH: Pixels = px(250.);
 const PDF_CENTER_MIN: Pixels = px(400.);
+
+// PagesViewController geometry and PagesTransitionCoordinator timings.
+const PAGES_COLUMNS: usize = 6;
+const PAGES_GAP: Pixels = px(20.);
+const PAGES_INSET_X: Pixels = px(40.);
+const PAGES_INSET_Y: Pixels = px(20.);
+const PAGES_TOOLBAR_HEIGHT: Pixels = px(44.);
+const PAGES_LABEL_HEIGHT: Pixels = px(30.);
+const PAGES_ASPECT: f32 = 1.414;
+const PAGES_FLIGHT_DURATION: Duration = Duration::from_millis(300);
+const PAGES_CROSSFADE_DURATION: Duration = Duration::from_millis(80);
+const PAGES_BACKGROUND_FADE_DURATION: Duration = Duration::from_millis(150);
+
 use crate::edit_toolbar::{EditTool, EditToolSelected, EditToolbar};
 use crate::fillsign_toolbar::{FillSignToolSelected, FillSignToolbar};
 use crate::markup_toolbar::{
@@ -33,8 +46,8 @@ use crate::markup_toolbar::{
 use crate::text_markup_panel::{MarkupRequested, TextMarkupPanel};
 use arc_pdf_view::{
     AnnotationEdited, AnnotationSelected, EditActionRequested, EditPhase,
-    FillSignActionRequested, NavigationPanelState, PdfView, SelectionChanged, SelectionCommitted,
-    ToolKind, WorkMode,
+    FillSignActionRequested, NavigationPanelState, PageFlightSource, PdfView, SelectionChanged,
+    SelectionCommitted, ToolKind, WorkMode,
 };
 use arc_pdf_i18n::tr;
 use arc_pdf_runtime::PdfiumActor;
@@ -43,6 +56,8 @@ use gpui::*;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
 // Global actions for the PDF window. Registered by the root app so Save and
 // tool changes work anywhere in the window, matching Swift's command menu.
@@ -110,6 +125,26 @@ struct FormFieldFocus {
     rect: Rect,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PagesTransitionKind {
+    Show,
+    Dismiss,
+}
+
+struct PagesFlight {
+    index: usize,
+    image: Arc<gpui::RenderImage>,
+    from: Bounds<Pixels>,
+    to: Bounds<Pixels>,
+}
+
+struct PagesTransition {
+    token: u64,
+    kind: PagesTransitionKind,
+    flights: Vec<PagesFlight>,
+    duration: Duration,
+}
+
 pub struct PdfWindow {
     path: PathBuf,
     sidebar_open: bool,
@@ -117,8 +152,14 @@ pub struct PdfWindow {
     /// Mirrors ArcPDFKit `Document.isPagesViewActive`: page organizer owns the
     /// document surface while open. It is a panel, not a `WorkMode` case.
     pages_view_active: bool,
+    pages_closing: bool,
     page_selection: PageSelection,
     pages_error: Option<String>,
+    pages_scroll_handle: ScrollHandle,
+    pages_transition: Option<PagesTransition>,
+    pages_transition_token: u64,
+    pages_overlay_width: Pixels,
+    pages_viewport_height: Pixels,
     /// Mirrors `toolsPopover?.isShown`: transient launcher, not a work mode.
     tools_popover_open: bool,
     sidebar_width: Pixels,
@@ -328,8 +369,14 @@ impl PdfWindow {
             sidebar_open: false,
             inspector_open: false,
             pages_view_active: false,
+            pages_closing: false,
             page_selection: PageSelection::new(),
             pages_error: None,
+            pages_scroll_handle: ScrollHandle::new(),
+            pages_transition: None,
+            pages_transition_token: 0,
+            pages_overlay_width: px(0.),
+            pages_viewport_height: px(0.),
             tools_popover_open: false,
             sidebar_width: PDF_SIDEBAR_WIDTH,
             inspector_width: PDF_INSPECTOR_WIDTH,
@@ -1250,24 +1297,31 @@ impl PdfWindow {
     /// Swift `exitPagesModeIfNeeded`: Tools and every work-mode toggle leave
     /// the page organizer first so the document surface is interactive again.
     fn exit_pages_mode_if_needed(&mut self, cx: &mut Context<Self>) {
-        if !self.pages_view_active {
+        if !self.pages_view_active || self.pages_closing {
             return;
         }
-        self.pages_view_active = false;
+        // macOS keeps `isPagesViewVisible == true` until `playDismiss`
+        // finishes, so the toolbar stays on while the grid flies out.
+        self.pages_closing = true;
+        self.begin_pages_transition(PagesTransitionKind::Dismiss, cx);
         self.reader
             .update(cx, |reader, cx| reader.set_pages_view_active(false, cx));
-        self.page_selection.clear();
-        self.pages_error = None;
         cx.notify();
     }
 
-    fn set_pages_view(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn set_pages_view(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.pages_view_active {
-            self.exit_pages_mode_if_needed(cx);
+            if !self.pages_closing {
+                self.exit_pages_mode_if_needed(cx);
+            }
             return;
         }
         self.close_tools_popover(cx);
+        // Pages is a workspace-wide overlay in macOS, not a centre-pane panel.
+        self.pages_overlay_width = window.viewport_size().width;
+        self.pages_viewport_height = window.viewport_size().height - TOOLBAR_HEIGHT;
         self.pages_view_active = true;
+        self.pages_closing = false;
         self.reader
             .update(cx, |reader, cx| reader.set_pages_view_active(true, cx));
         self.end_text_session(cx);
@@ -1277,13 +1331,188 @@ impl PdfWindow {
         self.actor.reset_form_focus();
         self.page_selection.clear();
         self.pages_error = None;
+        self.center_pages_grid(cx);
         let count = self.reader.read(cx).page_count();
         self.navigation.update(cx, |navigation, cx| {
             for index in 0..count {
                 navigation.request_thumbnail(index, cx);
             }
         });
+        self.begin_pages_transition(PagesTransitionKind::Show, cx);
         cx.notify();
+    }
+
+    /// `PagesViewController.calculateItemSize`: six fixed columns, 20pt gap,
+    /// 40pt horizontal inset, page aspect plus the 30pt label strip.
+    fn pages_grid_metrics(&self) -> (Pixels, Pixels) {
+        let width = (self.pages_overlay_width.as_f32()
+            - PAGES_INSET_X.as_f32() * 2.0
+            - PAGES_GAP.as_f32() * (PAGES_COLUMNS as f32 - 1.0))
+            .max(120.0);
+        let item_width = width / PAGES_COLUMNS as f32;
+        let item_height = item_width * PAGES_ASPECT + PAGES_LABEL_HEIGHT.as_f32();
+        (px(item_width), px(item_height))
+    }
+
+    fn pages_thumbnail_rect(&self, index: usize, scroll_y: Pixels) -> Bounds<Pixels> {
+        let (item_width, item_height) = self.pages_grid_metrics();
+        let col = index % PAGES_COLUMNS;
+        let row = index / PAGES_COLUMNS;
+        Bounds {
+            origin: point(
+                px(PAGES_INSET_X.as_f32()
+                    + col as f32 * (item_width.as_f32() + PAGES_GAP.as_f32())),
+                px(PAGES_INSET_Y.as_f32()
+                    + row as f32 * (item_height.as_f32() + PAGES_GAP.as_f32())
+                    - scroll_y.as_f32()),
+            ),
+            size: size(
+                item_width,
+                px(item_width.as_f32() * PAGES_ASPECT),
+            ),
+        }
+    }
+
+    fn pages_content_height(&self, page_count: usize) -> Pixels {
+        if page_count == 0 {
+            return PAGES_INSET_Y * 2.0;
+        }
+        let (_, item_height) = self.pages_grid_metrics();
+        let rows = page_count.div_ceil(PAGES_COLUMNS);
+        px(PAGES_INSET_Y.as_f32() * 2.0
+            + rows as f32 * item_height.as_f32()
+            + rows.saturating_sub(1) as f32 * PAGES_GAP.as_f32())
+    }
+
+    /// `prepareTransition()` scrolls the current page to the grid centre before
+    /// target frames are captured, otherwise the first page always appears to
+    /// fly into a cell that is not actually on screen.
+    fn center_pages_grid(&mut self, cx: &mut Context<Self>) {
+        let page_count = self.reader.read(cx).page_count();
+        if page_count == 0 {
+            return;
+        }
+        let current = self.reader.read(cx).current_page().min(page_count - 1);
+        let (_, item_height) = self.pages_grid_metrics();
+        let row = current / PAGES_COLUMNS;
+        let row_top = PAGES_INSET_Y.as_f32()
+            + row as f32 * (item_height.as_f32() + PAGES_GAP.as_f32());
+        let viewport = (self.pages_viewport_height.as_f32()
+            - PAGES_TOOLBAR_HEIGHT.as_f32())
+            .max(1.0);
+        let max_offset = (self.pages_content_height(page_count).as_f32() - viewport).max(0.0);
+        let offset =
+            (row_top + item_height.as_f32() * 0.5 - viewport * 0.5).clamp(0.0, max_offset);
+        self.pages_scroll_handle
+            .set_offset(point(px(0.), px(-offset)));
+    }
+
+    /// `PagesTransitionCoordinator.playShow/playDismiss`: the visible reader
+    /// pages fly to/from their grid thumbnail frames while the grid fades.
+    fn begin_pages_transition(
+        &mut self,
+        kind: PagesTransitionKind,
+        cx: &mut Context<Self>,
+    ) {
+        let (mut sources, visible_bounds) = {
+            let reader = self.reader.read(cx);
+            (
+                reader.visible_page_flight_sources(cx),
+                reader.visible_page_bounds(),
+            )
+        };
+        // Preview may still be in flight for a page; reuse the shared
+        // navigation thumbnail cache rather than dropping its flight layer.
+        {
+            let navigation = self.navigation.read(cx);
+            for (index, bounds) in visible_bounds {
+                if sources.iter().any(|source| source.index == index) {
+                    continue;
+                }
+                if let Some(image) = navigation.thumbnail_image(index) {
+                    sources.push(PageFlightSource {
+                        index,
+                        image,
+                        bounds,
+                    });
+                }
+            }
+        }
+        let scroll_y = px(-self.pages_scroll_handle.offset().y.as_f32());
+        // The flight overlay lives in `pdf-workspace`; the reader starts to the
+        // right of the navigation sidebar.
+        let source_x = if self.sidebar_open {
+            self.sidebar_width
+        } else {
+            px(0.)
+        };
+        let flights: Vec<PagesFlight> = sources
+            .into_iter()
+            .map(|source| {
+                let target = self.pages_thumbnail_rect(source.index, scroll_y);
+                let source_bounds = Bounds {
+                    origin: point(source.bounds.origin.x + source_x, source.bounds.origin.y),
+                    size: source.bounds.size,
+                };
+                let (from, to) = match kind {
+                    PagesTransitionKind::Show => (source_bounds, target),
+                    PagesTransitionKind::Dismiss => (target, source_bounds),
+                };
+                PagesFlight {
+                    index: source.index,
+                    image: source.image,
+                    from,
+                    to,
+                }
+            })
+            .collect();
+        let duration = if flights.is_empty() {
+            PAGES_BACKGROUND_FADE_DURATION
+        } else {
+            PAGES_FLIGHT_DURATION
+        };
+        self.pages_transition_token = self.pages_transition_token.wrapping_add(1);
+        let token = self.pages_transition_token;
+        let clear_after = duration
+            + if flights.is_empty() {
+                Duration::ZERO
+            } else {
+                PAGES_CROSSFADE_DURATION
+            };
+        self.pages_transition = Some(PagesTransition {
+            token,
+            kind,
+            flights,
+            duration,
+        });
+
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(clear_after).await;
+            if let Some(this) = weak.upgrade() {
+                cx.update_entity(&this, |this, cx| {
+                    let dismissed = this.pages_transition.as_ref().is_some_and(|transition| {
+                        transition.token == token
+                            && transition.kind == PagesTransitionKind::Dismiss
+                    });
+                    if this
+                        .pages_transition
+                        .as_ref()
+                        .is_some_and(|transition| transition.token == token)
+                    {
+                        this.pages_transition = None;
+                        if dismissed {
+                            this.pages_view_active = false;
+                            this.pages_closing = false;
+                            this.page_selection.clear();
+                            this.pages_error = None;
+                        }
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     fn selected_page_index(&self) -> Option<usize> {
@@ -1896,42 +2125,58 @@ impl PdfWindow {
     /// Page organizer overlay. Mirrors macOS `PagesViewController`: single /
     /// Command / Shift selection plus the kernel-backed rotate, delete and
     /// move operations. It is modal to the document view but not a WorkMode.
-    fn pages_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.pages_view_active {
+    fn pages_panel(&self, dark: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let dismissing = self
+            .pages_transition
+            .as_ref()
+            .is_some_and(|transition| transition.kind == PagesTransitionKind::Dismiss);
+        if !self.pages_view_active && !dismissing {
             return None;
         }
         let page_count = self.reader.read(cx).page_count();
         let navigation = self.navigation.read(cx);
+        let (item_width, item_height) = self.pages_grid_metrics();
+        let thumbnail_height = px(item_width.as_f32() * PAGES_ASPECT);
+        let content_width = (self.pages_overlay_width - PAGES_INSET_X * 2.0).max(px(0.));
+        let content_height = self.pages_content_height(page_count);
+        let accent: Hsla = rgb(0x0A84FF).into();
+        let fg: Hsla = if dark {
+            rgb(0xF5F5F7).into()
+        } else {
+            rgb(0x1D1D1F).into()
+        };
+        let muted: Hsla = if dark {
+            rgb(0x98989D).into()
+        } else {
+            rgb(0x6E6E73).into()
+        };
+        let border = if dark { rgb(0x3B3B3D) } else { rgb(0xD6D6D8) };
+
         let mut grid = div()
             .id("pages-grid")
-            .flex()
-            .flex_wrap()
-            .gap(px(12.))
-            .justify_center();
+            .relative()
+            .w(content_width)
+            .h(content_height);
         for index in 0..page_count {
             let selected = self.page_selection.is_selected(index);
             let thumbnail = navigation.thumbnail_image(index);
+            let col = index % PAGES_COLUMNS;
+            let row = index / PAGES_COLUMNS;
+            let left = PAGES_INSET_X.as_f32()
+                + col as f32 * (item_width.as_f32() + PAGES_GAP.as_f32());
+            let top = PAGES_INSET_Y.as_f32()
+                + row as f32 * (item_height.as_f32() + PAGES_GAP.as_f32());
             grid = grid.child(
                 div()
                     .id(("pages-page", index))
-                    .w(px(140.))
-                    .p(px(8.))
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top))
+                    .w(item_width)
+                    .h(item_height)
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(px(6.))
-                    .rounded(px(8.))
-                    .border(px(if selected { 3. } else { 1. }))
-                    .border_color(if selected {
-                        rgb(0x3B82F6)
-                    } else {
-                        rgb(0x5A5A5E)
-                    })
-                    .bg(if selected {
-                        hsla(0.6, 0.4, 0.95, 0.22)
-                    } else {
-                        hsla(0., 0., 0.18, 0.55)
-                    })
                     .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1950,13 +2195,16 @@ impl PdfWindow {
                     )
                     .child(
                         div()
-                            .w(px(124.))
-                            .h(px(160.))
+                            .w(item_width)
+                            .h(thumbnail_height)
                             .flex()
                             .items_center()
                             .justify_center()
                             .rounded(px(4.))
-                            .bg(rgb(0xF5F5F7))
+                            .border(px(if selected { 3. } else { 0. }))
+                            .border_color(accent)
+                            .bg(if dark { rgb(0x2C2C2E) } else { rgb(0xFFFFFF) })
+                            .shadow(small_shadow())
                             .child(if let Some(image) = thumbnail {
                                 img(ImageSource::Render(image))
                                     .w_full()
@@ -1965,27 +2213,40 @@ impl PdfWindow {
                                     .into_any_element()
                             } else {
                                 div()
-                                    .text_xs()
-                                    .text_color(rgb(0x777777))
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .text_size(px(11.))
+                                    .text_color(muted)
+                                    .child(format!("{}", index + 1))
                                     .child(tr("pages.title").into_owned())
                                     .into_any_element()
                             }),
                     )
                     .child(
                         div()
-                            .text_sm()
-                            .text_color(rgb(0xE5E5EA))
+                            .h(PAGES_LABEL_HEIGHT)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(13.))
+                            .text_color(if selected { fg } else { muted })
                             .child(format!("{}", index + 1)),
                     ),
             );
         }
+
         let selected = self.selected_page_index();
         let can_operate = selected.is_some();
         let can_delete = can_operate && page_count > 1;
         let can_move_left = selected.is_some_and(|index| index > 0);
         let can_move_right = selected.is_some_and(|index| index + 1 < page_count);
 
-        let action_button = |id: &'static str, label: String, enabled: bool, action: fn(&mut Self, &mut Context<Self>)| {
+        let action_button = |id: &'static str,
+                             label: String,
+                             enabled: bool,
+                             action: fn(&mut Self, &mut Context<Self>)| {
             div()
                 .id(id)
                 .px(px(10.))
@@ -2000,110 +2261,185 @@ impl PdfWindow {
                 .child(label)
         };
 
-        Some(div()
+        let fade = self
+            .pages_transition
+            .as_ref()
+            .map(|transition| (transition.kind, transition.duration));
+        let panel = div()
             .id("pages-panel-overlay")
-                .absolute()
-                .top(px(52.))
-                .bottom(px(12.))
-                .left(px(12.))
-                .right(px(12.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(hsla(0., 0., 0.04, 0.35))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .bg(if dark { rgb(0x1C1C1E) } else { rgb(0xF7F7F7) })
+            .text_color(fg)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .h(PAGES_TOOLBAR_HEIGHT)
+                    .flex_none()
+                    .px(px(16.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .border_b_1()
+                    .border_color(border)
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(tr("pages.title").into_owned()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(muted)
+                            .child(format!("{page_count}")),
+                    )
+                    .child(div().flex_1())
+                    .child(action_button(
+                        "pages-rotate",
+                        tr("pages.rotate").into_owned(),
+                        can_operate,
+                        Self::rotate_selected_page,
+                    ))
+                    .child(action_button(
+                        "pages-delete",
+                        tr("pages.delete").into_owned(),
+                        can_delete,
+                        Self::delete_selected_page,
+                    ))
+                    .child(action_button(
+                        "pages-move-left",
+                        "←".to_string(),
+                        can_move_left,
+                        |window, cx| window.move_selected_page(-1, cx),
+                    ))
+                    .child(action_button(
+                        "pages-move-right",
+                        "→".to_string(),
+                        can_move_right,
+                        |window, cx| window.move_selected_page(1, cx),
+                    ))
+                    .child(
+                        div()
+                            .id("pages-exit")
+                            .px(px(10.))
+                            .py(px(5.))
+                            .rounded(px(6.))
+                            .bg(hsla(0., 0., 1., if dark { 0.18 } else { 0.08 }))
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            })
+                            .on_click(cx.listener(|window, _, window_ctx, cx| {
+                                window.set_pages_view(&ClickEvent::default(), window_ctx, cx);
+                            }))
+                            .child(tr("pages.exit").into_owned()),
+                    ),
+            )
+            .when(self.pages_error.is_some(), |panel| {
+                panel.child(
                     div()
-                        .id("pages-panel")
-                        .w(px(820.))
-                        .max_h_full()
-                        .flex()
-                        .flex_col()
-                        .rounded(px(12.))
-                        .bg(hsla(0.12, 0.12, 0.13, 0.98))
-                        .shadow(small_shadow())
-                        .p(px(16.))
-                        .gap(px(12.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(rgb(0xF5F5F7))
-                                        .child(tr("pages.title").into_owned()),
-                                )
-                                .child(
-                                    div()
-                                        .id("pages-exit")
-                                        .px(px(10.))
-                                        .py(px(4.))
-                                        .rounded(px(6.))
-                                        .bg(hsla(0., 0., 1., 0.18))
-                                        .cursor_pointer()
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation()
-                                        })
-                                        .on_click(cx.listener(|window, _, window_ctx, cx| {
-                                            window.set_pages_view(
-                                                &ClickEvent::default(),
-                                                window_ctx,
-                                                cx,
-                                            );
-                                        }))
-                                        .child(tr("pages.exit").into_owned()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .child(action_button(
-                                    "pages-rotate",
-                                    tr("pages.rotate").into_owned(),
-                                    can_operate,
-                                    Self::rotate_selected_page,
-                                ))
-                                .child(action_button(
-                                    "pages-delete",
-                                    tr("pages.delete").into_owned(),
-                                    can_delete,
-                                    Self::delete_selected_page,
-                                ))
-                                .child(action_button(
-                                    "pages-move-left",
-                                    "←".to_string(),
-                                    can_move_left,
-                                    |window, cx| window.move_selected_page(-1, cx),
-                                ))
-                                .child(action_button(
-                                    "pages-move-right",
-                                    "→".to_string(),
-                                    can_move_right,
-                                    |window, cx| window.move_selected_page(1, cx),
-                                )),
-                        )
-                        .when(self.pages_error.is_some(), |panel| {
-                            panel.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(0xFF9A9A))
-                                    .child(self.pages_error.clone().unwrap_or_default()),
-                            )
-                        })
-                        .child(
-                            div()
-                                .id("pages-scroll")
-                                .flex_1()
-                                .overflow_y_scroll()
-                                .child(grid),
-                        ),
+                        .px(px(16.))
+                        .py(px(6.))
+                        .text_xs()
+                        .text_color(rgb(0xFF6B6B))
+                        .child(self.pages_error.clone().unwrap_or_default()),
                 )
-        .into_any_element())
+            })
+            .child(
+                div()
+                    .id("pages-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.pages_scroll_handle)
+                    .child(grid),
+            );
+
+        let panel = if let Some((kind, duration)) = fade {
+            let id = match kind {
+                PagesTransitionKind::Show => "pages-fade-show",
+                PagesTransitionKind::Dismiss => "pages-fade-dismiss",
+            };
+            panel
+                .with_animation(
+                    id,
+                    Animation::new(duration).with_easing(ease_in_out),
+                    move |panel, delta| {
+                        let opacity = match kind {
+                            PagesTransitionKind::Show => delta,
+                            PagesTransitionKind::Dismiss => 1.0 - delta,
+                        };
+                        panel.opacity(opacity)
+                    },
+                )
+                .into_any_element()
+        } else {
+            panel.into_any_element()
+        };
+
+        Some(panel)
+    }
+
+    fn pages_transition_overlay(&self) -> Option<AnyElement> {
+        let transition = self.pages_transition.as_ref()?;
+        if transition.flights.is_empty() {
+            return None;
+        }
+        let mut overlay = div()
+            .id("pages-transition-overlay")
+            .absolute()
+            .inset_0();
+        for flight in &transition.flights {
+            let from = flight.from;
+            let to = flight.to;
+            let image = flight.image.clone();
+            overlay = overlay.child(
+                div()
+                    .id(("pages-flight", flight.index))
+                    .absolute()
+                    .rounded(px(4.))
+                    .shadow(small_shadow())
+                    .with_animations(
+                        ("pages-flight-anim", flight.index),
+                        vec![
+                            Animation::new(PAGES_FLIGHT_DURATION).with_easing(ease_in_out),
+                            Animation::new(PAGES_CROSSFADE_DURATION),
+                        ],
+                        move |element, stage, delta| {
+                            if stage == 0 {
+                                element
+                                    .left(px(from.origin.x.as_f32()
+                                        + (to.origin.x.as_f32() - from.origin.x.as_f32()) * delta))
+                                    .top(px(from.origin.y.as_f32()
+                                        + (to.origin.y.as_f32() - from.origin.y.as_f32()) * delta))
+                                    .w(px(from.size.width.as_f32()
+                                        + (to.size.width.as_f32() - from.size.width.as_f32()) * delta))
+                                    .h(px(from.size.height.as_f32()
+                                        + (to.size.height.as_f32() - from.size.height.as_f32()) * delta))
+                                    .opacity(1.0)
+                            } else {
+                                element
+                                    .left(to.origin.x)
+                                    .top(to.origin.y)
+                                    .w(to.size.width)
+                                    .h(to.size.height)
+                                    .opacity(1.0 - delta)
+                            }
+                        },
+                    )
+                    .child(
+                        img(ImageSource::Render(image))
+                            .w_full()
+                            .h_full()
+                            .object_fit(ObjectFit::Contain),
+                    ),
+            );
+        }
+        Some(overlay.into_any_element())
     }
 
     fn image_edit_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -2618,6 +2954,8 @@ impl Render for PdfWindow {
             } else {
                 px(0.)
             };
+        self.pages_overlay_width = window.viewport_size().width;
+        self.pages_viewport_height = window.viewport_size().height - TOOLBAR_HEIGHT;
         self.markup_toolbar
             .update(cx, |toolbar, _| toolbar.set_available_width(center_width));
         let dark = matches!(
@@ -2759,7 +3097,6 @@ impl Render for PdfWindow {
                             .children(self.link_edit_panel())
                             .children(self.fillsign_draft_panel())
                             .children(self.form_field_panel())
-                            .children(self.pages_panel(cx))
                             .children(self.image_edit_panel(cx))
                             .child(self.markup_panel.clone()),
                     )
@@ -2774,6 +3111,8 @@ impl Render for PdfWindow {
                     } else {
                         div().into_any_element()
                     })
+                    .children(self.pages_panel(dark, cx))
+                    .children(self.pages_transition_overlay())
                     .children(self.overlay(window, cx)),
             )
             .when_some(marked_capsule, |d, layer| d.child(layer))

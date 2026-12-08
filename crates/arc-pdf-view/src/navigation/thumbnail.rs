@@ -1,7 +1,7 @@
 //! Navigation tab implementation; mirrors one Swift child controller.
 
 use super::{NavColors, NavigationEvent};
-use arc_pdf_core::{DocumentId, PageId};
+use arc_pdf_core::{ContentGeneration, DocumentId, PageId};
 use arc_pdf_render::{Priority, RenderFlags, RenderKey, RenderRole, ScaleBucket, TileCoord};
 use arc_pdf_runtime::{PdfiumActor, RenderGuard, RenderScope};
 use gpui::{
@@ -33,13 +33,25 @@ impl super::NavigationPanelState {
         if thumb.in_flight || thumb.image.is_some() {
             return;
         }
+        // The worker validates generation with `RenderGuard::can_render`; a
+        // guard built from `for_preview` starts at generation 0. Without the
+        // reader's live identity, every thumbnail request after an edit is
+        // dropped and the Pages grid never leaves its placeholder state.
+        let (document, generation) = self
+            .pdf_view
+            .as_ref()
+            .map(|view| {
+                let view = view.read(cx);
+                (view.document_id(), view.content_generation())
+            })
+            .unwrap_or((DocumentId(0), ContentGeneration::default()));
         let key = RenderKey {
-            document: DocumentId(0),
+            document,
             page: PageId(index as u32),
             role: RenderRole::Thumbnail,
             tile: Some(TileCoord { col: index as i32, row: 0 }),
             bucket: ScaleBucket::from_scale(2.0),
-            generation: arc_pdf_core::ContentGeneration::default(),
+            generation,
             flags: RenderFlags::default(),
         };
         let guard = RenderGuard::for_preview(
@@ -48,6 +60,7 @@ impl super::NavigationPanelState {
             RenderScope::Thumbnail,
             true,
         );
+        guard.set_generation(generation);
         thumb.in_flight = true;
         thumb.guard = Some(guard.clone());
         let actor = thumb.actor.clone();
@@ -55,17 +68,23 @@ impl super::NavigationPanelState {
         cx.spawn(async move |this, cx| {
             let result = actor.render_page(page, 2.0, guard.clone()).await;
             let image = match result {
-                Ok(Ok(raster)) if guard.valid() => {
+                Ok(Ok(raster)) if guard.can_render(generation) => {
                     Some(crate::page_view::image_from_raster(&raster))
                 }
                 _ => None,
             };
             if let Some(this) = this.upgrade() {
                 cx.update_entity(&this, |panel: &mut Self, cx| {
+                    let current_generation = panel
+                        .pdf_view
+                        .as_ref()
+                        .map(|view| view.read(cx).content_generation());
                     if let Some(thumb) = panel.thumbnails.get_mut(page.0 as usize) {
                         thumb.in_flight = false;
-                        if let Some(image) = image {
-                            thumb.image = Some(image);
+                        if current_generation == Some(generation) {
+                            if let Some(image) = image {
+                                thumb.image = Some(image);
+                            }
                         }
                     }
                     cx.notify();
