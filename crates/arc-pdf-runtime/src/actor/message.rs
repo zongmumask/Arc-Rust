@@ -49,6 +49,12 @@ pub enum Request {
         point: Vec2,
         reply: Reply<Option<usize>>,
     },
+    /// Editable paragraph containing a top-left page point, with top-left bounds.
+    ParagraphAt {
+        page: PageId,
+        point: Vec2,
+        reply: Reply<Option<arc_pdf_engine::ParagraphSnapshot>>,
+    },
     /// Immutable text selection snapshot between two character indices.
     SelectText {
         page: PageId,
@@ -73,6 +79,31 @@ pub enum Request {
     RemoveAnnotation {
         page: PageId,
         index: usize,
+        reply: Reply<bool>,
+    },
+    /// Insert an image content object (Edit mode).
+    CreateImage {
+        edit: arc_pdf_engine::ImageEdit,
+        reply: Reply<Option<usize>>,
+    },
+    /// Replace one page object's matrix, with its previous matrix retained.
+    SetObjectMatrix {
+        page: PageId,
+        index: usize,
+        matrix: arc_pdf_engine::ObjectMatrix,
+        reply: Reply<bool>,
+    },
+    /// Remove one page object, retaining enough state to recreate it.
+    RemoveObject {
+        edit: arc_pdf_engine::ImageEdit,
+        index: usize,
+        reply: Reply<bool>,
+    },
+    /// Move one page object to another z-order index.
+    ReorderObject {
+        page: PageId,
+        from: usize,
+        to: usize,
         reply: Reply<bool>,
     },
     RenderPage {

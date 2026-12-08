@@ -21,6 +21,7 @@ mod form;
 mod layer;
 mod markup;
 mod ocr;
+mod object_edit;
 mod page;
 mod page_link;
 mod page_object;
@@ -50,14 +51,18 @@ pub use form::FormHandler;
 pub use layer::{Layer, LayerRegistry};
 pub use annotation_edit::{annotation_edit_at, create_annotation, remove_annotation};
 pub use markup::{create_text_markup, remove_text_markup};
+pub use object_edit::{
+    create_image, flip, matrix_for_rect, object_matrix, remove_object, reorder_object, rotate,
+    scaled, transform_object, translated, ImageEdit, ObjectMatrix,
+};
 pub use ocr::{OcrRecognizer, OcrText, OcrTextBox, OcrTextSourceKind};
 pub use page::{region_background_color, Page};
 pub use page_link::PageLink;
 pub use page_object::{PageObject, PdfMatrix};
 pub use text::TextPage;
 pub use text_edit::{
-    apply_text_model, apply_text_model_and_generate_content, extract_text_model, TextEditSnapshot,
-    TextModelCommand,
+    apply_text_model, apply_text_model_and_generate_content, extract_text_model, paragraph_at,
+    paragraph_caret_at, ParagraphSnapshot, TextEditSnapshot, TextModelCommand,
 };
 pub use watermark::{add_text_watermark, remove_watermarks, watermarks, WatermarkInfo};
 

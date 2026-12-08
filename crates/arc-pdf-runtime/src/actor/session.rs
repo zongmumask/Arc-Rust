@@ -5,9 +5,9 @@
 //! handle crosses the actor boundary.
 
 use arc_pdf_engine::{
-    apply_watermark, create_annotation, create_text_markup, current_document, remove_annotation,
-    remove_text_markup, remove_watermark, Command, CommitPayload, EngineError, PdfSession, Result,
-    TextEditSnapshot,
+    apply_watermark, create_annotation, create_image, create_text_markup, current_document,
+    remove_annotation, remove_object, remove_text_markup, remove_watermark, reorder_object,
+    transform_object, Command, CommitPayload, EngineError, PdfSession, Result, TextEditSnapshot,
 };
 
 use super::edit::{EditCommand, MarkupEdit};
@@ -232,6 +232,146 @@ pub fn annotation_removal_commands(
             index,
             edit: edit.clone(),
         }),
+    )
+}
+
+#[derive(Debug)]
+pub struct CreateImageCommand {
+    edit: arc_pdf_engine::ImageEdit,
+}
+
+impl Command for CreateImageCommand {
+    fn label(&self) -> &'static str {
+        "Add image"
+    }
+
+    fn execute(&self) -> Result<Box<dyn Command>> {
+        let document = current_document()?;
+        let page = document.page(self.edit.page)?;
+        let index = create_image(&page, &self.edit)?;
+        Ok(Box::new(RemoveImageCommand {
+            edit: self.edit.clone(),
+            index,
+        }))
+    }
+}
+
+#[derive(Debug)]
+pub struct RemoveImageCommand {
+    edit: arc_pdf_engine::ImageEdit,
+    index: usize,
+}
+
+impl Command for RemoveImageCommand {
+    fn label(&self) -> &'static str {
+        "Remove image"
+    }
+
+    fn execute(&self) -> Result<Box<dyn Command>> {
+        let document = current_document()?;
+        let page = document.page(self.edit.page)?;
+        remove_object(&page, self.index)?;
+        Ok(Box::new(CreateImageCommand {
+            edit: self.edit.clone(),
+        }))
+    }
+}
+
+pub fn image_commands(
+    edit: &arc_pdf_engine::ImageEdit,
+    index: usize,
+) -> (Box<dyn Command>, Box<dyn Command>) {
+    (
+        Box::new(RemoveImageCommand {
+            edit: edit.clone(),
+            index,
+        }),
+        Box::new(CreateImageCommand {
+            edit: edit.clone(),
+        }),
+    )
+}
+
+#[derive(Debug)]
+pub struct SetObjectMatrixCommand {
+    page: arc_pdf_core::PageId,
+    index: usize,
+    before: arc_pdf_engine::ObjectMatrix,
+    after: arc_pdf_engine::ObjectMatrix,
+}
+
+impl Command for SetObjectMatrixCommand {
+    fn label(&self) -> &'static str {
+        "Transform object"
+    }
+
+    fn execute(&self) -> Result<Box<dyn Command>> {
+        let document = current_document()?;
+        let page = document.page(self.page)?;
+        transform_object(&page, self.index, self.after)?;
+        Ok(Box::new(Self {
+            page: self.page,
+            index: self.index,
+            before: self.after,
+            after: self.before,
+        }))
+    }
+}
+
+pub fn object_matrix_commands(
+    page: arc_pdf_core::PageId,
+    index: usize,
+    before: arc_pdf_engine::ObjectMatrix,
+    after: arc_pdf_engine::ObjectMatrix,
+) -> (Box<dyn Command>, Box<dyn Command>) {
+    (
+        Box::new(SetObjectMatrixCommand {
+            page,
+            index,
+            before,
+            after,
+        }),
+        Box::new(SetObjectMatrixCommand {
+            page,
+            index,
+            before: after,
+            after: before,
+        }),
+    )
+}
+
+#[derive(Debug)]
+pub struct ReorderObjectCommand {
+    page: arc_pdf_core::PageId,
+    from: usize,
+    to: usize,
+}
+
+impl Command for ReorderObjectCommand {
+    fn label(&self) -> &'static str {
+        "Reorder object"
+    }
+
+    fn execute(&self) -> Result<Box<dyn Command>> {
+        let document = current_document()?;
+        let page = document.page(self.page)?;
+        reorder_object(&page, self.from, self.to)?;
+        Ok(Box::new(Self {
+            page: self.page,
+            from: self.to,
+            to: self.from,
+        }))
+    }
+}
+
+pub fn reorder_commands(
+    page: arc_pdf_core::PageId,
+    from: usize,
+    to: usize,
+) -> (Box<dyn Command>, Box<dyn Command>) {
+    (
+        Box::new(ReorderObjectCommand { page, from: to, to: from }),
+        Box::new(ReorderObjectCommand { page, from, to }),
     )
 }
 

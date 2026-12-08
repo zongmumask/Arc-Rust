@@ -5,7 +5,7 @@
 
 mod history;
 
-use arc_pdf_core::{MarkupStyle, MarkupSubtype};
+use arc_pdf_core::{AnnotationEdit, AnnotationKind, MarkupStyle, MarkupSubtype, Rect, Vec2};
 
 use crate::style::{
     small_shadow, toolbar_icon_button, toolbar_toggle_button, TitleBarExt, HEADER_CONTENT_INSET,
@@ -21,17 +21,19 @@ const PDF_INSPECTOR_MAX: Pixels = px(400.);
 const PDF_SIDEBAR_WIDTH: Pixels = px(250.);
 const PDF_INSPECTOR_WIDTH: Pixels = px(250.);
 const PDF_CENTER_MIN: Pixels = px(400.);
+use crate::edit_toolbar::{EditTool, EditToolSelected, EditToolbar};
 use crate::markup_toolbar::{
     MarkupStampSelected, MarkupTool, MarkupToolSelected, MarkupToolbar,
 };
 use crate::text_markup_panel::{MarkupRequested, TextMarkupPanel};
 use arc_pdf_view::{
-    AnnotationEdited, AnnotationSelected, NavigationPanelState, PdfView, SelectionChanged,
-    SelectionCommitted, ToolKind, WorkMode,
+    AnnotationEdited, AnnotationSelected, EditActionRequested, EditPhase, NavigationPanelState,
+    PdfView, SelectionChanged, SelectionCommitted, ToolKind, WorkMode,
 };
 use arc_pdf_runtime::PdfiumActor;
 use gpui::prelude::*;
 use gpui::*;
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 // Global actions for the PDF window. Registered by the root app so Save and
@@ -41,7 +43,7 @@ actions!(
     [
         Save,
         ReadTool,
-        WatermarkTool,
+        EditMode,
         TextTool,
         CancelTool,
         Undo,
@@ -97,10 +99,25 @@ pub struct PdfWindow {
     text_session: Option<arc_pdf_view::TextEditSession>,
     /// Session id registered with the actor when the text session began.
     text_session_id: Option<u64>,
+    /// Character index returned by the last Edit-text hit test.
+    text_caret: usize,
+    /// Created image objects, keyed by page/index, for transform/delete undo.
+    image_objects: HashMap<(arc_pdf_core::PageId, usize), arc_pdf_engine::ImageEdit>,
+    /// Currently selected image object and its in-flight drag snapshot.
+    selected_image: Option<(arc_pdf_core::PageId, usize)>,
+    image_drag: Option<(Vec2, arc_pdf_engine::ObjectMatrix)>,
+    /// URL buffer for the active link annotation.
+    link_url: String,
+    /// Whether the Link URL draft panel is visible.
+    link_panel_open: bool,
+    /// Page and point captured when the Link URL panel was opened.
+    pending_link: Option<(arc_pdf_core::PageId, Vec2)>,
     /// Anchored panel shown after a text selection gesture completes.
     markup_panel: Entity<TextMarkupPanel>,
     /// Markup work-mode toolbar; only visible in `WorkMode::Markup`.
     markup_toolbar: Entity<MarkupToolbar>,
+    /// Edit work-mode toolbar; only visible in `WorkMode::Edit`.
+    edit_toolbar: Entity<EditToolbar>,
     /// Swift `ReadToolController.markupMode`: when set, a completed text
     /// selection creates a markup directly instead of showing the panel.
     markup_style: Option<MarkupStyle>,
@@ -123,8 +140,71 @@ impl PdfWindow {
             this.refresh_history_status(cx);
         })
         .detach();
+        cx.subscribe(&reader, |this, _, event: &EditActionRequested, cx| {
+            if event.phase == EditPhase::Up {
+                this.image_drag = None;
+                return;
+            }
+            if event.phase == EditPhase::Move {
+                this.move_image(event, cx);
+                return;
+            }
+            match event.tool {
+                ToolKind::Text => {
+                    let page = arc_pdf_core::PageId(event.page as u32);
+                    let point = Vec2::new(event.x, event.y);
+                    let actor = this.actor.clone();
+                    let weak = cx.entity().downgrade();
+                    cx.spawn(async move |_, cx| {
+                        let Ok(Ok(Some(paragraph))) = actor.paragraph_at(page, point).await else {
+                            return;
+                        };
+                        // Mirror Swift `ParagraphDataModel.getCursorIndex(at:)`:
+                        // resolve the caret from the paragraph's own glyph boxes
+                        // (left/right half of the hit box), then lift it to the
+                        // page-wide index space used by `text_session`.
+                        let local = arc_pdf_engine::paragraph_caret_at(&paragraph, point);
+                        let caret = (paragraph.start + local).min(paragraph.end);
+                        if let Some(this) = weak.upgrade() {
+                            cx.update_entity(&this, |window: &mut Self, cx| {
+                                window.text_caret = caret;
+                                window.reader.update(cx, |reader, cx| {
+                                    reader.begin_text_edit_frame(&paragraph, caret, cx);
+                                });
+                                window.begin_text_edit(cx);
+                            });
+                        }
+                    })
+                    .detach();
+                }
+                ToolKind::Image => {
+                    if let Some(key) = this.image_at(event) {
+                        this.selected_image = Some(key);
+                        if let Some(edit) = this.image_objects.get(&key) {
+                            this.image_drag = Some((Vec2::new(event.x, event.y), edit.matrix));
+                        }
+                        cx.notify();
+                    } else {
+                        this.begin_image_edit(event, cx);
+                    }
+                }
+                ToolKind::Link => this.begin_link_edit(event, cx),
+                _ => {}
+            }
+        })
+        .detach();
         let markup_panel = cx.new(|_| TextMarkupPanel::new());
         let markup_toolbar = cx.new(|_| MarkupToolbar::new());
+        let edit_toolbar = cx.new(|_| EditToolbar::new());
+        cx.subscribe(&edit_toolbar, |this, _, event: &EditToolSelected, cx| {
+            let kind = match event.0 {
+                EditTool::Text => ToolKind::Text,
+                EditTool::Image => ToolKind::Image,
+                EditTool::Link => ToolKind::Link,
+            };
+            this.switch_tool(WorkMode::Edit, kind, cx);
+        })
+        .detach();
         cx.subscribe(&reader, |this, _, event: &SelectionChanged, cx| {
             // `SelectionChanged` also fires during a drag. Only update the
             // floating panel here; markup creation waits for `SelectionCommitted`.
@@ -205,9 +285,17 @@ impl PdfWindow {
             selected_annotation: None,
             text_session: None,
             text_session_id: None,
+            text_caret: 0,
+            image_objects: HashMap::new(),
+            selected_image: None,
+            image_drag: None,
+            link_url: String::new(),
+            link_panel_open: false,
+            pending_link: None,
             markup_panel,
             markup_toolbar,
             markup_style: None,
+            edit_toolbar,
             can_undo: false,
             can_redo: false,
         }
@@ -261,6 +349,33 @@ impl PdfWindow {
 
 
     fn on_save_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.link_panel_open {
+            match event.keystroke.key.as_str() {
+                "escape" => {
+                    self.cancel_link_edit(cx);
+                    return;
+                }
+                "enter" => {
+                    self.commit_link_edit(cx);
+                    return;
+                }
+                "backspace" => {
+                    self.link_url.pop();
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+            if event.keystroke.key_char.is_some()
+                && !event.keystroke.modifiers.modified()
+            {
+                if let Some(ch) = event.keystroke.key_char.as_ref().and_then(|s| s.chars().next()) {
+                    self.link_url.push(ch);
+                    cx.notify();
+                }
+                return;
+            }
+        }
         if self.text_session.is_some() && event.keystroke.key.as_str() == "enter" {
             self.commit_text_edit(window, cx);
             return;
@@ -272,6 +387,10 @@ impl PdfWindow {
             if let Some(ch) = event.keystroke.key_char.as_ref().and_then(|s| s.chars().next()) {
                 self.type_text(ch, cx);
             }
+            return;
+        }
+        if self.text_session.is_some() && event.keystroke.key.as_str() == "backspace" {
+            self.backspace_text(cx);
             return;
         }
         if event.keystroke.key.as_str() == "escape" {
@@ -290,6 +409,11 @@ impl PdfWindow {
 
     /// Cancel the active draft without committing, then return to read mode.
     pub fn cancel_tool(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_link_edit(cx);
+        self.selected_image = None;
+        self.image_drag = None;
+        self.reader
+            .update(cx, |reader, cx| reader.clear_text_edit_frame(cx));
         // Cancel any pending text session slot on the actor first so a draft
         // is never persisted (§5.8 ESC semantics).
         if let Some(id) = self.text_session_id.take() {
@@ -314,14 +438,14 @@ impl PdfWindow {
     /// Begin a text-edit session on the current page. The text model is
     /// fetched on the actor (never synchronously on the UI thread) and used
     /// as the immutable baseline for the session.
-    pub fn begin_text_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn begin_text_edit(&mut self, cx: &mut Context<Self>) {
         if self.text_session.is_some() || self.text_session_id.is_some() {
             return;
         }
         let page = self.reader.read(cx).current_page();
         let actor = self.actor.clone();
         let this = cx.entity().downgrade();
-        cx.spawn_in(window, async move |_, cx| {
+        cx.spawn(async move |_, cx| {
             let Ok(Ok(before)) = actor.extract_text(arc_pdf_core::PageId(page as u32)).await else {
                 return;
             };
@@ -350,10 +474,8 @@ impl PdfWindow {
         .detach();
     }
 
-    /// Type one character into the active text session. This minimal input
-    /// surface replaces the whole semantic string; the full caret/selection
-    /// edit view is a later slice. Character codes are derived from the
-    /// original model's first glyph so raw PDF encoding is preserved.
+    /// Type one character at the caret of the active text session. Character
+    /// codes are derived from the clicked glyph so raw PDF encoding is kept.
     pub fn type_text(&mut self, ch: char, cx: &mut Context<Self>) {
         let Some(session) = self.text_session.as_mut() else {
             return;
@@ -362,16 +484,349 @@ impl PdfWindow {
         if next.characters.is_empty() {
             return;
         }
-        next.characters[0].char_code = ch as u32;
-        next.characters[0].semantic_text = ch.to_string();
+        let index = self.text_caret.min(next.characters.len() - 1);
+        next.characters[index].char_code = ch as u32;
+        next.characters[index].semantic_text = ch.to_string();
+        if session.set_current(next) {
+            self.text_caret = (index + 1).min(session.current().characters.len() - 1);
+            let caret = self.text_caret;
+            self.reader
+                .update(cx, |reader, cx| reader.update_text_edit_caret(caret, cx));
+            cx.notify();
+        }
+    }
+
+    /// Backspace at the caret, keeping the order-isomorphic model invariant.
+    pub fn backspace_text(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.text_session.as_mut() else {
+            return;
+        };
+        let mut next = session.current().clone();
+        if next.characters.is_empty() || self.text_caret == 0 {
+            return;
+        }
+        let index = self.text_caret.min(next.characters.len()) - 1;
+        next.characters[index].semantic_text = String::new();
+        if session.set_current(next) {
+            self.text_caret = index;
+            let caret = self.text_caret;
+            self.reader
+                .update(cx, |reader, cx| reader.update_text_edit_caret(caret, cx));
+            cx.notify();
+        }
+    }
+
+    /// Apply a font-size change to the active text object, matching the
+    /// Swift text format panel's user-visible effect.
+    pub fn set_text_font_size(&mut self, size: f32, cx: &mut Context<Self>) {
+        let Some(session) = self.text_session.as_mut() else {
+            return;
+        };
+        let mut next = session.current().clone();
+        let object_index = next
+            .characters
+            .get(self.text_caret)
+            .map(|character| character.object_index)
+            .unwrap_or(0);
+        for character in &mut next.characters {
+            if character.object_index == object_index {
+                character.font_size = size;
+            }
+        }
+        for object in &mut next.objects {
+            if object.object_index == object_index {
+                object.font_size = size;
+            }
+        }
         if session.set_current(next) {
             cx.notify();
         }
     }
 
+    fn image_at(&self, event: &EditActionRequested) -> Option<(arc_pdf_core::PageId, usize)> {
+        let page = arc_pdf_core::PageId(event.page as u32);
+        let point = Vec2::new(event.x, event.y);
+        self.image_objects.iter().find_map(|(key, edit)| {
+            if key.0 != page
+                || point.x < edit.rect.origin.x
+                || point.x > edit.rect.origin.x + edit.rect.size.width
+                || point.y < edit.rect.origin.y
+                || point.y > edit.rect.origin.y + edit.rect.size.height
+            {
+                return None;
+            }
+            Some(*key)
+        })
+    }
+
+    /// Axis-aligned bounds of a page object's unit-square matrix, including
+    /// rotation and flips.
+    fn object_rect(matrix: arc_pdf_engine::ObjectMatrix) -> Rect {
+        let xs = [
+            matrix.e,
+            matrix.e + matrix.a,
+            matrix.e + matrix.c,
+            matrix.e + matrix.a + matrix.c,
+        ];
+        let ys = [
+            matrix.f,
+            matrix.f + matrix.b,
+            matrix.f + matrix.d,
+            matrix.f + matrix.b + matrix.d,
+        ];
+        let left = xs.iter().copied().fold(f32::INFINITY, f32::min);
+        let top = ys.iter().copied().fold(f32::INFINITY, f32::min);
+        let right = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let bottom = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        Rect::new(left, top, right - left, bottom - top)
+    }
+
+    fn move_image(&mut self, event: &EditActionRequested, cx: &mut Context<Self>) {
+        let Some((start, before)) = self.image_drag else {
+            return;
+        };
+        let Some(key) = self.selected_image else {
+            return;
+        };
+        let delta = Vec2::new(event.x - start.x, event.y - start.y);
+        let candidate = arc_pdf_engine::translated(before, delta);
+        let unsnapped = Self::object_rect(candidate);
+        let snapped = self.reader.read(cx).snap_edit_rect(event.page, unsnapped);
+        let correction = Vec2::new(
+            snapped.origin.x - unsnapped.origin.x,
+            snapped.origin.y - unsnapped.origin.y,
+        );
+        let after = arc_pdf_engine::translated(candidate, correction);
+        let rect = Self::object_rect(after);
+        let actor = self.actor.clone();
+        let reader = self.reader.downgrade();
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let _ = actor.set_object_matrix(key.0, key.1, after).await;
+            if let (Some(this), Some(reader)) = (weak.upgrade(), reader.upgrade()) {
+                cx.update_entity(&this, |window: &mut Self, cx| {
+                    if let Some(edit) = window.image_objects.get_mut(&key) {
+                        edit.rect = rect;
+                        edit.matrix = after;
+                    }
+                    cx.notify();
+                });
+                cx.update_entity(&reader, |view, cx| view.begin_content_reload(cx));
+            }
+        })
+        .detach();
+    }
+
+    fn transform_selected_image(
+        &mut self,
+        transform: impl FnOnce(arc_pdf_engine::ObjectMatrix) -> arc_pdf_engine::ObjectMatrix,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = self.selected_image else {
+            return;
+        };
+        let Some(edit) = self.image_objects.get(&key).cloned() else {
+            return;
+        };
+        let after = transform(edit.matrix);
+        if after == edit.matrix {
+            return;
+        }
+        let rect = Self::object_rect(after);
+        let actor = self.actor.clone();
+        let reader = self.reader.downgrade();
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let _ = actor.set_object_matrix(key.0, key.1, after).await;
+            if let (Some(this), Some(reader)) = (weak.upgrade(), reader.upgrade()) {
+                cx.update_entity(&this, |window: &mut Self, cx| {
+                    if let Some(edit) = window.image_objects.get_mut(&key) {
+                        edit.rect = rect;
+                        edit.matrix = after;
+                    }
+                    cx.notify();
+                });
+                cx.update_entity(&reader, |view, cx| view.begin_content_reload(cx));
+            }
+        })
+        .detach();
+    }
+
+    fn remove_selected_image(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.selected_image.take() else {
+            return;
+        };
+        let Some(edit) = self.image_objects.get(&key).cloned() else {
+            return;
+        };
+        self.image_drag = None;
+        let actor = self.actor.clone();
+        let reader = self.reader.downgrade();
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let _ = actor.remove_object(edit, key.1).await;
+            if let (Some(this), Some(reader)) = (weak.upgrade(), reader.upgrade()) {
+                cx.update_entity(&this, |window: &mut Self, cx| {
+                    window.image_objects.remove(&key);
+                    cx.notify();
+                });
+                cx.update_entity(&reader, |view, cx| view.begin_content_reload(cx));
+            }
+        })
+        .detach();
+    }
+
+    fn reorder_selected_image(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(key) = self.selected_image else {
+            return;
+        };
+        let to = (key.1 as isize + delta).max(0) as usize;
+        if to == key.1 {
+            return;
+        }
+        let rekeyed: Vec<_> = self
+            .image_objects
+            .iter()
+            .filter(|(other, _)| other.0 == key.0)
+            .map(|(other, edit)| {
+                let index = other.1;
+                let next = if index == key.1 {
+                    to
+                } else if key.1 < index && index <= to {
+                    index - 1
+                } else if to <= index && index < key.1 {
+                    index + 1
+                } else {
+                    index
+                };
+                ((key.0, next), edit.clone())
+            })
+            .collect();
+        for (other, _) in rekeyed.iter() {
+            self.image_objects.remove(other);
+        }
+        for (other, edit) in rekeyed {
+            self.image_objects.insert(other, edit);
+        }
+        self.selected_image = Some((key.0, to));
+        self.image_drag = None;
+        let actor = self.actor.clone();
+        let reader = self.reader.downgrade();
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let _ = actor.reorder_object(key.0, key.1, to).await;
+            if let (Some(this), Some(reader)) = (weak.upgrade(), reader.upgrade()) {
+                cx.update_entity(&this, |_, cx| cx.notify());
+                cx.update_entity(&reader, |view, cx| view.begin_content_reload(cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Image tool click: pick a JPEG/PNG, then insert it as a page object at
+    /// the clicked position with a default 160x120pt frame.
+    fn begin_image_edit(&mut self, event: &EditActionRequested, cx: &mut Context<Self>) {
+        let prompt = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose an image".into()),
+            extensions: Some(vec!["jpg".into(), "jpeg".into(), "png".into()]),
+        });
+        let actor = self.actor.clone();
+        let weak = cx.entity().downgrade();
+        let reader = self.reader.downgrade();
+        let page = arc_pdf_core::PageId(event.page as u32);
+        let rect = Rect::new(event.x - 80.0, event.y - 60.0, 160.0, 120.0);
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok(Some(paths))) = prompt.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let edit = arc_pdf_engine::ImageEdit {
+                page,
+                path,
+                rect,
+                matrix: arc_pdf_engine::matrix_for_rect(rect),
+            };
+            let Ok(Ok(Some(index))) = actor.create_image(edit.clone()).await else {
+                return;
+            };
+            if let (Some(this), Some(reader)) = (weak.upgrade(), reader.upgrade()) {
+                cx.update_entity(&this, |window: &mut Self, cx| {
+                    window.image_objects.insert((page, index), edit);
+                    cx.notify();
+                });
+                cx.update_entity(&reader, |view, cx| view.begin_content_reload(cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Link tool click: capture the page point and open the URL draft panel.
+    /// Typing updates the buffer; Enter creates the annotation, Esc cancels.
+    fn begin_link_edit(&mut self, event: &EditActionRequested, cx: &mut Context<Self>) {
+        if self.link_url.is_empty() {
+            self.link_url = "https://".to_string();
+        }
+        self.pending_link = Some((arc_pdf_core::PageId(event.page as u32), Vec2::new(event.x, event.y)));
+        self.link_panel_open = true;
+        cx.notify();
+    }
+
+    fn cancel_link_edit(&mut self, cx: &mut Context<Self>) {
+        if !self.link_panel_open && self.pending_link.is_none() {
+            return;
+        }
+        self.link_panel_open = false;
+        self.pending_link = None;
+        self.link_url.clear();
+        cx.notify();
+    }
+
+    fn commit_link_edit(&mut self, cx: &mut Context<Self>) {
+        let Some((page, point)) = self.pending_link.take() else {
+            self.link_panel_open = false;
+            return;
+        };
+        let url = std::mem::take(&mut self.link_url);
+        self.link_panel_open = false;
+        cx.notify();
+        if url.is_empty() || url == "https://" {
+            return;
+        }
+        let actor = self.actor.clone();
+        let weak = cx.entity().downgrade();
+        let reader = self.reader.downgrade();
+        let edit = AnnotationEdit {
+            page,
+            kind: AnnotationKind::Link,
+            rect: Rect::new(point.x - 60.0, point.y - 10.0, 120.0, 20.0),
+            points: Vec::new(),
+            color: (0.2, 0.45, 0.95),
+            opacity: 1.0,
+            line_width: 1.0,
+            contents: url,
+        };
+        cx.spawn(async move |_, cx| {
+            let _ = actor.create_annotation(edit).await;
+            if let Some(reader) = reader.upgrade() {
+                cx.update_entity(&reader, |view, cx| view.begin_content_reload(cx));
+            }
+            if let Some(this) = weak.upgrade() {
+                cx.update_entity(&this, |_, cx| cx.notify());
+            }
+        })
+        .detach();
+    }
+
     /// Commit the active text edit through the existing four-phase/save
     /// path. The session's dynamic `isEmpty` prevents no-op commits.
     pub fn commit_text_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reader
+            .update(cx, |reader, cx| reader.clear_text_edit_frame(cx));
         let Some(session) = self.text_session.take() else {
             return;
         };
@@ -412,6 +867,17 @@ impl PdfWindow {
         // Swift `switchToTool` calls `commitAllActiveSessions()` first: pen
         // strokes stay as draft layers until this boundary.
         reader.update(cx, |reader, cx| reader.commit_pending_annotations(cx));
+        if !matches!(tool, ToolKind::Image) {
+            self.selected_image = None;
+            self.image_drag = None;
+        }
+        if !matches!(tool, ToolKind::Link) {
+            self.cancel_link_edit(cx);
+        }
+        if !matches!(tool, ToolKind::Text) {
+            self.reader
+                .update(cx, |reader, cx| reader.clear_text_edit_frame(cx));
+        }
         let (receipt, sessions) =
             reader.update(cx, |reader, _| reader.switch_tool(mode, tool));
         if receipt.dismiss_panel || receipt.clear_selection {
@@ -444,13 +910,18 @@ impl PdfWindow {
         self.switch_tool(WorkMode::Read, ToolKind::Read, cx);
     }
 
-    fn set_watermark_tool(
-        &mut self,
-        _: &ClickEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.switch_tool(WorkMode::Edit, ToolKind::Watermark, cx);
+    fn set_edit_tool(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.reader.read(cx).work_mode() == WorkMode::Edit {
+            self.switch_tool(WorkMode::Read, ToolKind::Read, cx);
+            return;
+        }
+        let selected = self.edit_toolbar.read(cx).selected();
+        let tool = match selected {
+            EditTool::Text => ToolKind::Text,
+            EditTool::Image => ToolKind::Image,
+            EditTool::Link => ToolKind::Link,
+        };
+        self.switch_tool(WorkMode::Edit, tool, cx);
     }
 
     fn set_markup_tool(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -628,10 +1099,34 @@ impl PdfWindow {
             )
     }
 
-    /// Minimal text-edit surface. The full caret/selection editor is a later
-    /// slice; this panel shows the semantic string and the pending state.
-    fn text_edit_panel(&self, _cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn panel_button(id: &'static str, label: &'static str) -> Stateful<Div> {
+        div()
+            .id(id)
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(4.))
+            .bg(hsla(0.0, 0.0, 0.55, 0.35))
+            .cursor_pointer()
+            .hover(|style| style.bg(hsla(0.0, 0.0, 0.75, 0.45)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(label)
+    }
+
+    /// Text-edit surface: caret position, semantic text, font-size controls
+    /// and the keyboard commit/cancel contract.
+    fn text_edit_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let session = self.text_session.as_ref()?;
+        let current = session.current();
+        let caret = self.text_caret.min(current.characters.len());
+        let character = current.characters.get(caret);
+        let font_size = character
+            .map(|item| item.font_size)
+            .or_else(|| current.objects.first().map(|item| item.font_size))
+            .unwrap_or(12.0);
+        let semantic = character
+            .and_then(|item| item.semantic_char())
+            .map(|ch| ch.to_string())
+            .unwrap_or_else(|| "—".to_string());
         Some(
             div()
                 .id("pdf-text-edit-panel")
@@ -657,15 +1152,188 @@ impl PdfWindow {
                 .child(
                     div()
                         .mt(px(6.))
+                        .max_w(px(380.))
+                        .truncate()
                         .text_sm()
-                        .child(session.current().semantic_string()),
+                        .child(current.semantic_string()),
                 )
                 .child(
                     div()
                         .mt(px(4.))
                         .text_xs()
                         .text_color(rgb(0x99_999999))
-                        .child("Type to replace the first glyph · Enter commits · Esc cancels"),
+                        .child(format!(
+                            "Caret {}/{} · glyph '{}' · font {:.0} pt",
+                            caret,
+                            current.characters.len(),
+                            semantic,
+                            font_size,
+                        )),
+                )
+                .child(
+                    div()
+                        .mt(px(6.))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            Self::panel_button("pdf-text-font-smaller", "A-").on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.set_text_font_size((font_size - 1.0).max(4.0), cx);
+                                }),
+                            ),
+                        )
+                        .child(
+                            Self::panel_button("pdf-text-font-larger", "A+").on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.set_text_font_size(font_size + 1.0, cx);
+                                }),
+                            ),
+                        ),
+                )
+                .child(
+                    div()
+                        .mt(px(4.))
+                        .text_xs()
+                        .text_color(rgb(0x99_999999))
+                        .child("Type replaces caret glyph · Backspace clears previous · Enter commits · Esc cancels"),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn link_edit_panel(&self) -> Option<AnyElement> {
+        if !self.link_panel_open {
+            return None;
+        }
+        let (page, _) = self.pending_link?;
+        Some(
+            div()
+                .id("pdf-link-edit-panel")
+                .absolute()
+                .bottom(px(16.))
+                .left(px(16.))
+                .max_w(px(420.))
+                .p(px(10.))
+                .bg(hsla(0.0, 0.0, 0.14, 0.96))
+                .border_1()
+                .border_color(rgb(0x44_888888))
+                .rounded(px(6.))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(0x99_cccccc))
+                        .child(format!("New link · p.{}", page.0 + 1)),
+                )
+                .child(
+                    div()
+                        .mt(px(6.))
+                        .max_w(px(380.))
+                        .truncate()
+                        .text_sm()
+                        .child(self.link_url.clone()),
+                )
+                .child(
+                    div()
+                        .mt(px(4.))
+                        .text_xs()
+                        .text_color(rgb(0x99_999999))
+                        .child("Type URL · Enter creates the link · Esc cancels"),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn image_edit_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let key = self.selected_image?;
+        let edit = self.image_objects.get(&key)?;
+        Some(
+            div()
+                .id("pdf-image-edit-panel")
+                .absolute()
+                .bottom(px(16.))
+                .left(px(16.))
+                .max_w(px(460.))
+                .p(px(10.))
+                .bg(hsla(0.0, 0.0, 0.14, 0.96))
+                .border_1()
+                .border_color(rgb(0x44_888888))
+                .rounded(px(6.))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(0x99_cccccc))
+                        .child(format!(
+                            "Image edit · p.{} #{} · {:.0},{:.0} {:.0}x{:.0}",
+                            key.0.0 + 1,
+                            key.1,
+                            edit.rect.origin.x,
+                            edit.rect.origin.y,
+                            edit.rect.size.width,
+                            edit.rect.size.height,
+                        )),
+                )
+                .child(
+                    div()
+                        .mt(px(6.))
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .child(
+                            Self::panel_button("pdf-image-rotate-left", "Rotate left").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.transform_selected_image(
+                                        |matrix| arc_pdf_engine::rotate(matrix, false),
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        )
+                        .child(
+                            Self::panel_button("pdf-image-rotate-right", "Rotate right").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.transform_selected_image(
+                                        |matrix| arc_pdf_engine::rotate(matrix, true),
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        )
+                        .child(
+                            Self::panel_button("pdf-image-flip-h", "Flip H").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.transform_selected_image(
+                                        |matrix| arc_pdf_engine::flip(matrix, true),
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        )
+                        .child(
+                            Self::panel_button("pdf-image-flip-v", "Flip V").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.transform_selected_image(
+                                        |matrix| arc_pdf_engine::flip(matrix, false),
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        )
+                        .child(
+                            Self::panel_button("pdf-image-forward", "Forward").on_click(
+                                cx.listener(|this, _, _, cx| this.reorder_selected_image(1, cx)),
+                            ),
+                        )
+                        .child(
+                            Self::panel_button("pdf-image-backward", "Backward").on_click(
+                                cx.listener(|this, _, _, cx| this.reorder_selected_image(-1, cx)),
+                            ),
+                        )
+                        .child(
+                            Self::panel_button("pdf-image-delete", "Delete").on_click(
+                                cx.listener(|this, _, _, cx| this.remove_selected_image(cx)),
+                            ),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -963,7 +1631,7 @@ impl PdfWindow {
                     work_mode == WorkMode::Edit,
                 )
                 .no_drag()
-                .on_click(cx.listener(Self::set_watermark_tool)),
+                .on_click(cx.listener(Self::set_edit_tool)),
             )
             .child(
                 toolbar_toggle_button(
@@ -1082,11 +1750,11 @@ impl Render for PdfWindow {
             .on_action(cx.listener(|this, _: &ReadTool, window, cx| {
                 this.set_read_tool(&ClickEvent::default(), window, cx);
             }))
-            .on_action(cx.listener(|this, _: &WatermarkTool, window, cx| {
-                this.set_watermark_tool(&ClickEvent::default(), window, cx);
+            .on_action(cx.listener(|this, _: &EditMode, window, cx| {
+                this.set_edit_tool(&ClickEvent::default(), window, cx);
             }))
-            .on_action(cx.listener(|this, _: &TextTool, window, cx| {
-                this.begin_text_edit(window, cx);
+            .on_action(cx.listener(|this, _: &TextTool, _window, cx| {
+                this.begin_text_edit(cx);
             }))
             .on_action(cx.listener(|this, _: &CancelTool, window, cx| {
                 this.cancel_tool(window, cx);
@@ -1129,7 +1797,13 @@ impl Render for PdfWindow {
                                 self.reader.read(cx).work_mode() == WorkMode::Markup,
                                 |d| d.child(self.markup_toolbar.clone()),
                             )
+                            .when(
+                                self.reader.read(cx).work_mode() == WorkMode::Edit,
+                                |d| d.child(self.edit_toolbar.clone()),
+                            )
                             .children(self.text_edit_panel(cx))
+                            .children(self.link_edit_panel())
+                            .children(self.image_edit_panel(cx))
                             .child(self.markup_panel.clone()),
                     )
                     .child(right)

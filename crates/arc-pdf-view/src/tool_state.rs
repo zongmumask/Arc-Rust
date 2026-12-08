@@ -49,6 +49,8 @@ pub enum ToolKind {
     /// Text-edit tool. Its session carries an `EditText` snapshot pair built
     /// from the actor's immutable `TextModel`.
     Text,
+    Image,
+    Link,
     /// Transient text-selection tool. Selection is UI state and never enters
     /// the document session/commit path; the resulting markup is committed
     /// as a separate reversible command.
@@ -72,6 +74,8 @@ impl ToolKind {
             Self::Read => "Read",
             Self::Watermark => "Watermark",
             Self::Text => "Text",
+            Self::Image => "Image",
+            Self::Link => "Link",
             Self::TextSelect => "Select",
             Self::Hand => "Hand",
             Self::InkPen => "Pen",

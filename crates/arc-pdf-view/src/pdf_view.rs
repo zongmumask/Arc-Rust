@@ -5,10 +5,28 @@
 //! after 150ms outside the band.
 
 mod drawing;
+mod edit;
 mod selection;
 
 pub use drawing::AnnotationEdited;
 pub use selection::{SelectionChanged, SelectionCommitted};
+
+/// A click in Edit mode, routed to `PdfWindow` where sessions and panels live.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditPhase {
+    Down,
+    Move,
+    Up,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct EditActionRequested {
+    pub page: usize,
+    pub x: f32,
+    pub y: f32,
+    pub tool: ToolKind,
+    pub phase: EditPhase,
+}
 use drawing::DrawingDraft;
 use selection::SelectionState;
 
@@ -105,6 +123,12 @@ pub struct PdfView {
     stamp_text: String,
     /// In-flight gesture for drawing tools, erased during pan/ink/shape/eraser.
     drawing: DrawingDraft,
+    /// Hovered editable element in Edit mode, drawn with a dashed outline.
+    edit_hover: Option<edit::EditHover>,
+    /// Active text-editor chrome: dashed frame, left/right control points and
+    /// the blinking caret owned by the view-side text session.
+    edit_frame: Option<edit::TextEditFrame>,
+    edit_caret_blink_token: u64,
     /// Finished ink strokes still shown as draft layers. Like Swift's
     /// `InkDrawingSession`, they stay out of the PDF until a commit boundary.
     draft_edits: Vec<arc_pdf_core::AnnotationEdit>,
@@ -152,6 +176,9 @@ impl PdfView {
             draw_line_width: 2.0,
             stamp_text: "⭐".to_string(),
             drawing: DrawingDraft::None,
+            edit_hover: None,
+            edit_frame: None,
+            edit_caret_blink_token: 0,
             draft_edits: Vec::new(),
             selection_tint: Arc::new(gpui::RenderImage::new([image::Frame::new({
                 // A large solid tile avoids atlas edge sampling bleeding dark
@@ -525,6 +552,23 @@ impl PdfView {
 
     /// Replace the content generation snapshot after a committed edit. Cached
     /// pixels from older generations are dropped before new requests enqueue.
+    /// Refresh the content generation after an Edit-mode object change.
+    pub fn begin_content_reload(&self, cx: &mut Context<Self>) {
+        let actor = self.actor.clone();
+        let this = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok(snapshot)) = actor.edit_snapshot().await else {
+                return;
+            };
+            if let Some(this) = this.upgrade() {
+                cx.update_entity(&this, |view: &mut Self, cx| {
+                    view.set_content_generation(snapshot.content_generation, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
     pub fn set_content_generation(&mut self, generation: ContentGeneration, cx: &mut Context<Self>) {
         if generation == self.content_generation {
             return;
@@ -1150,12 +1194,17 @@ impl PdfView {
                 ));
             }
         }
+        let mut draft = self.draft_paint_paths();
+        if let Some(hover) = self.edit_hover_path() {
+            draft.push(hover);
+        }
+        draft.extend(self.text_edit_paint_paths());
         PaintState {
             previews,
             tiles,
             annotations,
             vectors,
-            draft: self.draft_paint_paths(),
+            draft,
             selections,
             selection_tint: self.selection_tint.clone(),
         }
@@ -1238,6 +1287,23 @@ impl PdfView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this: &mut Self, event: &gpui::MouseDownEvent, window, cx| {
+                    if this.tool_state.mode() == WorkMode::Edit
+                        && matches!(
+                            this.tool_state.tool(),
+                            ToolKind::Text | ToolKind::Image | ToolKind::Link
+                        )
+                    {
+                        if let Some(point) = this.page_point_from_window(event.position) {
+                            cx.emit(EditActionRequested {
+                                page: point.page,
+                                x: point.x,
+                                y: point.y,
+                                tool: this.tool_state.tool(),
+                                phase: EditPhase::Down,
+                            });
+                        }
+                        return;
+                    }
                     if this.handle_drawing_mouse_down(event.position, window, cx) {
                         return;
                     }
@@ -1247,6 +1313,24 @@ impl PdfView {
             .on_mouse_move(cx.listener(|this: &mut Self, event: &MouseMoveEvent, window, cx| {
                 if event.pressed_button != Some(MouseButton::Left) {
                     this.update_hover_cursor(event.position, cx);
+                    this.update_edit_hover(event.position, cx);
+                    return;
+                }
+                if this.tool_state.mode() == WorkMode::Edit
+                    && matches!(
+                        this.tool_state.tool(),
+                        ToolKind::Text | ToolKind::Image | ToolKind::Link
+                    )
+                {
+                    if let Some(point) = this.page_point_from_window(event.position) {
+                        cx.emit(EditActionRequested {
+                            page: point.page,
+                            x: point.x,
+                            y: point.y,
+                            tool: this.tool_state.tool(),
+                            phase: EditPhase::Move,
+                        });
+                    }
                     return;
                 }
                 if this.handle_drawing_mouse_move(event.position, window, cx) {
@@ -1257,6 +1341,21 @@ impl PdfView {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this: &mut Self, _, _, cx| {
+                    if this.tool_state.mode() == WorkMode::Edit
+                        && matches!(
+                            this.tool_state.tool(),
+                            ToolKind::Text | ToolKind::Image | ToolKind::Link
+                        )
+                    {
+                        cx.emit(EditActionRequested {
+                            page: this.current_page(),
+                            x: 0.0,
+                            y: 0.0,
+                            tool: this.tool_state.tool(),
+                            phase: EditPhase::Up,
+                        });
+                        return;
+                    }
                     if this.handle_drawing_mouse_up(cx) {
                         return;
                     }
@@ -1436,6 +1535,7 @@ impl gpui::EventEmitter<VisiblePageChanged> for PdfView {}
 impl gpui::EventEmitter<AnnotationSelected> for PdfView {}
 impl gpui::EventEmitter<SelectionChanged> for PdfView {}
 impl gpui::EventEmitter<SelectionCommitted> for PdfView {}
+impl gpui::EventEmitter<EditActionRequested> for PdfView {}
 
 impl Focusable for PdfView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
