@@ -5,13 +5,19 @@
 //! platform-independent and easy to test without a window.
 
 mod annotation_edit;
+mod fill_sign;
 mod page_label;
+mod paragraph;
 mod text_model;
 mod text_selection;
 mod watermark;
 
 pub use annotation_edit::{AnnotationEdit, AnnotationKind};
+pub use fill_sign::{FillSignEdit, FillSignTool};
 pub use page_label::{PageLabelRange, PageLabelStyle};
+pub use paragraph::{
+    Matrix, ParagraphChar, ParagraphModel, ReflowedLine, TextAlignment,
+};
 pub use text_model::{
     CharacterInfo, GlyphInfo, SemanticTextSource, TextModel, TextObjectInfo, TextRun,
 };

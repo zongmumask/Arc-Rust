@@ -8,16 +8,16 @@ use super::edit::EditSnapshot;
 use super::guard::RenderGuard;
 use super::message::{LayerSnapshot, Request};
 use super::session::{
-    annotation_commands, annotation_removal_commands, commands_for, image_commands,
-    markup_commands, object_matrix_commands, reorder_commands, WatermarkSession,
+    annotation_commands, annotation_removal_commands, commands_for, fillsign_commands,
+    image_commands, markup_commands, object_matrix_commands, reorder_commands, WatermarkSession,
 };
 use super::types::{ActorError, DocumentInfo, SaveReport, UndoStatus};
 use crate::pdfium_gate::PdfiumGate;
 use arc_pdf_core::{PageId, TextSelection};
 use arc_pdf_engine::{
-    annotation_edit_at, create_annotation, create_image, create_text_markup, object_matrix,
-    paragraph_at, remove_annotation, remove_object, reorder_object, transform_object, Document,
-    DocumentEditor, PendingSession,
+    annotation_edit_at, create_annotation, create_fill_sign, create_image, create_text_markup,
+    object_matrix, paragraph_at, remove_annotation, remove_object, reorder_object, transform_object,
+    Document, DocumentEditor, PendingSession,
 };
 use futures::StreamExt;
 use std::path::PathBuf;
@@ -184,6 +184,41 @@ fn handle(
                 });
             let _ = reply.send(result);
         }
+        Request::PreviewText {
+            page,
+            before,
+            after,
+            reply,
+        } => {
+            let result = editor
+                .as_mut()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    let changed = before != after;
+                    {
+                        let document = editor.document();
+                        let handle = document
+                            .page(page)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?;
+                        arc_pdf_engine::apply_text_model_and_generate_content(&handle, &after)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?;
+                    }
+                    if changed {
+                        // One reversible action per keystroke, like macOS
+                        // `ParagraphMutation.commit(registerUndo: true)`.
+                        let (undo, redo) = arc_pdf_engine::TextEditSnapshot {
+                            page,
+                            before,
+                            after,
+                        }
+                        .commands();
+                        editor.register_undo(undo, redo);
+                    }
+                    editor.mark_content_dirty(page.0);
+                    Ok(snapshot_of(editor))
+                });
+            let _ = reply.send(result);
+        }
         Request::HitTestText {
             page,
             point,
@@ -297,6 +332,82 @@ fn handle(
                     Ok(Some(index))
                 });
             let _ = reply.send(result);
+        }
+        Request::CreateFillSign { edit, reply } => {
+            let result: std::result::Result<Option<usize>, ActorError> = editor
+                .as_mut()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    let index = {
+                        let document = editor.document();
+                        let page = document
+                            .page(edit.page)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?;
+                        create_fill_sign(&page, &edit)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?
+                    };
+                    let (undo, redo) = fillsign_commands(&edit, index);
+                    editor.register_undo(undo, redo);
+                    editor.mark_annotation_dirty(edit.page.0);
+                    Ok(Some(index))
+                });
+            let _ = reply.send(result);
+        }
+        Request::FormFieldAt { page, point, reply } => {
+            let result = editor
+                .as_mut()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    let document = editor.document();
+                    let page_handle = document
+                        .page(page)
+                        .map_err(|error| ActorError::Engine(error.to_string()))?;
+                    let height = page_handle
+                        .size()
+                        .map_err(|error| ActorError::Engine(error.to_string()))?
+                        .height;
+                    let user_point = (point.x as f64, (height - point.y) as f64);
+                    Ok(document
+                        .form_handler()
+                        .and_then(|form| form.field_info_at(user_point, &page_handle)))
+                });
+            let _ = reply.send(result);
+        }
+        Request::SetFormFieldValue {
+            page,
+            point,
+            value,
+            reply,
+        } => {
+            let result = editor
+                .as_mut()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    let ok = {
+                        let document = editor.document();
+                        let page_handle = document
+                            .page(page)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?;
+                        let height = page_handle
+                            .size()
+                            .map_err(|error| ActorError::Engine(error.to_string()))?
+                            .height;
+                        let user_point = (point.x as f64, (height - point.y) as f64);
+                        document.form_handler().map_or(false, |form| {
+                            form.set_text_field_value(user_point, &value, &page_handle)
+                        })
+                    };
+                    editor.mark_content_dirty(page.0);
+                    Ok(ok)
+                });
+            let _ = reply.send(result);
+        }
+        Request::ResetFormFocus => {
+            if let Some(editor) = editor.as_mut() {
+                if let Some(form) = editor.document().form_handler() {
+                    form.reset_focus();
+                }
+            }
         }
         Request::RemoveAnnotation {
             page,
@@ -536,7 +647,7 @@ fn handle(
             let result = editor
                 .as_mut()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
-                .map(|editor| editor.add_session(command.is_empty()));
+                .map(|editor| editor.add_session(!command.is_empty()));
             let _ = reply.send(result);
         }
         Request::CommitSession { id, command, reply } => {

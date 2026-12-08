@@ -27,13 +27,25 @@ pub struct EditActionRequested {
     pub tool: ToolKind,
     pub phase: EditPhase,
 }
+
+/// A Fill & Sign gesture. `points` carries the inked path for a drawn
+/// signature; other tools only use the down point and an empty path.
+#[derive(Clone, Debug)]
+pub struct FillSignActionRequested {
+    pub page: usize,
+    pub x: f32,
+    pub y: f32,
+    pub tool: ToolKind,
+    pub phase: EditPhase,
+    pub points: Vec<Vec2>,
+}
 use drawing::DrawingDraft;
 use selection::SelectionState;
 
 use crate::page_view::PageView;
 use crate::tool_state::{ToolKind, ToolState, WorkMode};
 use arc_pdf_core::{
-    ContentGeneration, DocumentId, MarkupStyle, PageId, Rect, Size as PdfSize,
+    ContentGeneration, DocumentId, MarkupStyle, PageId, Rect, Size as PdfSize, Vec2,
 };
 use arc_pdf_render::{Priority, RenderFlags, RenderKey, RenderRole, ScaleBucket, TileCoord, Viewport};
 use arc_pdf_runtime::{
@@ -83,6 +95,8 @@ pub struct PdfView {
     content_generation: ContentGeneration,
     active_sessions: HashMap<usize, (u64, EditCommand)>,
     tool_state: ToolState,
+    /// In-flight handwritten signature points in page-view coordinates.
+    fillsign_points: Vec<Vec2>,
     selected_annotation: Option<crate::annotation_layer::AnnotationSelection>,
     /// Document-scoped compressed preview cache, shared across all page views
     /// and their lifetimes. Keys encode scale/flags/generation (§5.3).
@@ -156,6 +170,7 @@ impl PdfView {
             content_generation: ContentGeneration::default(),
             active_sessions: HashMap::new(),
             tool_state: ToolState::default(),
+            fillsign_points: Vec::new(),
             selected_annotation: None,
             preview_cache: PreviewCache::new(),
             last_dispatch: None,
@@ -1287,6 +1302,26 @@ impl PdfView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this: &mut Self, event: &gpui::MouseDownEvent, window, cx| {
+                    if this.tool_state.mode() == WorkMode::FillSign {
+                        if let Some(point) = this.page_point_from_window(event.position) {
+                            let tool = this.tool_state.tool();
+                            if tool == ToolKind::FillSignature {
+                                this.fillsign_points = vec![Vec2::new(point.x, point.y)];
+                            } else {
+                                this.fillsign_points.clear();
+                            }
+                            let points = this.fillsign_points.clone();
+                            cx.emit(FillSignActionRequested {
+                                page: point.page,
+                                x: point.x,
+                                y: point.y,
+                                tool,
+                                phase: EditPhase::Down,
+                                points,
+                            });
+                        }
+                        return;
+                    }
                     if this.tool_state.mode() == WorkMode::Edit
                         && matches!(
                             this.tool_state.tool(),
@@ -1316,6 +1351,34 @@ impl PdfView {
                     this.update_edit_hover(event.position, cx);
                     return;
                 }
+                if this.tool_state.mode() == WorkMode::FillSign {
+                    if let Some(point) = this.page_point_from_window(event.position) {
+                        let tool = this.tool_state.tool();
+                        if tool == ToolKind::FillSignature {
+                            let next = Vec2::new(point.x, point.y);
+                            let far = this
+                                .fillsign_points
+                                .last()
+                                .map(|last| {
+                                    (next.x - last.x).abs() > 1.5 || (next.y - last.y).abs() > 1.5
+                                })
+                                .unwrap_or(true);
+                            if far {
+                                this.fillsign_points.push(next);
+                            }
+                        }
+                        let points = this.fillsign_points.clone();
+                        cx.emit(FillSignActionRequested {
+                            page: point.page,
+                            x: point.x,
+                            y: point.y,
+                            tool,
+                            phase: EditPhase::Move,
+                            points,
+                        });
+                    }
+                    return;
+                }
                 if this.tool_state.mode() == WorkMode::Edit
                     && matches!(
                         this.tool_state.tool(),
@@ -1341,6 +1404,18 @@ impl PdfView {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this: &mut Self, _, _, cx| {
+                    if this.tool_state.mode() == WorkMode::FillSign {
+                        let points = std::mem::take(&mut this.fillsign_points);
+                        cx.emit(FillSignActionRequested {
+                            page: this.current_page(),
+                            x: 0.0,
+                            y: 0.0,
+                            tool: this.tool_state.tool(),
+                            phase: EditPhase::Up,
+                            points,
+                        });
+                        return;
+                    }
                     if this.tool_state.mode() == WorkMode::Edit
                         && matches!(
                             this.tool_state.tool(),
@@ -1536,6 +1611,7 @@ impl gpui::EventEmitter<AnnotationSelected> for PdfView {}
 impl gpui::EventEmitter<SelectionChanged> for PdfView {}
 impl gpui::EventEmitter<SelectionCommitted> for PdfView {}
 impl gpui::EventEmitter<EditActionRequested> for PdfView {}
+impl gpui::EventEmitter<FillSignActionRequested> for PdfView {}
 
 impl Focusable for PdfView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {

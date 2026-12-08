@@ -13,6 +13,12 @@ pub trait Command: std::fmt::Debug {
     /// Apply the command, returning its inverse. The inverse captures all
     /// replay parameters so undo never depends on ephemeral view state.
     fn execute(&self) -> super::Result<Box<dyn Command>>;
+    /// Whether replaying this command rewrites page content (text objects).
+    /// Content commands must advance the content generation so the view drops
+    /// stale tiles; annotation-only commands keep the cheap annotation path.
+    fn touches_content(&self) -> bool {
+        false
+    }
 }
 
 /// One history entry; both fields own their command, matching the Swift
@@ -30,6 +36,9 @@ pub struct UndoStack {
     undo: VecDeque<Entry>,
     redo: VecDeque<Entry>,
     limit: usize,
+    /// Whether the most recent undo/redo replay rewrote page content, so the
+    /// editor can advance the content generation (and repaint) accordingly.
+    last_content_touched: bool,
 }
 
 impl UndoStack {
@@ -38,7 +47,13 @@ impl UndoStack {
             undo: VecDeque::new(),
             redo: VecDeque::new(),
             limit: limit.max(1),
+            last_content_touched: false,
         }
+    }
+
+    /// Whether the last `undo`/`redo` replay touched page content.
+    pub fn last_content_touched(&self) -> bool {
+        self.last_content_touched
     }
 
     /// Register the result of an executed command. The caller supplies the
@@ -71,26 +86,32 @@ impl UndoStack {
     /// inverse may itself return a different inverse; prefer it when present
     /// so repeated undo/redo keeps working after parameter-changing executors.
     pub fn undo(&mut self) -> super::Result<()> {
+        self.last_content_touched = false;
         let Some(entry) = self.undo.pop_back() else {
             return Ok(());
         };
+        let touches_content = entry.undo.touches_content();
         let new_redo = entry.undo.execute()?;
         self.redo.push_back(Entry {
             undo: entry.redo,
             redo: new_redo,
         });
+        self.last_content_touched = touches_content;
         Ok(())
     }
 
     pub fn redo(&mut self) -> super::Result<()> {
+        self.last_content_touched = false;
         let Some(entry) = self.redo.pop_back() else {
             return Ok(());
         };
+        let touches_content = entry.redo.touches_content();
         let new_undo = entry.redo.execute()?;
         self.undo.push_back(Entry {
             undo: new_undo,
             redo: entry.undo,
         });
+        self.last_content_touched = touches_content;
         Ok(())
     }
 

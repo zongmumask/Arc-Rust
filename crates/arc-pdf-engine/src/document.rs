@@ -15,6 +15,11 @@ pub struct Document {
     pub(crate) handle: NonNull<sys::fpdf_document_t__>,
     _bytes: Vec<u8>,
     generation: ContentGeneration,
+    /// Minimal form environment: version 2, XFA disabled. The Fill & Sign
+    /// bridge uses direct value writes and widget geometry, which do not need
+    /// host drawing/timer callbacks.
+    form_info: Option<Box<sys::FPDF_FORMFILLINFO>>,
+    form_handle: Option<NonNull<sys::fpdf_form_handle_t__>>,
     _not_send: std::marker::PhantomData<*const ()>,
 }
 
@@ -30,10 +35,18 @@ pub(crate) fn open(path: &Path) -> Result<Document> {
     });
     let handle =
         NonNull::new(handle).ok_or_else(|| EngineError::new("FPDF_LoadMemDocument failed"))?;
+    let mut form_info = Box::new(unsafe { std::mem::zeroed::<sys::FPDF_FORMFILLINFO>() });
+    form_info.version = 2;
+    form_info.xfa_disabled = 1;
+    let raw_form = serial::with_pdfium(|| unsafe {
+        sys::FPDFDOC_InitFormFillEnvironment(handle.as_ptr(), &mut *form_info)
+    });
     Ok(Document {
         handle,
         _bytes: bytes,
         generation: ContentGeneration::default(),
+        form_handle: NonNull::new(raw_form),
+        form_info: Some(form_info),
         _not_send: std::marker::PhantomData,
     })
 }
@@ -104,11 +117,8 @@ impl Document {
 
     /// Form interaction facade. Hosts that own a form environment can attach
     /// one handle; `FormHandler` itself never creates or destroys it.
-    pub fn form_handler(
-        &self,
-        handle: std::ptr::NonNull<sys::fpdf_form_handle_t__>,
-    ) -> FormHandler<'_> {
-        FormHandler::from_handle(handle)
+    pub fn form_handler(&self) -> Option<FormHandler<'_>> {
+        self.form_handle.map(FormHandler::from_handle)
     }
 
     /// Load annotation layers (OCGs) from this document.
@@ -178,6 +188,12 @@ impl Document {
 
 impl Drop for Document {
     fn drop(&mut self) {
+        if let Some(handle) = self.form_handle.take() {
+            serial::with_pdfium(|| unsafe {
+                sys::FPDFDOC_ExitFormFillEnvironment(handle.as_ptr())
+            });
+        }
+        self.form_info = None;
         serial::with_pdfium(|| unsafe { sys::FPDF_CloseDocument(self.handle.as_ptr()) })
     }
 }

@@ -374,6 +374,44 @@ impl PdfView {
         out
     }
 
+    /// Caret rectangle in window coordinates (top-left origin, px). Reuses the
+    /// same mapping as the painted caret so IME candidate placement and the
+    /// marked-text capsule land exactly on the glyph being edited.
+    pub fn text_caret_window_rect(&self) -> Option<Rect> {
+        let edit = self.edit_frame.as_ref()?;
+        let frame = self.frames.get(edit.page.0 as usize)?;
+        let zoom = self.zoom;
+        let scroll_origin = self.scroll_handle.bounds().origin;
+        let inset = self.horizontal_inset() + scroll_origin.x.as_f32();
+        let top = scroll_origin.y.as_f32();
+        let map_x = frame.rect.origin.x * zoom + inset;
+        let map_y = frame.rect.origin.y * zoom + top;
+        // `char_rects` is paragraph-local; `caret` is the global page index.
+        let local_caret = edit.caret.saturating_sub(edit.char_start);
+        let (x, y, height) = match edit.char_rects.get(local_caret).copied() {
+            Some(rect) => (
+                rect.origin.x * zoom + map_x,
+                rect.origin.y * zoom + map_y,
+                rect.size.height * zoom,
+            ),
+            // End of paragraph: trailing edge of the final glyph, matching the
+            // painted caret and Swift `getCursorRect`.
+            None => match edit.char_rects.last() {
+                Some(last) => (
+                    (last.origin.x + last.size.width) * zoom + map_x,
+                    last.origin.y * zoom + map_y,
+                    last.size.height * zoom,
+                ),
+                None => (
+                    (edit.rect.origin.x + edit.rect.size.width) * zoom + map_x,
+                    edit.rect.origin.y * zoom + map_y,
+                    edit.rect.size.height * zoom,
+                ),
+            },
+        };
+        Some(Rect::new(x, y, 1.0, height.max(1.0)))
+    }
+
     /// Align a dragged rectangle to the page centre and 12pt side guides,
     /// matching Swift's 5pt threshold / 8pt snap behaviour in a compact form.
     pub fn snap_edit_rect(&self, page: usize, rect: Rect) -> Rect {

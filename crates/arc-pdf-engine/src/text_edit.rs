@@ -14,7 +14,7 @@
 
 use super::{serial, EngineError, Result};
 use arc_pdf_core::{
-    GlyphInfo, PageId, Rect, SemanticTextSource, TextModel, TextRun, Vec2,
+    CharacterInfo, GlyphInfo, PageId, Rect, SemanticTextSource, TextModel, TextRun, Vec2,
 };
 use arc_pdfium_ext as ext;
 use arc_pdfium_sys as sys;
@@ -434,11 +434,22 @@ pub fn apply_text_model(page: &super::Page<'_>, model: &TextModel) -> Result<()>
     for (slot, info) in model.objects.iter().enumerate() {
         let handle = text_objects[slot].handle.as_ptr();
         let characters = &model.characters[info.char_start..info.char_end];
-        let charcodes: Vec<u32> = characters.iter().map(|c| c.char_code).collect();
-        let lengths: Vec<i32> = characters
-            .iter()
-            .map(|c| if c.is_hard_line_break { 0 } else { 1 })
-            .collect();
+        // Inserted glyphs carry `char_code == 0` and a semantic char; resolve
+        // their raw charcode through the object's own font so typed text maps
+        // to a real glyph (mirrors Swift `applyInsertText`). Existing glyphs
+        // keep their original charcode to preserve ligatures/encodings.
+        let charcodes = resolve_charcodes(handle as ext::FPDF_PAGEOBJECT, characters);
+        // `SetSegments` replaces the object's char array wholesale, so the
+        // object's character count may grow/shrink. An empty slice clears the
+        // text via one zero-length segment (ext requires segment_count >= 1).
+        let lengths: Vec<i32> = if characters.is_empty() {
+            vec![0]
+        } else {
+            characters
+                .iter()
+                .map(|c| if c.is_hard_line_break { 0 } else { 1 })
+                .collect()
+        };
         let kernings: Vec<f32> = characters
             .iter()
             .take(characters.len().saturating_sub(1))
@@ -497,6 +508,32 @@ pub fn apply_text_model_and_generate_content(
         )));
     }
     Ok(())
+}
+
+/// Resolve each character's raw charcode for write-back. Inserted glyphs use
+/// `char_code == 0` plus a semantic char and are mapped through the object's
+/// font (`FPDFFont_GetCharCode`); unmapped or pre-existing glyphs keep their
+/// stored charcode.
+fn resolve_charcodes(handle: ext::FPDF_PAGEOBJECT, characters: &[CharacterInfo]) -> Vec<u32> {
+    let font = serial::with_pdfium(|| unsafe { ext::FPDFTextObj_GetFont(handle) });
+    characters
+        .iter()
+        .map(|character| {
+            if character.char_code == 0 {
+                if let Some(ch) = character.semantic_text.chars().next() {
+                    if !font.is_null() {
+                        let mapped = serial::with_pdfium(|| unsafe {
+                            ext::FPDFFont_GetCharCode(font, ch as u32)
+                        });
+                        if mapped != u32::MAX {
+                            return mapped;
+                        }
+                    }
+                }
+            }
+            character.char_code
+        })
+        .collect()
 }
 
 fn semantic_string_of(handle: ext::FPDF_PAGEOBJECT, index: usize) -> String {
@@ -595,6 +632,10 @@ impl TextModelCommand {
 impl super::Command for TextModelCommand {
     fn label(&self) -> &'static str {
         "Edit text"
+    }
+
+    fn touches_content(&self) -> bool {
+        true
     }
 
     fn execute(&self) -> Result<Box<dyn super::Command>> {

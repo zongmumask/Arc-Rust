@@ -152,7 +152,7 @@ impl DocumentEditor {
     pub fn undo(&mut self) -> Result<()> {
         let result = super::with_current_document(&self.document, || self.history.undo());
         if result.is_ok() {
-            self.mark_annotation_dirty(0);
+            self.after_history_replay();
         }
         result
     }
@@ -160,9 +160,21 @@ impl DocumentEditor {
     pub fn redo(&mut self) -> Result<()> {
         let result = super::with_current_document(&self.document, || self.history.redo());
         if result.is_ok() {
-            self.mark_annotation_dirty(0);
+            self.after_history_replay();
         }
         result
+    }
+
+    /// Text replays already regenerated the page content; bump the content
+    /// generation so cached tiles drop and the region repaints. Annotation
+    /// replays keep the cheap annotation-dirty path (§5.6/§5.7).
+    fn after_history_replay(&mut self) {
+        if self.history.last_content_touched() {
+            self.dirty.content_streams = true;
+            self.advance_generation();
+        } else {
+            self.mark_annotation_dirty(0);
+        }
     }
 
     /// Add an active session slot. Empty sessions are ignored by the save

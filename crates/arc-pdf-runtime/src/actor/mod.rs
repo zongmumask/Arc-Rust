@@ -104,6 +104,24 @@ impl PdfiumActor {
         receiver
     }
 
+    /// Apply an edited text model to the page and regenerate its content,
+    /// returning the fresh generation snapshot for a region repaint.
+    pub fn preview_text(
+        &self,
+        page: PageId,
+        before: arc_pdf_core::TextModel,
+        after: arc_pdf_core::TextModel,
+    ) -> oneshot::Receiver<Result<edit::EditSnapshot, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::PreviewText {
+            page,
+            before,
+            after,
+            reply,
+        });
+        receiver
+    }
+
     pub fn search(
         &self,
         query: String,
@@ -177,6 +195,51 @@ impl PdfiumActor {
         let (reply, receiver) = oneshot::channel();
         let _ = self.sender.unbounded_send(Request::CreateAnnotation { edit, reply });
         receiver
+    }
+
+    /// Create one Fill & Sign block and register its undo pair.
+    pub fn create_fill_sign(
+        &self,
+        edit: arc_pdf_core::FillSignEdit,
+    ) -> oneshot::Receiver<Result<Option<usize>, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::CreateFillSign { edit, reply });
+        receiver
+    }
+
+    /// Widget snapshot at a page-view point.
+    pub fn form_field_at(
+        &self,
+        page: PageId,
+        point: arc_pdf_core::Vec2,
+    ) -> oneshot::Receiver<Result<Option<arc_pdf_engine::FormFieldInfo>, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self
+            .sender
+            .unbounded_send(Request::FormFieldAt { page, point, reply });
+        receiver
+    }
+
+    /// Write a widget value through the Swift `setTextFieldValue` bridge.
+    pub fn set_form_field_value(
+        &self,
+        page: PageId,
+        point: arc_pdf_core::Vec2,
+        value: String,
+    ) -> oneshot::Receiver<Result<bool, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::SetFormFieldValue {
+            page,
+            point,
+            value,
+            reply,
+        });
+        receiver
+    }
+
+    /// Flush uncommitted form state before a tool/page switch.
+    pub fn reset_form_focus(&self) {
+        let _ = self.sender.unbounded_send(Request::ResetFormFocus);
     }
 
     /// Remove one annotation and register a reversible command for it.

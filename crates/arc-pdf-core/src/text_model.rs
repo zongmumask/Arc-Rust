@@ -12,6 +12,7 @@
 //! implicit assumption.
 
 use crate::{PageId, Rect, Vec2};
+use std::ops::Range;
 
 /// Where a character's semantic text came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -197,6 +198,100 @@ impl TextModel {
         }
         cursor == self.characters.len()
     }
+
+    /// Insert `glyphs` at `index`, assigning them to the object that owns that
+    /// character position (the last object when inserting at the end). Object
+    /// ranges are recomputed so the order-isomorphic invariant keeps holding;
+    /// the object's PDF side is resized by `FPDFTextObj_SetCharcodesWithKerning2`.
+    pub fn insert_glyphs(&mut self, index: usize, glyphs: Vec<GlyphInfo>) -> bool {
+        if glyphs.is_empty() || self.objects.is_empty() || index > self.characters.len() {
+            return false;
+        }
+        let owner = self
+            .object_index_at(index)
+            .unwrap_or(self.objects.len() - 1);
+        let font_name = self.objects[owner].font_name.clone();
+        let font_size = self.objects[owner].font_size;
+        let char_spacing = self.objects[owner].char_spacing;
+        let word_spacing = self.objects[owner].word_spacing;
+        let prepared: Vec<CharacterInfo> = glyphs
+            .into_iter()
+            .map(|glyph| CharacterInfo {
+                char_code: glyph.char_code,
+                semantic_text: glyph.semantic_text,
+                semantic_source: glyph.semantic_source,
+                semantic_span_id: glyph.semantic_span_id,
+                semantic_span_index: glyph.semantic_span_index,
+                semantic_span_glyph_count: glyph.semantic_span_glyph_count,
+                font_name: font_name.clone(),
+                font_size,
+                object_index: owner,
+                char_index: 0,
+                origin: glyph.origin,
+                advance: glyph.advance,
+                rect: glyph.rect,
+                char_spacing,
+                word_spacing,
+                kerning_after: glyph.kerning_after,
+                is_hard_line_break: glyph.is_hard_line_break,
+                is_soft_line_break: glyph.is_soft_line_break,
+            })
+            .collect();
+        let tail = self.characters.split_off(index);
+        self.characters.extend(prepared);
+        self.characters.extend(tail);
+        self.rebuild_ranges();
+        true
+    }
+
+    /// Delete the characters in `range`. Ranges are recomputed; an object whose
+    /// characters are all removed becomes empty (its PDF content is cleared on
+    /// write-back) rather than being dropped, because `objects` must stay 1:1
+    /// with the page's text objects in order.
+    pub fn delete_range(&mut self, range: Range<usize>) -> bool {
+        let start = range.start.min(self.characters.len());
+        let end = range.end.min(self.characters.len());
+        if start >= end {
+            return false;
+        }
+        self.characters.drain(start..end);
+        self.rebuild_ranges();
+        true
+    }
+
+    fn object_index_at(&self, index: usize) -> Option<usize> {
+        if self.objects.is_empty() {
+            return None;
+        }
+        if index >= self.characters.len() {
+            return self
+                .characters
+                .last()
+                .map(|character| character.object_index)
+                .or_else(|| self.objects.last().map(|object| object.object_index));
+        }
+        self.objects
+            .iter()
+            .find(|object| index >= object.char_start && index < object.char_end)
+            .map(|object| object.object_index)
+            .or_else(|| self.objects.last().map(|object| object.object_index))
+    }
+
+    /// Re-scan `characters` (grouped by object in order) and refresh each
+    /// object's half-open range plus every character's `char_index`.
+    fn rebuild_ranges(&mut self) {
+        let mut cursor = 0usize;
+        for (object_slot, object) in self.objects.iter_mut().enumerate() {
+            object.char_start = cursor;
+            while cursor < self.characters.len()
+                && self.characters[cursor].object_index == object_slot
+            {
+                self.characters[cursor].char_index = cursor - object.char_start;
+                cursor += 1;
+            }
+            object.char_end = cursor;
+        }
+    }
 }
 
 /// Input to `TextModel::from_runs`: one object's glyph run in reading order.
@@ -310,5 +405,35 @@ mod tests {
         run.glyphs.extend([soft, hard, GlyphInfo::simple(b'c' as u32, 'c', Vec2::new(15.0, -14.0), Rect::new(15.0, -14.0, 6.0, 12.0))]);
         let model = TextModel::from_runs(PageId(0), vec![run]);
         assert_eq!(model.semantic_string(), "ab\nc");
+    }
+
+    #[test]
+    fn insert_and_delete_preserve_order_isomorphism() {
+        let mut model = TextModel::from_runs(PageId(0), vec![run("Hi")]);
+        assert!(model.is_order_isomorphic());
+
+        let glyph = GlyphInfo::simple(0, 'X', Vec2::new(0.0, 0.0), Rect::new(0.0, 0.0, 6.0, 12.0));
+        assert!(model.insert_glyphs(1, vec![glyph]));
+        assert!(model.is_order_isomorphic());
+        assert_eq!(model.semantic_string(), "HXi");
+        assert_eq!(model.objects[0].char_end, 3);
+        assert_eq!(model.characters[1].object_index, 0);
+        assert_eq!(model.characters[1].char_index, 1);
+
+        assert!(model.delete_range(0..1));
+        assert!(model.is_order_isomorphic());
+        assert_eq!(model.semantic_string(), "Xi");
+        assert_eq!(model.objects[0].char_end, 2);
+    }
+
+    #[test]
+    fn deleting_every_glyph_keeps_empty_object_range() {
+        let mut model = TextModel::from_runs(PageId(0), vec![run("ab")]);
+        assert!(model.delete_range(0..2));
+        assert!(model.is_order_isomorphic());
+        assert_eq!(model.objects.len(), 1);
+        assert_eq!(model.objects[0].char_start, 0);
+        assert_eq!(model.objects[0].char_end, 0);
+        assert_eq!(model.semantic_string(), "");
     }
 }

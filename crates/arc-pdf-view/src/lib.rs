@@ -12,8 +12,8 @@ pub use annotation_layer::{AnnotationLayerKey, AnnotationLayerSnapshot, Annotati
 pub use navigation::{NavigationEvent, NavigationPanel, NavigationPanelState};
 pub use page_view::PageView;
 pub use pdf_view::{
-    AnnotationEdited, AnnotationSelected, EditActionRequested, EditPhase, PdfView, SelectionChanged,
-    SelectionCommitted,
+    AnnotationEdited, AnnotationSelected, EditActionRequested, EditPhase,
+    FillSignActionRequested, PdfView, SelectionChanged, SelectionCommitted,
 };
 pub use text_edit_session::TextEditSession;
 pub use tool_state::{ActiveSession, SwitchReceipt, ToolKind, ToolState, WorkMode};

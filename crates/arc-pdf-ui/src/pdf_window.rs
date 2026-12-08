@@ -5,7 +5,10 @@
 
 mod history;
 
-use arc_pdf_core::{AnnotationEdit, AnnotationKind, MarkupStyle, MarkupSubtype, Rect, Vec2};
+use arc_pdf_core::{
+    AnnotationEdit, AnnotationKind, GlyphInfo, MarkupStyle, MarkupSubtype, Rect,
+    SemanticTextSource, Vec2,
+};
 
 use crate::style::{
     small_shadow, toolbar_icon_button, toolbar_toggle_button, TitleBarExt, HEADER_CONTENT_INSET,
@@ -22,18 +25,21 @@ const PDF_SIDEBAR_WIDTH: Pixels = px(250.);
 const PDF_INSPECTOR_WIDTH: Pixels = px(250.);
 const PDF_CENTER_MIN: Pixels = px(400.);
 use crate::edit_toolbar::{EditTool, EditToolSelected, EditToolbar};
+use crate::fillsign_toolbar::{FillSignToolSelected, FillSignToolbar};
 use crate::markup_toolbar::{
     MarkupStampSelected, MarkupTool, MarkupToolSelected, MarkupToolbar,
 };
 use crate::text_markup_panel::{MarkupRequested, TextMarkupPanel};
 use arc_pdf_view::{
-    AnnotationEdited, AnnotationSelected, EditActionRequested, EditPhase, NavigationPanelState,
-    PdfView, SelectionChanged, SelectionCommitted, ToolKind, WorkMode,
+    AnnotationEdited, AnnotationSelected, EditActionRequested, EditPhase,
+    FillSignActionRequested, NavigationPanelState, PdfView, SelectionChanged, SelectionCommitted,
+    ToolKind, WorkMode,
 };
 use arc_pdf_runtime::PdfiumActor;
 use gpui::prelude::*;
 use gpui::*;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::PathBuf;
 
 // Global actions for the PDF window. Registered by the root app so Save and
@@ -81,6 +87,26 @@ pub enum SaveStatus {
     Failed(String),
 }
 
+/// Uncommitted Fill & Sign content. Kept out of the PDF until Enter, matching
+/// macOS's `FillSignCreateTool` draft stage.
+#[derive(Clone, Debug)]
+struct FillSignDraft {
+    tool: arc_pdf_core::FillSignTool,
+    page: arc_pdf_core::PageId,
+    rect: Rect,
+    text: String,
+}
+
+/// Focused AcroForm widget. `point` is page-view space and is passed through
+/// the Swift `setTextFieldValue` bridge on every committed value.
+#[derive(Clone, Debug)]
+struct FormFieldFocus {
+    page: arc_pdf_core::PageId,
+    point: Vec2,
+    value: String,
+    rect: Rect,
+}
+
 pub struct PdfWindow {
     path: PathBuf,
     sidebar_open: bool,
@@ -101,6 +127,9 @@ pub struct PdfWindow {
     text_session_id: Option<u64>,
     /// Character index returned by the last Edit-text hit test.
     text_caret: usize,
+    /// IME composing (marked) text. Kept out of the page model until commit;
+    /// drawn as a capsule anchored at the caret (phase 4).
+    marked_text: Option<String>,
     /// Created image objects, keyed by page/index, for transform/delete undo.
     image_objects: HashMap<(arc_pdf_core::PageId, usize), arc_pdf_engine::ImageEdit>,
     /// Currently selected image object and its in-flight drag snapshot.
@@ -118,6 +147,12 @@ pub struct PdfWindow {
     markup_toolbar: Entity<MarkupToolbar>,
     /// Edit work-mode toolbar; only visible in `WorkMode::Edit`.
     edit_toolbar: Entity<EditToolbar>,
+    /// Fill & Sign work-mode toolbar; only visible in `WorkMode::FillSign`.
+    fillsign_toolbar: Entity<FillSignToolbar>,
+    /// Pending Fill & Sign content block, committed on Enter.
+    fillsign_draft: Option<FillSignDraft>,
+    /// Focused form widget for direct value editing.
+    active_form_field: Option<FormFieldFocus>,
     /// Swift `ReadToolController.markupMode`: when set, a completed text
     /// selection creates a markup directly instead of showing the panel.
     markup_style: Option<MarkupStyle>,
@@ -196,6 +231,15 @@ impl PdfWindow {
         let markup_panel = cx.new(|_| TextMarkupPanel::new());
         let markup_toolbar = cx.new(|_| MarkupToolbar::new());
         let edit_toolbar = cx.new(|_| EditToolbar::new());
+        let fillsign_toolbar = cx.new(|_| FillSignToolbar::new());
+        cx.subscribe(&fillsign_toolbar, |this, _, event: &FillSignToolSelected, cx| {
+            this.switch_tool(WorkMode::FillSign, event.0.view_tool(), cx);
+        })
+        .detach();
+        cx.subscribe(&reader, |this, _, event: &FillSignActionRequested, cx| {
+            this.on_fillsign_action(event, cx);
+        })
+        .detach();
         cx.subscribe(&edit_toolbar, |this, _, event: &EditToolSelected, cx| {
             let kind = match event.0 {
                 EditTool::Text => ToolKind::Text,
@@ -286,6 +330,7 @@ impl PdfWindow {
             text_session: None,
             text_session_id: None,
             text_caret: 0,
+            marked_text: None,
             image_objects: HashMap::new(),
             selected_image: None,
             image_drag: None,
@@ -296,6 +341,9 @@ impl PdfWindow {
             markup_toolbar,
             markup_style: None,
             edit_toolbar,
+            fillsign_toolbar,
+            fillsign_draft: None,
+            active_form_field: None,
             can_undo: false,
             can_redo: false,
         }
@@ -349,6 +397,81 @@ impl PdfWindow {
 
 
     fn on_save_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(draft) = self.fillsign_draft.clone() {
+            match event.keystroke.key.as_str() {
+                "escape" => {
+                    self.fillsign_draft = None;
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    let edit = arc_pdf_core::FillSignEdit {
+                        page: draft.page,
+                        tool: draft.tool,
+                        rect: draft.rect,
+                        text: draft.text,
+                        points: Vec::new(),
+                        color: (0.05, 0.15, 0.75),
+                        font_size: 16.0,
+                    };
+                    if !edit.is_empty() {
+                        self.commit_fillsign_edit(edit, cx);
+                    } else {
+                        self.fillsign_draft = None;
+                        cx.notify();
+                    }
+                    return;
+                }
+                "backspace" => {
+                    if let Some(active) = self.fillsign_draft.as_mut() {
+                        active.text.pop();
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+            if let Some(ch) = event.keystroke.key_char.as_ref().and_then(|s| s.chars().next()) {
+                if !event.keystroke.modifiers.modified() {
+                    if let Some(active) = self.fillsign_draft.as_mut() {
+                        active.text.push(ch);
+                    }
+                    cx.notify();
+                }
+                return;
+            }
+        }
+        if self.active_form_field.is_some() {
+            match event.keystroke.key.as_str() {
+                "escape" => {
+                    self.active_form_field = None;
+                    self.actor.reset_form_focus();
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    self.commit_form_field(cx);
+                    return;
+                }
+                "backspace" => {
+                    if let Some(field) = self.active_form_field.as_mut() {
+                        field.value.pop();
+                    }
+                    self.commit_form_field(cx);
+                    return;
+                }
+                _ => {}
+            }
+            if let Some(ch) = event.keystroke.key_char.as_ref().and_then(|s| s.chars().next()) {
+                if !event.keystroke.modifiers.modified() {
+                    if let Some(field) = self.active_form_field.as_mut() {
+                        field.value.push(ch);
+                    }
+                    self.commit_form_field(cx);
+                }
+                return;
+            }
+        }
         if self.link_panel_open {
             match event.keystroke.key.as_str() {
                 "escape" => {
@@ -384,9 +507,9 @@ impl PdfWindow {
             && event.keystroke.key_char.is_some()
             && !event.keystroke.modifiers.modified()
         {
-            if let Some(ch) = event.keystroke.key_char.as_ref().and_then(|s| s.chars().next()) {
-                self.type_text(ch, cx);
-            }
+            // Printable text (including IME composition) is delivered through
+            // the `EntityInputHandler` registered during paint, not raw key
+            // events. Stop it here so it never reaches global shortcuts.
             return;
         }
         if self.text_session.is_some() && event.keystroke.key.as_str() == "backspace" {
@@ -409,6 +532,9 @@ impl PdfWindow {
 
     /// Cancel the active draft without committing, then return to read mode.
     pub fn cancel_tool(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.fillsign_draft = None;
+        self.active_form_field = None;
+        self.actor.reset_form_focus();
         self.cancel_link_edit(cx);
         self.selected_image = None;
         self.image_drag = None;
@@ -474,46 +600,142 @@ impl PdfWindow {
         .detach();
     }
 
-    /// Type one character at the caret of the active text session. Character
-    /// codes are derived from the clicked glyph so raw PDF encoding is kept.
+    /// Insert one character at the caret (keyboard fallback path).
     pub fn type_text(&mut self, ch: char, cx: &mut Context<Self>) {
-        let Some(session) = self.text_session.as_mut() else {
-            return;
-        };
-        let mut next = session.current().clone();
-        if next.characters.is_empty() {
-            return;
-        }
-        let index = self.text_caret.min(next.characters.len() - 1);
-        next.characters[index].char_code = ch as u32;
-        next.characters[index].semantic_text = ch.to_string();
-        if session.set_current(next) {
-            self.text_caret = (index + 1).min(session.current().characters.len() - 1);
-            let caret = self.text_caret;
-            self.reader
-                .update(cx, |reader, cx| reader.update_text_edit_caret(caret, cx));
-            cx.notify();
-        }
+        self.insert_text_at(self.text_caret, &ch.to_string(), cx);
     }
 
-    /// Backspace at the caret, keeping the order-isomorphic model invariant.
-    pub fn backspace_text(&mut self, cx: &mut Context<Self>) {
-        let Some(session) = self.text_session.as_mut() else {
+    /// Insert `text` at character index `at` as one reversible action.
+    fn insert_text_at(&mut self, at: usize, text: &str, cx: &mut Context<Self>) {
+        let Some(before) = self
+            .text_session
+            .as_ref()
+            .map(|session| session.current().clone())
+        else {
             return;
         };
+        self.commit_insert(at, text, cx);
+        self.push_text_preview(before, cx);
+    }
+
+    /// Mutate the model in place without write-back. Returns whether the model
+    /// changed. Both single inserts and IME replacements use it so one user
+    /// action maps to one undo entry (macOS `ParagraphMutation`).
+    fn commit_insert(&mut self, at: usize, text: &str, cx: &mut Context<Self>) -> bool {
+        let Some(session) = self.text_session.as_mut() else {
+            return false;
+        };
         let mut next = session.current().clone();
-        if next.characters.is_empty() || self.text_caret == 0 {
-            return;
+        if next.objects.is_empty() {
+            return false;
         }
-        let index = self.text_caret.min(next.characters.len()) - 1;
-        next.characters[index].semantic_text = String::new();
-        if session.set_current(next) {
+        let index = at.min(next.characters.len());
+        if text.is_empty() {
             self.text_caret = index;
             let caret = self.text_caret;
             self.reader
                 .update(cx, |reader, cx| reader.update_text_edit_caret(caret, cx));
             cx.notify();
+            return false;
         }
+        let template = if index > 0 {
+            next.characters.get(index - 1)
+        } else {
+            next.characters.get(index)
+        };
+        let (origin, rect, advance) = match template {
+            Some(character) => (character.origin, character.rect, character.advance),
+            None => (Vec2::new(0.0, 0.0), Rect::new(0.0, 0.0, 0.0, 0.0), 0.0),
+        };
+        let glyphs: Vec<GlyphInfo> = text
+            .chars()
+            .map(|ch| GlyphInfo {
+                char_code: 0,
+                semantic_text: ch.to_string(),
+                semantic_source: SemanticTextSource::UnicodeMapping,
+                semantic_span_id: None,
+                semantic_span_index: 0,
+                semantic_span_glyph_count: 1,
+                origin,
+                advance,
+                rect,
+                kerning_after: 0.0,
+                is_hard_line_break: ch == '\n',
+                is_soft_line_break: false,
+            })
+            .collect();
+        if !next.insert_glyphs(index, glyphs) {
+            return false;
+        }
+        if session.set_current(next) {
+            self.text_caret = index + text.chars().count();
+            let caret = self.text_caret;
+            self.reader
+                .update(cx, |reader, cx| reader.update_text_edit_caret(caret, cx));
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Delete the character before the caret as one reversible action.
+    pub fn backspace_text(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.text_session.as_mut() else {
+            return;
+        };
+        let before = session.current().clone();
+        let mut next = before.clone();
+        if next.characters.is_empty() || self.text_caret == 0 {
+            return;
+        }
+        let index = self.text_caret.min(next.characters.len()) - 1;
+        if !next.delete_range(index..index + 1) {
+            return;
+        }
+        if session.set_current(next) {
+            self.text_caret = index;
+            let caret = self.text_caret;
+            self.reader
+                .update(cx, |reader, cx| reader.update_text_edit_caret(caret, cx));
+            self.push_text_preview(before, cx);
+            cx.notify();
+        }
+    }
+
+    /// Send one `before`→`after` step to the actor: write-back + `GenerateContent`
+    /// + register one undo action, then adopt the new generation so stale tiles
+    /// drop and the region repaints (macOS reflow/commit per keystroke).
+    fn push_text_preview(&mut self, before: arc_pdf_core::TextModel, cx: &mut Context<Self>) {
+        let Some(session) = self.text_session.as_ref() else {
+            return;
+        };
+        let after = session.current().clone();
+        let page = session.page();
+        if before == after {
+            return;
+        }
+        let actor = self.actor.clone();
+        let reader = self.reader.downgrade();
+        let this = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok(snapshot)) = actor.preview_text(page, before, after).await else {
+                return;
+            };
+            if let Some(reader) = reader.upgrade() {
+                cx.update_entity(&reader, |view, cx| {
+                    view.set_content_generation(snapshot.content_generation, cx);
+                });
+            }
+            if let Some(this) = this.upgrade() {
+                cx.update_entity(&this, |window: &mut Self, cx| {
+                    window.can_undo = snapshot.can_undo;
+                    window.can_redo = snapshot.can_redo;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     /// Apply a font-size change to the active text object, matching the
@@ -822,41 +1044,31 @@ impl PdfWindow {
         .detach();
     }
 
-    /// Commit the active text edit through the existing four-phase/save
-    /// path. The session's dynamic `isEmpty` prevents no-op commits.
-    pub fn commit_text_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// End the active text-edit session. Every keystroke already applied its
+    /// change and registered one undo action, so leaving edit mode only closes
+    /// the actor session and clears the caret chrome (macOS commit boundary).
+    pub fn commit_text_edit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.end_text_session(cx);
+    }
+
+    /// Close the text-edit surface without committing: every keystroke already
+    /// applied its change and registered undo. Shared by Enter and history
+    /// replay so the working model can never outlive the page state.
+    pub fn end_text_session(&mut self, cx: &mut Context<Self>) {
         self.reader
             .update(cx, |reader, cx| reader.clear_text_edit_frame(cx));
-        let Some(session) = self.text_session.take() else {
-            return;
-        };
-        if session.is_empty() {
-            self.text_session_id = None;
-            return;
+        self.marked_text = None;
+        let had_session = self.text_session.take().is_some();
+        if let Some(id) = self.text_session_id.take() {
+            let actor = self.actor.clone();
+            cx.spawn(async move |_, _| {
+                let _ = actor.end_session(id).await;
+            })
+            .detach();
         }
-        let Some(id) = self.text_session_id.take() else {
-            return;
-        };
-        let command = session.command();
-        let actor = self.actor.clone();
-        let reader = self.reader.downgrade();
-        cx.spawn_in(window, async move |this, cx| {
-            let committed = actor.commit_session(id, command).await;
-            if let (Ok(Ok(snapshot)), Some(reader)) = (actor.edit_snapshot().await, reader.upgrade()) {
-                cx.update_entity(&reader, |view, cx| {
-                    view.set_content_generation(snapshot.content_generation, cx);
-                });
-            }
-            if let Some(this) = this.upgrade() {
-                cx.update_entity(&this, |window: &mut Self, cx| {
-                    if matches!(committed, Ok(Ok(true))) {
-                        window.save_status = SaveStatus::Idle;
-                    }
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+        if had_session {
+            cx.notify();
+        }
     }
 
     /// Switch the active tool through the Swift tool-switch order: compute
@@ -877,6 +1089,11 @@ impl PdfWindow {
         if !matches!(tool, ToolKind::Text) {
             self.reader
                 .update(cx, |reader, cx| reader.clear_text_edit_frame(cx));
+        }
+        if mode != WorkMode::FillSign {
+            self.fillsign_draft = None;
+            self.active_form_field = None;
+            self.actor.reset_form_focus();
         }
         let (receipt, sessions) =
             reader.update(cx, |reader, _| reader.switch_tool(mode, tool));
@@ -1001,7 +1218,146 @@ impl PdfWindow {
     }
 
     fn set_fillsign_tool(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        self.switch_tool(WorkMode::FillSign, ToolKind::Read, cx);
+        if self.reader.read(cx).work_mode() == WorkMode::FillSign {
+            self.switch_tool(WorkMode::Read, ToolKind::Read, cx);
+            return;
+        }
+        let selected = self.fillsign_toolbar.read(cx).selected();
+        self.switch_tool(WorkMode::FillSign, selected.view_tool(), cx);
+    }
+
+    /// Route a Fill & Sign gesture: form-field focus, content draft, or an
+    /// inked signature committed on mouse-up.
+    fn on_fillsign_action(&mut self, event: &FillSignActionRequested, cx: &mut Context<Self>) {
+        if event.tool == ToolKind::Read {
+            if event.phase == EditPhase::Down {
+                self.begin_form_field(
+                    arc_pdf_core::PageId(event.page as u32),
+                    Vec2::new(event.x, event.y),
+                    cx,
+                );
+            }
+            return;
+        }
+        if event.tool == ToolKind::FillSignature {
+            if event.phase == EditPhase::Up && event.points.len() >= 2 {
+                let (rect, points) = ink_bounds(&event.points);
+                let edit = arc_pdf_core::FillSignEdit {
+                    page: arc_pdf_core::PageId(event.page as u32),
+                    tool: arc_pdf_core::FillSignTool::Signature,
+                    rect,
+                    text: String::new(),
+                    points,
+                    color: (0.05, 0.15, 0.75),
+                    font_size: 16.0,
+                };
+                self.commit_fillsign_edit(edit, cx);
+            }
+            return;
+        }
+        if event.phase != EditPhase::Down {
+            return;
+        }
+        let Some(tool) = tool_for_kind(event.tool) else {
+            return;
+        };
+        let size = match tool {
+            arc_pdf_core::FillSignTool::Check | arc_pdf_core::FillSignTool::Cross => (36.0, 36.0),
+            arc_pdf_core::FillSignTool::Stamp => (140.0, 44.0),
+            arc_pdf_core::FillSignTool::Date => (120.0, 28.0),
+            arc_pdf_core::FillSignTool::Text => (180.0, 28.0),
+            arc_pdf_core::FillSignTool::Signature => (180.0, 44.0),
+        };
+        let text = match tool {
+            arc_pdf_core::FillSignTool::Date => today_string(),
+            other => other.default_text().to_string(),
+        };
+        self.fillsign_draft = Some(FillSignDraft {
+            tool,
+            page: arc_pdf_core::PageId(event.page as u32),
+            rect: Rect::new(event.x, event.y, size.0, size.1),
+            text,
+        });
+        cx.notify();
+    }
+
+    fn begin_form_field(&mut self, page: arc_pdf_core::PageId, point: Vec2, cx: &mut Context<Self>) {
+        let actor = self.actor.clone();
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok(Some(info))) = actor.form_field_at(page, point).await else {
+                return;
+            };
+            if let Some(this) = weak.upgrade() {
+                cx.update_entity(&this, |window: &mut Self, cx| {
+                    window.active_form_field = Some(FormFieldFocus {
+                        page,
+                        point,
+                        value: info.value,
+                        rect: info.rect,
+                    });
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Write the focused widget's current value through the PDFium bridge.
+    fn commit_form_field(&mut self, cx: &mut Context<Self>) {
+        let Some(field) = self.active_form_field.clone() else {
+            return;
+        };
+        let actor = self.actor.clone();
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok(_)) = actor
+                .set_form_field_value(field.page, field.point, field.value.clone())
+                .await
+            else {
+                return;
+            };
+            let snapshot = actor.edit_snapshot().await.ok().and_then(Result::ok);
+            if let Some(this) = weak.upgrade() {
+                cx.update_entity(&this, |window: &mut Self, cx| {
+                    if let Some(snapshot) = snapshot {
+                        window.reader.update(cx, |reader, cx| {
+                            reader.set_content_generation(snapshot.content_generation, cx);
+                        });
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Write one committed Fill & Sign edit through the actor, then refresh the
+    /// generation snapshot so tiles and annotation layers repaint.
+    fn commit_fillsign_edit(&mut self, edit: arc_pdf_core::FillSignEdit, cx: &mut Context<Self>) {
+        let actor = self.actor.clone();
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok(Some(_))) = actor.create_fill_sign(edit).await else {
+                return;
+            };
+            let snapshot = actor.edit_snapshot().await.ok().and_then(Result::ok);
+            if let Some(this) = weak.upgrade() {
+                cx.update_entity(&this, |window: &mut Self, cx| {
+                    window.fillsign_draft = None;
+                    window.active_form_field = None;
+                    if let Some(snapshot) = snapshot {
+                        window.reader.update(cx, |reader, cx| {
+                            reader.set_content_generation(snapshot.content_generation, cx);
+                        });
+                        window.can_undo = snapshot.can_undo;
+                        window.can_redo = snapshot.can_redo;
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     fn toggle_title_menu(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1239,6 +1595,101 @@ impl PdfWindow {
                         .text_xs()
                         .text_color(rgb(0x99_999999))
                         .child("Type URL · Enter creates the link · Esc cancels"),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn fillsign_draft_panel(&self) -> Option<AnyElement> {
+        let draft = self.fillsign_draft.as_ref()?;
+        Some(
+            div()
+                .id("pdf-fillsign-draft-panel")
+                .absolute()
+                .bottom(px(16.))
+                .left(px(16.))
+                .max_w(px(420.))
+                .p(px(10.))
+                .bg(hsla(0.0, 0.0, 0.14, 0.96))
+                .border_1()
+                .border_color(rgb(0x44_888888))
+                .rounded(px(6.))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(0x99_cccccc))
+                        .child(format!(
+                            "{} · p.{}",
+                            draft.tool.label(),
+                            draft.page.0 + 1
+                        )),
+                )
+                .child(
+                    div()
+                        .mt(px(6.))
+                        .max_w(px(380.))
+                        .truncate()
+                        .text_sm()
+                        .child(if draft.text.is_empty() {
+                            "Type content…".to_string()
+                        } else {
+                            draft.text.clone()
+                        }),
+                )
+                .child(
+                    div()
+                        .mt(px(4.))
+                        .text_xs()
+                        .text_color(rgb(0x99_999999))
+                        .child("Type · Enter places · Esc cancels"),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn form_field_panel(&self) -> Option<AnyElement> {
+        let field = self.active_form_field.as_ref()?;
+        Some(
+            div()
+                .id("pdf-form-field-panel")
+                .absolute()
+                .bottom(px(16.))
+                .left(px(16.))
+                .max_w(px(420.))
+                .p(px(10.))
+                .bg(hsla(0.0, 0.0, 0.14, 0.96))
+                .border_1()
+                .border_color(rgb(0x44_3b82f6))
+                .rounded(px(6.))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(0x99_cccccc))
+                        .child(format!(
+                            "Form field · p.{} · {:.0}×{:.0}",
+                            field.page.0 + 1,
+                            field.rect.size.width,
+                            field.rect.size.height
+                        )),
+                )
+                .child(
+                    div()
+                        .mt(px(6.))
+                        .max_w(px(380.))
+                        .truncate()
+                        .text_sm()
+                        .child(if field.value.is_empty() {
+                            "Type to fill…".to_string()
+                        } else {
+                            field.value.clone()
+                        }),
+                )
+                .child(
+                    div()
+                        .mt(px(4.))
+                        .text_xs()
+                        .text_color(rgb(0x99_999999))
+                        .child("Type fills live · Enter commits · Esc ends"),
                 )
                 .into_any_element(),
         )
@@ -1732,6 +2183,59 @@ impl Render for PdfWindow {
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         );
 
+        // Register the text-input (IME) handler while a text session is active.
+        // Painted first (behind the reader) so it never intercepts clicks; its
+        // bounds are the coordinate space the platform uses for candidates.
+        let input_layer = self.text_session.is_some().then(|| {
+            // Clicking the page focuses `PdfView`, so register the handler under
+            // whichever focus is currently active while still routing text to
+            // this window entity.
+            let reader_focus = self.reader.read(cx).focus_handle(cx);
+            let focus = if reader_focus.is_focused(window) {
+                reader_focus
+            } else {
+                self.focus.clone()
+            };
+            let entity = cx.entity();
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, cx| {
+                    window.handle_input(
+                        &focus,
+                        ElementInputHandler::new(bounds, entity.clone()),
+                        cx,
+                    );
+                },
+            )
+            .absolute()
+            .inset(px(0.))
+            .into_any_element()
+        });
+
+        // macOS `drawMarkedText`: the IME composing string is drawn at the
+        // caret as a capsule without touching the page content. Committed text
+        // only reaches the PDF through `replace_text_in_range`.
+        let marked_capsule = self.marked_text.as_ref().and_then(|marked| {
+            let caret = self.reader.read(cx).text_caret_window_rect()?;
+            let font_px = (caret.size.height * 0.9).clamp(10.0, 96.0);
+            Some(
+                div()
+                    .absolute()
+                    .left(px(caret.origin.x))
+                    .top(px(caret.origin.y))
+                    .px(px(3.))
+                    .py(px(1.))
+                    .rounded(px(2.))
+                    .bg(rgba(0x3b82f62e))
+                    .border_1()
+                    .border_color(rgba(0x3b82f6ff))
+                    .text_size(px(font_px))
+                    .text_color(rgba(0x0b1220ff))
+                    .child(marked.clone())
+                    .into_any_element(),
+            )
+        });
+
         div()
             .id("pdf-workspace")
             .key_context("pdf")
@@ -1789,6 +2293,7 @@ impl Render for PdfWindow {
                             .flex_1()
                             .h_full()
                             .min_w(PDF_CENTER_MIN)
+                            .when_some(input_layer, |d, layer| d.child(layer))
                             .child(reader)
                             // MarkupToolbar is an overlay on the PDF area,
                             // matching UnifiedOverlayController: it must not
@@ -1801,8 +2306,14 @@ impl Render for PdfWindow {
                                 self.reader.read(cx).work_mode() == WorkMode::Edit,
                                 |d| d.child(self.edit_toolbar.clone()),
                             )
+                            .when(
+                                self.reader.read(cx).work_mode() == WorkMode::FillSign,
+                                |d| d.child(self.fillsign_toolbar.clone()),
+                            )
                             .children(self.text_edit_panel(cx))
                             .children(self.link_edit_panel())
+                            .children(self.fillsign_draft_panel())
+                            .children(self.form_field_panel())
                             .children(self.image_edit_panel(cx))
                             .child(self.markup_panel.clone()),
                     )
@@ -1819,5 +2330,253 @@ impl Render for PdfWindow {
                     })
                     .children(self.overlay(window, cx)),
             )
+            .when_some(marked_capsule, |d, layer| d.child(layer))
+    }
+}
+
+fn tool_for_kind(kind: ToolKind) -> Option<arc_pdf_core::FillSignTool> {
+    match kind {
+        ToolKind::FillText => Some(arc_pdf_core::FillSignTool::Text),
+        ToolKind::FillSignature => Some(arc_pdf_core::FillSignTool::Signature),
+        ToolKind::FillDate => Some(arc_pdf_core::FillSignTool::Date),
+        ToolKind::FillCheck => Some(arc_pdf_core::FillSignTool::Check),
+        ToolKind::FillCross => Some(arc_pdf_core::FillSignTool::Cross),
+        ToolKind::FillStamp => Some(arc_pdf_core::FillSignTool::Stamp),
+        _ => None,
+    }
+}
+
+fn ink_bounds(points: &[Vec2]) -> (Rect, Vec<Vec2>) {
+    let margin = 4.0f32;
+    let min_x = points.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
+    let min_y = points.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
+    let max_x = points.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
+    let max_y = points.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
+    (
+        Rect::new(
+            min_x - margin,
+            min_y - margin,
+            (max_x - min_x) + margin * 2.0,
+            (max_y - min_y) + margin * 2.0,
+        ),
+        points.to_vec(),
+    )
+}
+
+/// Civil date from Unix days (Howard Hinnant's algorithm). Avoids pulling a
+/// date crate into the UI layer just for the Fill & Sign date tool.
+fn today_string() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let days = secs.div_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    let year = year + if month <= 2 { 1 } else { 0 };
+    format!("{year:04}-{:02}-{:02}", month, day)
+}
+
+fn text_utf16_len(character: &arc_pdf_core::CharacterInfo) -> usize {
+    if character.is_hard_line_break {
+        1
+    } else if character.is_soft_line_break {
+        0
+    } else {
+        character.semantic_text.encode_utf16().count()
+    }
+}
+
+/// Concatenate the editable text as the IME sees it (hard breaks as `\n`).
+fn document_text(model: &arc_pdf_core::TextModel) -> String {
+    let mut out = String::new();
+    for character in &model.characters {
+        if character.is_hard_line_break {
+            out.push('\n');
+        } else if character.is_soft_line_break {
+            continue;
+        } else {
+            out.push_str(&character.semantic_text);
+        }
+    }
+    out
+}
+
+fn utf16_offset_for_char(model: &arc_pdf_core::TextModel, char_index: usize) -> usize {
+    model
+        .characters
+        .iter()
+        .take(char_index)
+        .map(text_utf16_len)
+        .sum()
+}
+
+fn char_index_for_utf16(model: &arc_pdf_core::TextModel, offset: usize) -> usize {
+    let mut accum = 0usize;
+    for (index, character) in model.characters.iter().enumerate() {
+        if offset <= accum {
+            return index;
+        }
+        accum += text_utf16_len(character);
+        if offset <= accum {
+            return index + 1;
+        }
+    }
+    model.characters.len()
+}
+
+impl EntityInputHandler for PdfWindow {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let model = self.text_session.as_ref()?.current();
+        let text = document_text(model);
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let start = range.start.min(units.len());
+        let end = range.end.min(units.len()).max(start);
+        *adjusted_range = Some(start..end);
+        Some(String::from_utf16_lossy(&units[start..end]))
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let model = self.text_session.as_ref()?.current();
+        let caret = utf16_offset_for_char(model, self.text_caret);
+        Some(UTF16Selection {
+            range: caret..caret,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        let marked = self.marked_text.as_ref()?;
+        let model = self.text_session.as_ref()?.current();
+        let start = utf16_offset_for_char(model, self.text_caret);
+        Some(start..start + marked.encode_utf16().count())
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.marked_text.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(model) = self
+            .text_session
+            .as_ref()
+            .map(|session| session.current().clone())
+        else {
+            return;
+        };
+        // Composing text was never inserted into the model, so its commit lands
+        // at the caret; otherwise honour the platform-provided range.
+        let composing = self.marked_text.take().is_some();
+        let (start, end) = if composing {
+            (self.text_caret, self.text_caret)
+        } else if let Some(range) = range {
+            (
+                char_index_for_utf16(&model, range.start),
+                char_index_for_utf16(&model, range.end),
+            )
+        } else {
+            (self.text_caret, self.text_caret)
+        };
+        let before = model.clone();
+        let start = start.min(model.characters.len());
+        let end = end.min(model.characters.len()).max(start);
+        if start < end {
+            if let Some(session) = self.text_session.as_mut() {
+                let mut next = session.current().clone();
+                if next.delete_range(start..end) {
+                    session.set_current(next);
+                }
+            }
+        }
+        // Delete + insert from one IME commit form a single undo entry.
+        self.commit_insert(start, text, cx);
+        self.push_text_preview(before, cx);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        new_text: &str,
+        _new_selected_range: Option<Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Mirrors macOS `setMarkedText`: store the composing string and draw it
+        // as a caret-anchored capsule; the paragraph is untouched until the IME
+        // commits through `replace_text_in_range`.
+        self.marked_text = if new_text.is_empty() {
+            None
+        } else {
+            Some(new_text.to_string())
+        };
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        // macOS anchors the candidate window with `firstRect(forCharacterRange:)`;
+        // mirror that using the caret's window-space rect (same mapping as the
+        // painted caret) so candidates sit on the glyph being edited.
+        let caret = self.reader.read(cx).text_caret_window_rect();
+        let rect = caret.unwrap_or_else(|| {
+            Rect::new(
+                element_bounds.origin.x.as_f32(),
+                element_bounds.origin.y.as_f32(),
+                1.0,
+                18.0,
+            )
+        });
+        Some(Bounds::new(
+            point(px(rect.origin.x), px(rect.origin.y)),
+            gpui::size(px(rect.size.width.max(1.0)), px(rect.size.height.max(1.0))),
+        ))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+
+    fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        self.text_session.is_some()
     }
 }
