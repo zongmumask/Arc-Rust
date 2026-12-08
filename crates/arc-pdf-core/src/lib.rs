@@ -7,6 +7,7 @@
 mod annotation_edit;
 mod fill_sign;
 mod page_label;
+mod page_selection;
 mod paragraph;
 mod text_model;
 mod text_selection;
@@ -14,7 +15,8 @@ mod watermark;
 
 pub use annotation_edit::{AnnotationEdit, AnnotationKind};
 pub use fill_sign::{FillSignEdit, FillSignTool};
-pub use page_label::{PageLabelRange, PageLabelStyle};
+pub use page_label::{rebasing_page_labels, PageLabelRange, PageLabelStyle};
+pub use page_selection::PageSelection;
 pub use paragraph::{
     Matrix, ParagraphChar, ParagraphModel, ReflowedLine, TextAlignment,
 };

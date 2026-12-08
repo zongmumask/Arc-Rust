@@ -95,6 +95,9 @@ pub struct PdfView {
     content_generation: ContentGeneration,
     active_sessions: HashMap<usize, (u64, EditCommand)>,
     tool_state: ToolState,
+    /// Mirrors ArcPDFKit `Document.isPagesViewActive`: while the page organizer
+    /// panel is open the document view forces an arrow and skips hover/tools.
+    pages_view_active: bool,
     /// In-flight handwritten signature points in page-view coordinates.
     fillsign_points: Vec<Vec2>,
     selected_annotation: Option<crate::annotation_layer::AnnotationSelection>,
@@ -170,6 +173,7 @@ impl PdfView {
             content_generation: ContentGeneration::default(),
             active_sessions: HashMap::new(),
             tool_state: ToolState::default(),
+            pages_view_active: false,
             fillsign_points: Vec::new(),
             selected_annotation: None,
             preview_cache: PreviewCache::new(),
@@ -670,6 +674,20 @@ impl PdfView {
         self.set_active_session(page, id, command.clone());
         self.tool_state
             .begin_session(PageId(page as u32), id, command);
+    }
+
+    /// macOS `Document.isPagesViewActive`: freezes hover detection and tool
+    /// cursors while the page organizer panel owns the document surface.
+    pub fn set_pages_view_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.pages_view_active == active {
+            return;
+        }
+        self.pages_view_active = active;
+        if active {
+            self.hover_text = false;
+            self.last_hover_point = None;
+        }
+        cx.notify();
     }
 
     /// Run the tool-switch transaction. Non-empty sessions are committed by
@@ -1239,19 +1257,23 @@ impl PdfView {
         let content_size = self.content_size();
         let current_bucket = ScaleBucket::from_scale(self.zoom * window.scale_factor());
         let state = self.paint_state(cx, current_bucket, self.content_generation);
-        let cursor = match self.tool_state.tool() {
-            ToolKind::TextSelect if self.hover_text => CursorStyle::IBeam,
-            ToolKind::Hand => CursorStyle::OpenHand,
-            ToolKind::InkPen
-            | ToolKind::InkHighlighter
-            | ToolKind::Rectangle
-            | ToolKind::Circle
-            | ToolKind::Line
-            | ToolKind::Arrow
-            | ToolKind::StickyNote
-            | ToolKind::Stamp
-            | ToolKind::Eraser => CursorStyle::Crosshair,
-            _ => CursorStyle::Arrow,
+        let cursor = if self.pages_view_active {
+            CursorStyle::Arrow
+        } else {
+            match self.tool_state.tool() {
+                ToolKind::TextSelect if self.hover_text => CursorStyle::IBeam,
+                ToolKind::Hand => CursorStyle::OpenHand,
+                ToolKind::InkPen
+                | ToolKind::InkHighlighter
+                | ToolKind::Rectangle
+                | ToolKind::Circle
+                | ToolKind::Line
+                | ToolKind::Arrow
+                | ToolKind::StickyNote
+                | ToolKind::Stamp
+                | ToolKind::Eraser => CursorStyle::Crosshair,
+                _ => CursorStyle::Arrow,
+            }
         };
         div()
             .id("pdf-view")
@@ -1302,6 +1324,9 @@ impl PdfView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this: &mut Self, event: &gpui::MouseDownEvent, window, cx| {
+                    if this.pages_view_active {
+                        return;
+                    }
                     if this.tool_state.mode() == WorkMode::FillSign {
                         if let Some(point) = this.page_point_from_window(event.position) {
                             let tool = this.tool_state.tool();
@@ -1346,6 +1371,9 @@ impl PdfView {
                 }),
             )
             .on_mouse_move(cx.listener(|this: &mut Self, event: &MouseMoveEvent, window, cx| {
+                if this.pages_view_active {
+                    return;
+                }
                 if event.pressed_button != Some(MouseButton::Left) {
                     this.update_hover_cursor(event.position, cx);
                     this.update_edit_hover(event.position, cx);
@@ -1404,6 +1432,9 @@ impl PdfView {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this: &mut Self, _, _, cx| {
+                    if this.pages_view_active {
+                        return;
+                    }
                     if this.tool_state.mode() == WorkMode::FillSign {
                         let points = std::mem::take(&mut this.fillsign_points);
                         cx.emit(FillSignActionRequested {
@@ -1440,6 +1471,9 @@ impl PdfView {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this: &mut Self, _, _, cx| {
+                    if this.pages_view_active {
+                        return;
+                    }
                     if this.handle_drawing_mouse_up(cx) {
                         return;
                     }

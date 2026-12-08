@@ -25,6 +25,7 @@ mod ocr;
 mod object_edit;
 mod page;
 mod page_link;
+mod pages;
 mod page_object;
 mod save;
 mod serial;
@@ -58,6 +59,9 @@ pub use object_edit::{
     scaled, transform_object, translated, ImageEdit, ObjectMatrix,
 };
 pub use ocr::{OcrRecognizer, OcrText, OcrTextBox, OcrTextSourceKind};
+pub use pages::{
+    delete_page, insert_page, move_page, reorder_pages, rotate_page, set_page_rotation,
+};
 pub use page::{region_background_color, Page};
 pub use page_link::PageLink;
 pub use page_object::{PageObject, PdfMatrix};

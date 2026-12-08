@@ -98,6 +98,67 @@ impl PageLabelRange {
     }
 }
 
+/// Migrate label specs after pages move/delete. `old_to_new` maps an original
+/// page index to its new position; removed pages have no entry. Ported from
+/// ArcPDFKit `Document.rebasingPageLabels` so labels follow content.
+pub fn rebasing_page_labels(
+    ranges: &[PageLabelRange],
+    old_page_count: usize,
+    old_to_new: &std::collections::HashMap<usize, usize>,
+) -> Vec<PageLabelRange> {
+    #[derive(Clone)]
+    struct Spec {
+        new_index: usize,
+        prefix: String,
+        style: PageLabelStyle,
+        suffix: i64,
+    }
+
+    let mut specs: Vec<Spec> = Vec::new();
+    for (index, range) in ranges.iter().enumerate() {
+        let next_first = ranges
+            .get(index + 1)
+            .map(|next| next.first_index)
+            .unwrap_or(old_page_count);
+        let limit = next_first.min(old_page_count);
+        if range.first_index >= limit {
+            continue;
+        }
+        for old in range.first_index..limit {
+            if let Some(&new_index) = old_to_new.get(&old) {
+                specs.push(Spec {
+                    new_index,
+                    prefix: range.prefix.clone(),
+                    style: range.style,
+                    suffix: old as i64 - range.first_index as i64 + range.start_number,
+                });
+            }
+        }
+    }
+    specs.sort_by_key(|spec| spec.new_index);
+
+    let mut result: Vec<PageLabelRange> = Vec::new();
+    let mut previous: Option<&Spec> = None;
+    for spec in &specs {
+        let merge = previous.is_some_and(|prev| {
+            spec.new_index == prev.new_index + 1
+                && spec.prefix == prev.prefix
+                && spec.style == prev.style
+                && spec.suffix == prev.suffix + 1
+        });
+        if !merge {
+            result.push(PageLabelRange::new(
+                spec.new_index,
+                spec.prefix.clone(),
+                spec.style,
+                spec.suffix,
+            ));
+        }
+        previous = Some(spec);
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,5 +182,20 @@ mod tests {
         let plain = PageLabelRange::new(0, "", PageLabelStyle::Decimal, 1);
         assert!(plain.is_default(0));
         assert!(!range.is_default(3));
+    }
+
+    #[test]
+    fn rebasing_follows_page_positions() {
+        let ranges = vec![
+            PageLabelRange::new(0, "", PageLabelStyle::Decimal, 1),
+            PageLabelRange::new(2, "A-", PageLabelStyle::UpperAlpha, 1),
+        ];
+        let old_to_new = [(0, 1), (1, 0), (2, 2), (3, 3)].into_iter().collect();
+        let result = rebasing_page_labels(&ranges, 4, &old_to_new);
+        assert_eq!(result.len(), 3);
+        assert_eq!(result[0].first_index, 0);
+        assert_eq!(result[0].start_number, 2);
+        assert_eq!(result[2].first_index, 2);
+        assert_eq!(result[2].prefix, "A-");
     }
 }

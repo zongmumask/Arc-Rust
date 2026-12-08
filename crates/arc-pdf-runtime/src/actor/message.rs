@@ -90,6 +90,22 @@ pub enum Request {
         edit: arc_pdf_core::FillSignEdit,
         reply: Reply<Option<usize>>,
     },
+    /// Rotate one page clockwise and register a symmetric undo pair.
+    RotatePage {
+        index: usize,
+        reply: Reply<bool>,
+    },
+    /// Delete one page, retaining a single-page backup for undo.
+    DeletePage {
+        index: usize,
+        reply: Reply<bool>,
+    },
+    /// Move one page to a new position; remaining pages shift.
+    MovePage {
+        from: usize,
+        to: usize,
+        reply: Reply<bool>,
+    },
     /// Widget under a page-view point, with value and editor rectangle.
     FormFieldAt {
         page: PageId,

@@ -28,7 +28,7 @@ impl super::NavigationPanelState {
         }
     }
 
-    pub(crate) fn request_thumbnail(&mut self, index: usize, cx: &mut Context<Self>) {
+    pub fn request_thumbnail(&mut self, index: usize, cx: &mut Context<Self>) {
         let thumb = &mut self.thumbnails[index];
         if thumb.in_flight || thumb.image.is_some() {
             return;
