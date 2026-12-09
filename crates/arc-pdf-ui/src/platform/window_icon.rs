@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-const ICON: &[u8] = include_bytes!("../../../assets/AppIcon.png");
+const ICON: &[u8] = include_bytes!("../../../../assets/AppIcon.png");
 
 /// The app icon decoded for GPUI's `WindowOptions.icon` (X11 only).
 pub fn window_icon() -> Option<Arc<image::RgbaImage>> {

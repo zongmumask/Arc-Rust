@@ -87,12 +87,12 @@ impl<'doc> Page<'doc> {
         scale: f32,
         guard: &dyn Fn() -> bool,
     ) -> Result<Option<Raster>> {
-        arc_pdf_log::debug!(
+        log::debug!(
             "[Render] page: {} scale: {} rect: ({:.1}, {:.1}, {:.1}, {:.1})",
             self.id.0, scale, x_pt, y_pt, width_pt, height_pt
         );
         if !guard() {
-            arc_pdf_log::debug!(
+            log::debug!(
                 "[Render] skipped by guard before bitmap page: {} rect: ({:.1}, {:.1}, {:.1}, {:.1})",
                 self.id.0, x_pt, y_pt, width_pt, height_pt
             );
@@ -150,13 +150,13 @@ impl<'doc> Page<'doc> {
             bottom: height as f32,
         };
         if !guard() {
-            arc_pdf_log::debug!(
+            log::debug!(
                 "[Render] skipped by guard before FPDF page: {} rect: ({:.1}, {:.1}, {:.1}, {:.1})",
                 self.id.0, x_pt, y_pt, width_pt, height_pt
             );
             return Ok(None);
         }
-        arc_pdf_log::debug!(
+        log::debug!(
             "[Render] FPDF page: {} scale: {} rect: ({:.1}, {:.1}, {:.1}, {:.1}) bitmap: {}x{}",
             self.id.0, scale, x_pt, y_pt, width_pt, height_pt, width, height
         );
@@ -172,7 +172,7 @@ impl<'doc> Page<'doc> {
         for chunk in pixels.as_chunks_mut::<4>().0 {
             chunk.swap(0, 2);
         }
-        arc_pdf_log::debug!(
+        log::debug!(
             "[Render] done page: {} rect: ({:.1}, {:.1}, {:.1}, {:.1}) raster: {}x{}",
             self.id.0, x_pt, y_pt, width_pt, height_pt, width, height
         );

@@ -48,11 +48,10 @@
 4. `arc-pdf-core`：文档模型、页几何、generation、viewport。
 5. `arc-pdf-engine`：PDFium 封装、文档/文本/批注与可逆编辑（进程级串行域）。
 6. `arc-pdf-render`：preview + tile + 缓存 + 调度（无 GPUI）。
-7. `arc-pdf-ui`：GPUI `LibraryWindow` 与 `PdfWindow` 等价窗口。
-8. `arc-pdf-platform`：平台适配（Dock 图标、原生关窗、窗口图标、侧栏材质）。
-9. `arc-pdf-runtime`：单写入者 PDFium actor、render gate 与 worker。
-10. `arc-pdf-view` / `arc-pdf-i18n` / `arc-pdf`：GPUI 视图层、国际化与门面 crate。
-9. 工程体系：文档、规范、CI/CD、测试、回归、fuzz、benchmark、release。
+7. `arc-pdf-ui`：GPUI `LibraryWindow` 与 `PdfWindow` 等价窗口；`ui::platform` 与 `ui::i18n` 作为内部模块。
+8. `arc-pdf-runtime`：单写入者 PDFium actor、render gate 与 worker。
+9. `arc-pdf-view`：GPUI 视图层。
+10. 工程体系：文档、规范、CI/CD、测试、回归、fuzz、benchmark、release。
 
 **【非目标】** 首版不做：
 
@@ -119,7 +118,6 @@ crates/
   arc-pdf-engine/
   arc-pdf-render/
   arc-pdf-ui/
-  arc-pdf-platform/
 ffi/
   arc-pdfium-sys/
   arc-pdfium-ext/
@@ -179,7 +177,7 @@ arc-pdf-ui       依赖 GPUI + view + runtime；窗口、面板、Element
     ↑
 arc-pdf-app      根二进制；启动、菜单、窗口管理
 
-arc-pdf-platform 平台适配；arc-pdf-i18n 国际化；arc-pdf 门面再导出
+平台适配与国际化位于 arc-pdf-ui 的 ui::platform / ui::i18n 模块
 ```
 
 **【验收】**
@@ -197,8 +195,7 @@ arc-pdf-platform 平台适配；arc-pdf-i18n 国际化；arc-pdf 门面再导出
 | `arc-pdf-core` | DocumentId/PageId、PageGeometry、generation、viewport、命令/事件语义 | 渲染、线程、GPUI、PDFium |
 | `arc-pdf-engine` | PDFium init、句柄、渲染请求、bitmap buffer、FIFO close | UI、缓存策略、滚动 |
 | `arc-pdf-render` | visible/prefetch 集合、tile key、scale bucket、调度、去重、取消、缓存 | GPUI 绘制、PDFium 句柄 |
-| `arc-pdf-ui` | GPUI Window/Entity/Element、paint_image、输入事件 | PDFium 调用、复杂缓存策略 |
-| `arc-pdf-platform` | 文件对话框、文件访问、内存压力、系统字体 | PDF 逻辑 |
+| `arc-pdf-ui` | GPUI Window/Entity/Element、paint_image、输入事件；`ui::platform` 平台适配 | PDFium 调用、复杂缓存策略 |
 
 **【验收】** `cargo clippy --workspace --all-targets -- -D warnings` 通过；模块边界由 code review checklist 检查。
 
@@ -487,7 +484,7 @@ python3 tools/check-golden.py
 | 项 | 内容 |
 |---|---|
 | 目标 | 建立用户要求的窗口流程 |
-| 范围 | `arc-pdf-ui`、`arc-pdf-platform`、窗口状态机、文件打开 |
+| 范围 | `arc-pdf-ui`（含 `ui::platform`）、窗口状态机、文件打开 |
 | 实施 | GPUI `LibraryWindow`：显示 PDF 列表/打开按钮；`PDFWindow`：承载 PDF 视图；AppDelegate 等价状态机 |
 | 交付 | 从 Library 打开 fixture PDF 后显示 PDFWindow，即使渲染暂为占位 |
 | 验证 | harness 场景 1–3、6；窗口关闭后回到 Library |
@@ -573,7 +570,7 @@ python3 tools/check-golden.py
 **【预留】** Windows/Linux 不改业务代码即可接入：
 
 - `scripts/build-pdfium --target windows-x86_64` / `linux-x86_64`。
-- `arc-pdf-platform` 的 `FileDialog` / `MemoryPressure` / `SystemFonts` trait 实现。
+- `arc-pdf-ui::platform` 的 `FileDialog` / `MemoryPressure` / `SystemFonts` trait 实现。
 - CI job 先保证 `cargo check --target <triple>` 和 PDFium manifest 构建通过。
 - UI 发布延后到 Phase 7 之后。
 

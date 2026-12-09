@@ -179,19 +179,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
 
 [[package]]
-name = "arc-pdf"
-version = "0.1.0"
-dependencies = [
- "arc-pdf-core",
- "arc-pdf-engine",
- "arc-pdf-i18n",
- "arc-pdf-platform",
- "arc-pdf-runtime",
- "arc-pdf-ui",
- "arc-pdf-view",
-]
-
-[[package]]
 name = "arc-pdf-abi"
 version = "0.1.0"
 dependencies = [
@@ -203,11 +190,11 @@ dependencies = [
 name = "arc-pdf-app"
 version = "0.1.0"
 dependencies = [
- "arc-pdf-log",
  "arc-pdf-ui",
  "embed-resource",
  "gpui",
  "gpui_platform",
+ "log",
 ]
 
 [[package]]
@@ -232,36 +219,11 @@ name = "arc-pdf-engine"
 version = "0.1.0"
 dependencies = [
  "arc-pdf-core",
- "arc-pdf-log",
  "arc-pdfium-ext",
  "arc-pdfium-sys",
+ "log",
  "tempfile",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "arc-pdf-i18n"
-version = "0.1.0"
-dependencies = [
- "sys-locale",
-]
-
-[[package]]
-name = "arc-pdf-log"
-version = "0.1.0"
-dependencies = [
- "log",
-]
-
-[[package]]
-name = "arc-pdf-platform"
-version = "0.1.0"
-dependencies = [
- "gpui",
- "image",
- "objc2 0.5.3",
- "objc2-foundation 0.2.2",
- "raw-window-handle",
 ]
 
 [[package]]
@@ -278,11 +240,11 @@ version = "0.1.0"
 dependencies = [
  "arc-pdf-core",
  "arc-pdf-engine",
- "arc-pdf-log",
  "arc-pdf-render",
  "futures",
  "gpui",
  "image",
+ "log",
  "tempfile",
  "thiserror 2.0.21",
 ]
@@ -293,14 +255,17 @@ version = "0.1.0"
 dependencies = [
  "arc-pdf-core",
  "arc-pdf-engine",
- "arc-pdf-i18n",
- "arc-pdf-platform",
  "arc-pdf-runtime",
  "arc-pdf-view",
  "gpui",
  "image",
+ "log",
+ "objc2 0.5.3",
+ "objc2-foundation 0.2.2",
+ "raw-window-handle",
  "serde",
  "serde_json",
+ "sys-locale",
 ]
 
 [[package]]
@@ -309,11 +274,11 @@ version = "0.1.0"
 dependencies = [
  "arc-pdf-core",
  "arc-pdf-engine",
- "arc-pdf-log",
  "arc-pdf-render",
  "arc-pdf-runtime",
  "gpui",
  "image",
+ "log",
 ]
 
 [[package]]

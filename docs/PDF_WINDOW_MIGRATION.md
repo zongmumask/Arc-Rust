@@ -29,7 +29,7 @@
   - `actor.rs` + `actor/{guard,message,types,worker}.rs`：专用线程 PDFium actor、请求消息、可见性守卫。
   - `actor/{edit,session}.rs`：send-safe 编辑快照与四阶段提交会话；
     `controller` 仅消费快照，裸 PDFium 句柄留在 worker。
-  - `controller.rs` + `controller/{preview,tiles,lifecycle,paint,toolbar,page_state,image}.rs`：保留给过渡/复用；当前窗口挂载 `PdfView`，`PageView` 为独立 entity。
+  - 旧 `controller.rs` 过渡层已移除；窗口挂载 `PdfView`，`PageView` 为独立 entity，GPUI 视图职责集中在 `arc-pdf-view`。
   - `cache.rs`：文档级 WebP preview cache 与 FIFO-by-timestamp 淘汰。
   - `geometry.rs`：页面 frame、严格可见/扩展预取集合、preview scale（2×，1600px 上限）。
 - `crates/arc-pdf-engine/src/page.rs` / `document.rs`：`render_region` 在真正 PDFium 调用前重复检查 guard。

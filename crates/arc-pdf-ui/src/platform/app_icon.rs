@@ -6,7 +6,7 @@ use objc2::msg_send;
 use objc2::runtime::{AnyClass, AnyObject};
 use std::ffi::c_void;
 
-const ICON: &[u8] = include_bytes!("../../../assets/AppIcon.icns");
+const ICON: &[u8] = include_bytes!("../../../../assets/AppIcon.icns");
 
 /// Set the application (Dock) icon from the bundled `.icns` data.
 /// Call once on the main thread, before `app.run`.

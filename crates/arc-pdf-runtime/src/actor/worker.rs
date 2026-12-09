@@ -31,22 +31,22 @@ fn with_pdfium_slot<T>(
     job: impl FnOnce() -> Result<T, ActorError>,
 ) -> Result<T, ActorError> {
     let key = guard.key();
-    arc_pdf_log::debug!("[Render][Gate] submit key: {:?} priority: {:?}", key, guard.priority());
+    log::debug!("[Render][Gate] submit key: {:?} priority: {:?}", key, guard.priority());
     if !guard.valid() {
-        arc_pdf_log::debug!("[Render][Gate] cancelled before enqueue key: {:?}", key);
+        log::debug!("[Render][Gate] cancelled before enqueue key: {:?}", key);
         PdfiumGate::cancel(&key);
         return Err(ActorError::Engine("render cancelled before enqueue".into()));
     }
     let ticket = PdfiumGate::submit(key, guard.priority()).map_err(|decision| {
-        arc_pdf_log::debug!("[Render][Gate] rejected key: {:?} decision: {:?}", key, decision);
+        log::debug!("[Render][Gate] rejected key: {:?} decision: {:?}", key, decision);
         ActorError::Engine(format!("render queue: {decision:?}"))
     })?;
-    arc_pdf_log::debug!("[Render][Gate] queued key: {:?}", key);
+    log::debug!("[Render][Gate] queued key: {:?}", key);
     let _permit = ticket.enter().ok_or_else(|| {
-        arc_pdf_log::debug!("[Render][Gate] cancelled while waiting key: {:?}", key);
+        log::debug!("[Render][Gate] cancelled while waiting key: {:?}", key);
         ActorError::Engine("render cancelled".into())
     })?;
-    arc_pdf_log::debug!("[Render][Gate] entered key: {:?}", key);
+    log::debug!("[Render][Gate] entered key: {:?}", key);
     job()
 }
 

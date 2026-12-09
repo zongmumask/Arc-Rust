@@ -153,8 +153,8 @@ cargo test -p arc-pdf-view --locked text_edit_session
 - The text-edit UI currently edits the first glyph of the current page's
   first text object; it is a vertical slice proving the commit/save/undo
   chain, not the full Swift text editor.
-- The `ReadingController` pipeline under `arc-pdf-runtime/controller` shares the
-  same `PreviewCache` implementation; the active GPUI window uses
+- The obsolete `ReadingController` pipeline was removed from
+  `arc-pdf-runtime`; the active GPUI window uses
   `arc-pdf-view::{PdfView, PageView}`.
 - Full GPUI actor runtime tests remain blocked by the unvendored
   `gpui/test-support` dependency noted in P2.

@@ -182,7 +182,7 @@ impl PageView {
         let page_rect = Rect::new(0.0, 0.0, self.size_pt.width, self.size_pt.height);
         let page_id = PageId(self.index as u32);
         let candidates = TileGrid::visible_tiles(page_rect, &local_visible);
-        arc_pdf_log::debug!(
+        log::debug!(
             "[Render] tile candidates page: {} count: {} zoom: {} device: {} tile_scale: {} bucket: {} scale: {}",
             self.index,
             candidates.len(),
@@ -224,7 +224,7 @@ impl PageView {
             requests.push((key, rect, guard));
         }
         for (key, rect, guard) in requests {
-            arc_pdf_log::debug!(
+            log::debug!(
                 "[Render] submit tile page: {} col: {} row: {} rect: ({:.1}, {:.1}, {:.1}, {:.1}) scale: {}",
                 self.index, key.col, key.row, rect.origin.x, rect.origin.y, rect.size.width, rect.size.height, scale
             );

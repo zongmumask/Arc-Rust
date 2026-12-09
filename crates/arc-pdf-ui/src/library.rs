@@ -10,9 +10,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use arc_pdf_i18n::tr;
+use crate::i18n::tr;
 use crate::pdf_window::PdfWindow;
-use arc_pdf_platform as _;
 use crate::recents::RecentEntry;
 use crate::thumbnails::{self, ThumbnailKey, ThumbnailKind};
 use crate::style::{
@@ -44,7 +43,7 @@ pub fn pdf_window_options(cx: &App) -> WindowOptions {
     };
     #[cfg(target_os = "linux")]
     {
-        options.icon = crate::window_icon();
+        options.icon = crate::platform::window_icon();
         options.app_id = Some("arc-pdf".into());
     }
     options
@@ -73,7 +72,7 @@ pub fn open_library_window(cx: &mut App) {
     };
     #[cfg(target_os = "linux")]
     {
-        options.icon = crate::window_icon();
+        options.icon = crate::platform::window_icon();
         options.app_id = Some("arc-pdf".into());
     }
     cx.open_window(options, |window, cx| {
@@ -147,7 +146,7 @@ pub struct LibraryWindow {
     thumbnail_pending: RefCell<HashSet<ThumbnailKey>>,
     sidebar_drag: bool,
     #[cfg(target_os = "macos")]
-    glass: arc_pdf_platform::NativeSidebarGlass,
+    glass: crate::platform::NativeSidebarGlass,
 }
 
 impl LibraryWindow {
@@ -170,7 +169,7 @@ impl LibraryWindow {
             thumbnail_pending: RefCell::new(HashSet::new()),
             sidebar_drag: false,
             #[cfg(target_os = "macos")]
-            glass: arc_pdf_platform::NativeSidebarGlass::default(),
+            glass: crate::platform::NativeSidebarGlass::default(),
         }
     }
 
@@ -233,7 +232,7 @@ impl LibraryWindow {
                     });
                     cx.update(|app| {
                         let _ = current_window.update(app, |_, window, _| {
-                            arc_pdf_platform::native_close(window);
+                            crate::platform::native_close(window);
                         });
                     });
                 }
@@ -264,7 +263,7 @@ impl LibraryWindow {
             }
             cx.update(|app| {
                 let _ = current_window.update(app, |_, window, _| {
-                    arc_pdf_platform::native_close(window);
+                    crate::platform::native_close(window);
                 });
             });
             Ok::<(), gpui::private::anyhow::Error>(())
@@ -361,7 +360,7 @@ impl LibraryWindow {
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let dark = self.is_dark();
         #[cfg(target_os = "macos")]
-        let sidebar_bg = if arc_pdf_platform::NativeSidebarGlass::supported() {
+        let sidebar_bg = if crate::platform::NativeSidebarGlass::supported() {
             hsla(0.0, 0.0, 0.0, 0.0)
         } else {
             hsla(0.0, 0.0, 0.0, if dark { 0.22 } else { 0.12 })

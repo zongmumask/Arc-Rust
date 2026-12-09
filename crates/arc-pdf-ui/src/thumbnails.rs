@@ -58,18 +58,8 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 /// Render page 0 of `path` into a PNG-backed GPUI image fitted to the
 /// thumbnail box. The document is opened afresh so edits are reflected.
 pub fn generate(path: &Path, kind: ThumbnailKind) -> Option<Arc<Image>> {
-    let runtime = arc_pdf_engine::PdfiumRuntime::init();
-    let document = runtime.open_document(path).ok()?;
-    if document.page_count() == 0 {
-        return None;
-    }
-    let (page_width, page_height) = document.page_size(PageId(0)).ok()?;
-    if page_width <= 0. || page_height <= 0. {
-        return None;
-    }
     let (target_width, target_height) = kind.target();
-    let scale = (target_width as f32 / page_width).min(target_height as f32 / page_height);
-    let raster = document.render_page(PageId(0), scale, &|| true).ok()?;
+    let raster = arc_pdf_runtime::render_thumbnail(path, PageId(0), target_width, target_height)?;
     let source = image::RgbaImage::from_raw(
         raster.width as u32,
         raster.height as u32,
