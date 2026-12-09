@@ -31,9 +31,9 @@ cargo test -p arc-pdf-view --locked generation_mismatch_drops_stale_pixels
 cargo test -p arc-pdf-view tool_state --locked
 cargo test -p arc-pdf-view annotation_layer --locked
 cargo test -p arc-pdf-engine --locked annotation_render_appearance -- --test-threads=1
-cargo test -p arc-pdf-viewer --locked actor::tests::actor_boundary_snapshots_are_send
-cargo test -p arc-pdf-viewer --locked actor::tests::text_edit_inverse
-cargo test -p arc-pdf-viewer --locked cache::tests
+cargo test -p arc-pdf-runtime --locked actor::tests::actor_boundary_snapshots_are_send
+cargo test -p arc-pdf-runtime --locked actor::tests::text_edit_inverse
+cargo test -p arc-pdf-runtime --locked cache::tests
 cargo test -p arc-pdf-view --locked text_edit_session
 
 # P1: every implemented extension entry point must survive into the ABI

@@ -865,7 +865,7 @@ impl PdfView {
             px(local.x.as_f32() - new_inset - doc_x * new_zoom),
             px(local.y.as_f32() - doc_y * new_zoom),
         ));
-        arc_pdf_log::debug!(
+        log::debug!(
             "[Render] zoom factor: {} zoom: {} -> {} anchor: {} doc: ({:.1}, {:.1})",
             factor,
             old_zoom,
@@ -942,13 +942,13 @@ impl PdfView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        arc_pdf_log::debug!(
+        log::debug!(
             "[Render][Diag] update_viewport enter pages={} zoom={} viewport={:?} BUILD_MARKER_2",
             self.frames.len(), self.zoom, viewport
         );
         let dispatch_key = (viewport, self.zoom);
         if self.last_dispatch == Some(dispatch_key) {
-            arc_pdf_log::debug!("[Render][Diag] update_viewport coalesced BUILD_MARKER_2");
+            log::debug!("[Render][Diag] update_viewport coalesced BUILD_MARKER_2");
             return;
         }
         self.last_dispatch = Some(dispatch_key);
@@ -1059,7 +1059,7 @@ impl PdfView {
                 if entity.update(cx, |page, _| {
                     page.begin_preview(guard.clone(), key.generation)
                 }) {
-                    arc_pdf_log::debug!(
+                    log::debug!(
                         "[Render] submit preview page: {} scale: {}",
                         index, scale
                     );
@@ -1074,7 +1074,7 @@ impl PdfView {
                                 Some(raster)
                             }
                             Ok(Err(error)) => {
-                                arc_pdf_log::warn!(
+                                log::warn!(
                                     "preview failed page {}: {}",
                                     page_id.0 + 1,
                                     error
@@ -1083,7 +1083,7 @@ impl PdfView {
                             }
                             _ => None,
                         };
-                        arc_pdf_log::debug!(
+                        log::debug!(
                             "[Render] preview result page: {} raster: {:?}",
                             page_id.0,
                             raster.as_ref().map(|r| (r.width, r.height))
@@ -1125,7 +1125,7 @@ impl PdfView {
             let zoom = self.zoom;
             let generation = self.content_generation;
             let actor = self.actor.clone();
-            arc_pdf_log::debug!(
+            log::debug!(
                 "[Render] request tiles page: {} local: {:?} zoom: {}",
                 index, local, zoom
             );
@@ -1373,7 +1373,7 @@ impl PdfView {
                 this.refresh_selection_bounds(cx);
             }))
             .capture_pinch(cx.listener(|this: &mut Self, event: &PinchEvent, window, cx| {
-                arc_pdf_log::debug!(
+                log::debug!(
                     "[Render] pinch event delta: {} phase: {:?} position: {:?}",
                     event.delta, event.phase, event.position
                 );

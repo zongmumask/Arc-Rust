@@ -8,12 +8,12 @@ description = "GPUI view layer: PDF scrolling, selection, annotation layers and 
 
 [dependencies]
 arc-pdf-core = { path = "../arc-pdf-core" }
-arc-pdf-log = { path = "../arc-pdf-log" }
 arc-pdf-engine = { path = "../arc-pdf-engine" }
 arc-pdf-render = { path = "../arc-pdf-render" }
 arc-pdf-runtime = { path = "../arc-pdf-runtime" }
 gpui = { path = "../../vendor/zed/crates/gpui" }
 image = { version = "0.25", default-features = false, features = ["png"] }
+log.workspace = true
 
 [lints]
 workspace = true

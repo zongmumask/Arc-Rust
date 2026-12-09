@@ -31,8 +31,34 @@ const PAGES_COLUMNS: usize = 6;
 const PAGES_GAP: Pixels = px(20.);
 const PAGES_INSET_X: Pixels = px(40.);
 const PAGES_INSET_Y: Pixels = px(20.);
-const PAGES_TOOLBAR_HEIGHT: Pixels = px(44.);
 const PAGES_LABEL_HEIGHT: Pixels = px(30.);
+
+// PagesToolbarController: BaseToolbarController's floating pill.
+const PAGES_TOOLBAR_PILL_HEIGHT: Pixels = px(42.);
+const PAGES_TOOLBAR_TOP_MARGIN: Pixels = px(10.);
+const PAGES_TOOLBAR_SIDE_MARGIN: Pixels = px(2.);
+const PAGES_TOOLBAR_MIN_SIDE_MARGIN: f32 = 12.;
+const PAGES_TOOLBAR_STACK_GAP: f32 = 8.;
+const PAGES_TOOLBAR_PILL_INSET: Pixels = px(8.);
+const PAGES_TOOLBAR_BUTTON_ICON: Pixels = px(22.);
+const PAGES_TOOLBAR_WASH_HEIGHT: Pixels = px(26.);
+const PAGES_TOOLBAR_WASH_RADIUS: Pixels = px(6.);
+const PAGES_TOOLBAR_LABEL_SIZE: Pixels = px(13.);
+const PAGES_TOOLBAR_MORE_WIDTH: f32 = 28.;
+const PAGES_TOOLBAR_MORE_HEIGHT: f32 = 26.;
+const PAGES_TOOLBAR_MORE_ICON: Pixels = px(13.);
+const PAGES_TOOLBAR_HOVER_BG: Hsla = hsla(0., 0., 0.667, 0.2);
+const PAGES_TOOLBAR_CLEAR_BG: Hsla = hsla(0., 0., 0., 0.);
+
+const PAGES_INSERT_SVG: &[u8] = include_bytes!("../../../assets/svg/pages_insert.svg");
+const PAGES_APPEND_SVG: &[u8] = include_bytes!("../../../assets/svg/pages_append.svg");
+const PAGES_ROTATE_SVG: &[u8] = include_bytes!("../../../assets/svg/pages_rotate.svg");
+const PAGES_COPY_SVG: &[u8] = include_bytes!("../../../assets/svg/pages_copy.svg");
+const PAGES_PASTE_SVG: &[u8] = include_bytes!("../../../assets/svg/pages_paste.svg");
+const PAGES_EXTRACT_SVG: &[u8] = include_bytes!("../../../assets/svg/pages_extract.svg");
+const PAGES_DELETE_SVG: &[u8] = include_bytes!("../../../assets/svg/pages_delete.svg");
+const PAGES_EXIT_SVG: &[u8] = include_bytes!("../../../assets/svg/pages_exit.svg");
+const PAGES_MORE_SVG: &[u8] = include_bytes!("../../../assets/svg/chevron_forward_2.svg");
 const PAGES_ASPECT: f32 = 1.414;
 const PAGES_FLIGHT_DURATION: Duration = Duration::from_millis(300);
 const PAGES_CROSSFADE_DURATION: Duration = Duration::from_millis(80);
@@ -49,7 +75,7 @@ use arc_pdf_view::{
     FillSignActionRequested, NavigationPanelState, PageFlightSource, PdfView, SelectionChanged,
     SelectionCommitted, ToolKind, WorkMode,
 };
-use arc_pdf_i18n::tr;
+use crate::i18n::tr;
 use arc_pdf_runtime::PdfiumActor;
 use gpui::prelude::*;
 use gpui::*;
@@ -145,6 +171,105 @@ struct PagesTransition {
     duration: Duration,
 }
 
+/// One `PagesToolbarController` action. The order matches Swift's
+/// `setupButtons` and its responsive split.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PagesToolbarAction {
+    Insert,
+    Append,
+    Rotate,
+    Copy,
+    Paste,
+    Extract,
+    Delete,
+    Exit,
+}
+
+impl PagesToolbarAction {
+    const FIXED: [Self; 3] = [Self::Insert, Self::Append, Self::Rotate];
+    const COLLAPSIBLE: [Self; 5] = [
+        Self::Copy,
+        Self::Paste,
+        Self::Extract,
+        Self::Delete,
+        Self::Exit,
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Insert => "pages-toolbar-insert",
+            Self::Append => "pages-toolbar-append",
+            Self::Rotate => "pages-toolbar-rotate",
+            Self::Copy => "pages-toolbar-copy",
+            Self::Paste => "pages-toolbar-paste",
+            Self::Extract => "pages-toolbar-extract",
+            Self::Delete => "pages-toolbar-delete",
+            Self::Exit => "pages-toolbar-exit",
+        }
+    }
+
+    fn title_key(self) -> &'static str {
+        match self {
+            Self::Insert => "pages.insertPage",
+            Self::Append => "pages.appendFile",
+            Self::Rotate => "pages.rotate",
+            Self::Copy => "Copy",
+            Self::Paste => "pages.paste",
+            Self::Extract => "pages.extract",
+            Self::Delete => "Delete",
+            Self::Exit => "pages.exit",
+        }
+    }
+
+    fn icon(self) -> &'static [u8] {
+        match self {
+            Self::Insert => PAGES_INSERT_SVG,
+            Self::Append => PAGES_APPEND_SVG,
+            Self::Rotate => PAGES_ROTATE_SVG,
+            Self::Copy => PAGES_COPY_SVG,
+            Self::Paste => PAGES_PASTE_SVG,
+            Self::Extract => PAGES_EXTRACT_SVG,
+            Self::Delete => PAGES_DELETE_SVG,
+            Self::Exit => PAGES_EXIT_SVG,
+        }
+    }
+
+    fn enabled(self, selected_count: usize, has_clipboard: bool) -> bool {
+        match self {
+            Self::Insert | Self::Append | Self::Exit => true,
+            Self::Rotate | Self::Copy | Self::Extract | Self::Delete => selected_count > 0,
+            Self::Paste => has_clipboard,
+        }
+    }
+
+    fn width(self) -> f32 {
+        let title = tr(self.title_key());
+        let text_width: f32 = title
+            .chars()
+            .map(|ch| if ch.is_ascii() { 7.0 } else { 13.0 })
+            .sum();
+        // 10 left + 22 icon + 5 spacing + title + 12 right.
+        49.0 + text_width
+    }
+}
+
+struct PagesToolbarTooltip {
+    label: SharedString,
+}
+
+impl Render for PagesToolbarTooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .bg(rgb(0x2C2C2E))
+            .text_size(px(12.))
+            .text_color(rgb(0xFFFFFF))
+            .child(self.label.clone())
+    }
+}
+
 pub struct PdfWindow {
     path: PathBuf,
     sidebar_open: bool,
@@ -160,6 +285,7 @@ pub struct PdfWindow {
     pages_transition_token: u64,
     pages_overlay_width: Pixels,
     pages_viewport_height: Pixels,
+    pages_more_open: bool,
     /// Mirrors `toolsPopover?.isShown`: transient launcher, not a work mode.
     tools_popover_open: bool,
     sidebar_width: Pixels,
@@ -377,6 +503,7 @@ impl PdfWindow {
             pages_transition_token: 0,
             pages_overlay_width: px(0.),
             pages_viewport_height: px(0.),
+            pages_more_open: false,
             tools_popover_open: false,
             sidebar_width: PDF_SIDEBAR_WIDTH,
             inspector_width: PDF_INSPECTOR_WIDTH,
@@ -1303,6 +1430,7 @@ impl PdfWindow {
         // macOS keeps `isPagesViewVisible == true` until `playDismiss`
         // finishes, so the toolbar stays on while the grid flies out.
         self.pages_closing = true;
+        self.pages_more_open = false;
         self.begin_pages_transition(PagesTransitionKind::Dismiss, cx);
         self.reader
             .update(cx, |reader, cx| reader.set_pages_view_active(false, cx));
@@ -1322,6 +1450,7 @@ impl PdfWindow {
         self.pages_viewport_height = window.viewport_size().height - TOOLBAR_HEIGHT;
         self.pages_view_active = true;
         self.pages_closing = false;
+        self.pages_more_open = false;
         self.reader
             .update(cx, |reader, cx| reader.set_pages_view_active(true, cx));
         self.end_text_session(cx);
@@ -1397,9 +1526,9 @@ impl PdfWindow {
         let row = current / PAGES_COLUMNS;
         let row_top = PAGES_INSET_Y.as_f32()
             + row as f32 * (item_height.as_f32() + PAGES_GAP.as_f32());
-        let viewport = (self.pages_viewport_height.as_f32()
-            - PAGES_TOOLBAR_HEIGHT.as_f32())
-            .max(1.0);
+        // The toolbar floats above the collection view, exactly like macOS;
+        // the collection still occupies the full workspace height.
+        let viewport = self.pages_viewport_height.as_f32().max(1.0);
         let max_offset = (self.pages_content_height(page_count).as_f32() - viewport).max(0.0);
         let offset =
             (row_top + item_height.as_f32() * 0.5 - viewport * 0.5).clamp(0.0, max_offset);
@@ -1515,6 +1644,322 @@ impl PdfWindow {
         .detach();
     }
 
+    fn perform_pages_toolbar_action(
+        &mut self,
+        action: PagesToolbarAction,
+        cx: &mut Context<Self>,
+    ) {
+        self.pages_more_open = false;
+        self.pages_error = None;
+        match action {
+            PagesToolbarAction::Rotate => self.rotate_selected_page(cx),
+            PagesToolbarAction::Delete => self.delete_selected_page(cx),
+            PagesToolbarAction::Exit => self.exit_pages_mode_if_needed(cx),
+            // These delegates exist in `PagesToolbarController`, but the
+            // underlying PageOrganizerModel/PageClipboard/PageExporter have not
+            // been ported yet. Keep the macOS-enabled states and surface the
+            // missing operation instead of silently doing nothing.
+            PagesToolbarAction::Insert
+            | PagesToolbarAction::Append
+            | PagesToolbarAction::Copy
+            | PagesToolbarAction::Paste
+            | PagesToolbarAction::Extract => {
+                self.pages_error = Some(tr("pageOperation.error.notMigrated").into_owned());
+                cx.notify();
+            }
+        }
+    }
+
+    /// `BaseToolbarController.reflowToolbar`: collapse from the right until the
+    /// natural width fits `view.bounds.width - toolbarMinSideMargin * 2`.
+    fn pages_toolbar_visible_collapsible(&self) -> usize {
+        let available =
+            (self.pages_overlay_width.as_f32() - PAGES_TOOLBAR_MIN_SIDE_MARGIN * 2.0).max(0.0);
+        let mut count = PagesToolbarAction::COLLAPSIBLE.len();
+        while count > 0 && self.pages_toolbar_required_width(count) > available {
+            count -= 1;
+        }
+        count
+    }
+
+    fn pages_toolbar_required_width(&self, visible_collapsible: usize) -> f32 {
+        let mut widths: Vec<f32> = PagesToolbarAction::FIXED
+            .iter()
+            .map(|action| action.width())
+            .collect();
+        widths.extend(
+            PagesToolbarAction::COLLAPSIBLE[..visible_collapsible]
+                .iter()
+                .map(|action| action.width()),
+        );
+        let collapsed = visible_collapsible < PagesToolbarAction::COLLAPSIBLE.len();
+        if collapsed {
+            widths.push(PAGES_TOOLBAR_MORE_WIDTH);
+        }
+        let gaps = PAGES_TOOLBAR_STACK_GAP * widths.len().saturating_sub(1) as f32;
+        let pill_padding = PAGES_TOOLBAR_PILL_INSET.as_f32() * 2.0;
+        widths.into_iter().sum::<f32>() + gaps + pill_padding
+    }
+
+    fn pages_toolbar_tooltip(label: String) -> impl Fn(&mut Window, &mut App) -> AnyView {
+        move |_, cx| {
+            let label = SharedString::from(label.clone());
+            cx.new(|_| PagesToolbarTooltip { label }).into()
+        }
+    }
+
+    fn pages_toolbar_action_button(
+        &self,
+        action: PagesToolbarAction,
+        enabled: bool,
+        icon_color: Hsla,
+        muted: Hsla,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let label = tr(action.title_key()).into_owned();
+        let hover_group: SharedString = format!("pages-toolbar-{}", action.id()).into();
+        let text_color = if enabled { icon_color } else { muted };
+        div()
+            .group(hover_group.clone())
+            .id(action.id())
+            .h_full()
+            .px(px(6.))
+            .flex()
+            .items_center()
+            .tooltip_show_delay(Duration::ZERO)
+            .tooltip(Self::pages_toolbar_tooltip(label.clone()))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(enabled, |button| {
+                button.cursor_pointer().on_click(cx.listener(
+                    move |this, _, _, cx| this.perform_pages_toolbar_action(action, cx),
+                ))
+            })
+            .child(
+                div()
+                    .h(PAGES_TOOLBAR_WASH_HEIGHT)
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .pl(px(4.))
+                    .pr(px(6.))
+                    .rounded(PAGES_TOOLBAR_WASH_RADIUS)
+                    .when(enabled, |wash| {
+                        wash.group_hover(hover_group, |style| style.bg(PAGES_TOOLBAR_HOVER_BG))
+                    })
+                    .child(
+                        svg()
+                            .data(action.icon())
+                            .size(PAGES_TOOLBAR_BUTTON_ICON)
+                            .text_color(text_color),
+                    )
+                    .child(
+                        div()
+                            .text_size(PAGES_TOOLBAR_LABEL_SIZE)
+                            .text_color(text_color)
+                            .child(label),
+                    ),
+            )
+    }
+
+    fn pages_toolbar_more_button(
+        &self,
+        icon_color: Hsla,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let hover_group: SharedString = "pages-toolbar-more".into();
+        div()
+            .group(hover_group.clone())
+            .id("pages-toolbar-more")
+            .h_full()
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .id("pages-toolbar-more-wash")
+                    .w(px(PAGES_TOOLBAR_MORE_WIDTH))
+                    .h(px(PAGES_TOOLBAR_MORE_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(PAGES_TOOLBAR_WASH_RADIUS)
+                    .bg(if self.pages_more_open {
+                        PAGES_TOOLBAR_HOVER_BG
+                    } else {
+                        PAGES_TOOLBAR_CLEAR_BG
+                    })
+                    .group_hover(hover_group, |style| style.bg(PAGES_TOOLBAR_HOVER_BG))
+                    .cursor_pointer()
+                    .tooltip_show_delay(Duration::ZERO)
+                    .tooltip(Self::pages_toolbar_tooltip(
+                        tr("toolbar.more").into_owned(),
+                    ))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pages_more_open = !this.pages_more_open;
+                        cx.notify();
+                    }))
+                    .child(
+                        svg()
+                            .data(PAGES_MORE_SVG)
+                            .size(PAGES_TOOLBAR_MORE_ICON)
+                            .text_color(icon_color),
+                    ),
+            )
+    }
+
+    fn pages_toolbar_more_menu(
+        &self,
+        dark: bool,
+        selected_count: usize,
+        has_clipboard: bool,
+        icon_color: Hsla,
+        muted: Hsla,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let visible = self.pages_toolbar_visible_collapsible();
+        div()
+            .id("pages-toolbar-more-menu")
+            .absolute()
+            .top(px(46.))
+            .right(px(0.))
+            .min_w(px(168.))
+            .p(px(4.))
+            .flex()
+            .flex_col()
+            .rounded(px(6.))
+            .bg(if dark { rgb(0x2C2C2E) } else { rgb(0xFFFFFF) })
+            .border_1()
+            .border_color(if dark { rgb(0x3B3B3D) } else { rgb(0xD6D6D8) })
+            .shadow(small_shadow())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(
+                PagesToolbarAction::COLLAPSIBLE[visible..]
+                    .iter()
+                    .copied()
+                    .map(|action| {
+                        let enabled = action.enabled(selected_count, has_clipboard);
+                        let label = tr(action.title_key()).into_owned();
+                        let text_color = if enabled { icon_color } else { muted };
+                        div()
+                            .id(ElementId::Name(
+                                format!("pages-toolbar-more-{}", action.id()).into(),
+                            ))
+                            .h(px(28.))
+                            .px(px(8.))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .rounded(px(4.))
+                            .text_size(px(12.))
+                            .text_color(text_color)
+                            .when(enabled, |row| {
+                                row.cursor_pointer()
+                                    .hover(|style| style.bg(PAGES_TOOLBAR_HOVER_BG))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.perform_pages_toolbar_action(action, cx);
+                                    }))
+                            })
+                            .child(
+                                svg()
+                                    .data(action.icon())
+                                    .size(PAGES_TOOLBAR_BUTTON_ICON)
+                                    .text_color(text_color),
+                            )
+                            .child(label)
+                    }),
+            )
+    }
+
+    /// Mirrors `PagesToolbarController`: a centered 42pt tertiary pill over the
+    /// grid, with icon+title action buttons. Insert/Append/Rotate stay fixed;
+    /// Copy/Paste/Extract/Delete/Exit collapse into More from the right.
+    fn pages_toolbar(&self, dark: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let selected_count = self.page_selection.sorted_selected().len();
+        // `PageClipboard` has not been ported; Paste therefore matches macOS's
+        // disabled state when the clipboard is empty.
+        let has_clipboard = false;
+        let visible = self.pages_toolbar_visible_collapsible();
+        let collapsed = visible < PagesToolbarAction::COLLAPSIBLE.len();
+        let pill_bg = if dark { rgb(0x323232) } else { rgb(0xEFEFEF) };
+        let icon_color: Hsla = if dark {
+            rgb(0xFFFFFF).into()
+        } else {
+            rgb(0x000000).into()
+        };
+        let muted: Hsla = if dark {
+            rgb(0x98989D).into()
+        } else {
+            rgb(0x8E8E93).into()
+        };
+
+        div()
+            .id("pages-toolbar-overlay")
+            .absolute()
+            .top(PAGES_TOOLBAR_TOP_MARGIN)
+            .left(PAGES_TOOLBAR_SIDE_MARGIN)
+            .right(PAGES_TOOLBAR_SIDE_MARGIN)
+            .h(PAGES_TOOLBAR_PILL_HEIGHT)
+            .flex()
+            .flex_row()
+            .justify_center()
+            .items_center()
+            .child(
+                div()
+                    .id("pages-toolbar-pill")
+                    .relative()
+                    .h_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .px(PAGES_TOOLBAR_PILL_INSET)
+                    .rounded(px(10.))
+                    .bg(pill_bg)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        if this.pages_more_open {
+                            this.pages_more_open = false;
+                            cx.notify();
+                        }
+                    }))
+                    .children(PagesToolbarAction::FIXED.iter().copied().map(|action| {
+                        self.pages_toolbar_action_button(
+                            action,
+                            action.enabled(selected_count, has_clipboard),
+                            icon_color,
+                            muted,
+                            cx,
+                        )
+                    }))
+                    .children(
+                        PagesToolbarAction::COLLAPSIBLE[..visible]
+                            .iter()
+                            .copied()
+                            .map(|action| {
+                                self.pages_toolbar_action_button(
+                                    action,
+                                    action.enabled(selected_count, has_clipboard),
+                                    icon_color,
+                                    muted,
+                                    cx,
+                                )
+                            }),
+                    )
+                    .when(collapsed, |pill| {
+                        pill.child(self.pages_toolbar_more_button(icon_color, cx))
+                    })
+                    .when(self.pages_more_open && collapsed, |pill| {
+                        pill.child(self.pages_toolbar_more_menu(
+                            dark,
+                            selected_count,
+                            has_clipboard,
+                            icon_color,
+                            muted,
+                            cx,
+                        ))
+                    }),
+            )
+    }
+
     fn selected_page_index(&self) -> Option<usize> {
         self.page_selection
             .last_selected()
@@ -1614,6 +2059,9 @@ impl PdfWindow {
         .detach();
     }
 
+    /// Kept for the upcoming drag-reorder path; PagesToolbarController itself
+    /// has no move-left/right buttons, so it is not reachable from the toolbar.
+    #[allow(dead_code)]
     fn move_selected_page(&mut self, delta: isize, cx: &mut Context<Self>) {
         let Some(from) = self.selected_page_index() else {
             return;
@@ -2150,8 +2598,6 @@ impl PdfWindow {
         } else {
             rgb(0x6E6E73).into()
         };
-        let border = if dark { rgb(0x3B3B3D) } else { rgb(0xD6D6D8) };
-
         let mut grid = div()
             .id("pages-grid")
             .relative()
@@ -2237,30 +2683,6 @@ impl PdfWindow {
             );
         }
 
-        let selected = self.selected_page_index();
-        let can_operate = selected.is_some();
-        let can_delete = can_operate && page_count > 1;
-        let can_move_left = selected.is_some_and(|index| index > 0);
-        let can_move_right = selected.is_some_and(|index| index + 1 < page_count);
-
-        let action_button = |id: &'static str,
-                             label: String,
-                             enabled: bool,
-                             action: fn(&mut Self, &mut Context<Self>)| {
-            div()
-                .id(id)
-                .px(px(10.))
-                .py(px(5.))
-                .rounded(px(6.))
-                .bg(hsla(0.6, 0.4, 0.9, if enabled { 0.35 } else { 0.15 }))
-                .text_color(rgb(0xFFFFFF))
-                .cursor_pointer()
-                .opacity(if enabled { 1. } else { 0.45 })
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |window, _, _, cx| action(window, cx)))
-                .child(label)
-        };
-
         let fade = self
             .pages_transition
             .as_ref()
@@ -2275,78 +2697,25 @@ impl PdfWindow {
             .text_color(fg)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .h(PAGES_TOOLBAR_HEIGHT)
-                    .flex_none()
-                    .px(px(16.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .border_b_1()
-                    .border_color(border)
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(tr("pages.title").into_owned()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(muted)
-                            .child(format!("{page_count}")),
-                    )
-                    .child(div().flex_1())
-                    .child(action_button(
-                        "pages-rotate",
-                        tr("pages.rotate").into_owned(),
-                        can_operate,
-                        Self::rotate_selected_page,
-                    ))
-                    .child(action_button(
-                        "pages-delete",
-                        tr("pages.delete").into_owned(),
-                        can_delete,
-                        Self::delete_selected_page,
-                    ))
-                    .child(action_button(
-                        "pages-move-left",
-                        "←".to_string(),
-                        can_move_left,
-                        |window, cx| window.move_selected_page(-1, cx),
-                    ))
-                    .child(action_button(
-                        "pages-move-right",
-                        "→".to_string(),
-                        can_move_right,
-                        |window, cx| window.move_selected_page(1, cx),
-                    ))
-                    .child(
-                        div()
-                            .id("pages-exit")
-                            .px(px(10.))
-                            .py(px(5.))
-                            .rounded(px(6.))
-                            .bg(hsla(0., 0., 1., if dark { 0.18 } else { 0.08 }))
-                            .cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation()
-                            })
-                            .on_click(cx.listener(|window, _, window_ctx, cx| {
-                                window.set_pages_view(&ClickEvent::default(), window_ctx, cx);
-                            }))
-                            .child(tr("pages.exit").into_owned()),
-                    ),
-            )
             .when(self.pages_error.is_some(), |panel| {
                 panel.child(
                     div()
-                        .px(px(16.))
-                        .py(px(6.))
-                        .text_xs()
-                        .text_color(rgb(0xFF6B6B))
-                        .child(self.pages_error.clone().unwrap_or_default()),
+                        .absolute()
+                        .top(px(60.))
+                        .left(px(0.))
+                        .right(px(0.))
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .px(px(12.))
+                                .py(px(6.))
+                                .rounded(px(6.))
+                                .bg(if dark { rgb(0x3A1E1E) } else { rgb(0xFDECEC) })
+                                .text_size(px(12.))
+                                .text_color(rgb(0xFF6B6B))
+                                .child(self.pages_error.clone().unwrap_or_default()),
+                        ),
                 )
             })
             .child(
@@ -2357,7 +2726,8 @@ impl PdfWindow {
                     .overflow_y_scroll()
                     .track_scroll(&self.pages_scroll_handle)
                     .child(grid),
-            );
+            )
+            .child(self.pages_toolbar(dark, cx));
 
         let panel = if let Some((kind, duration)) = fade {
             let id = match kind {

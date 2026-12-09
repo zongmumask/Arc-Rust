@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
-use arc_pdf_i18n::tr;
+use crate::i18n::tr;
 use gpui::prelude::*;
 use gpui::*;
 
@@ -607,7 +607,7 @@ fn window_options(cx: &App) -> WindowOptions {
     };
     #[cfg(target_os = "linux")]
     {
-        options.icon = crate::window_icon();
+        options.icon = crate::platform::window_icon();
         options.app_id = Some("arc-pdf-batch".into());
     }
     options

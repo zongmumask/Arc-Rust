@@ -8,7 +8,7 @@
 use super::PdfWindow;
 use crate::batch::BatchTask;
 use crate::style::small_shadow;
-use arc_pdf_i18n::tr;
+use crate::i18n::tr;
 use gpui::*;
 
 impl PdfWindow {
