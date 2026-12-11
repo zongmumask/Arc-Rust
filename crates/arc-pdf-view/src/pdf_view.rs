@@ -848,6 +848,20 @@ impl PdfView {
         }
     }
 
+    /// Fit Page: leave fit-width mode and reset magnification to 1.0.
+    /// Mirrors Swift `zoomToFitPage`.
+    pub fn set_fit_page(&mut self, cx: &mut Context<Self>) {
+        self.fit_width = false;
+        self.set_zoom(1.0, cx);
+    }
+
+    /// Fit Width: re-enable width fitting; `set_viewport_width` recomputes the
+    /// scale on the next render. Mirrors Swift `zoomToFitWidth`.
+    pub fn set_fit_width(&mut self, cx: &mut Context<Self>) {
+        self.fit_width = true;
+        cx.notify();
+    }
+
     pub fn zoom_in(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
         self.fit_width = false;
         self.set_zoom((self.zoom + 0.25).min(ZOOM_MAX), cx);

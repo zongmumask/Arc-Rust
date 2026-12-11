@@ -2,6 +2,7 @@
 
 mod batch;
 mod batch_window;
+mod context_menu;
 mod edit_toolbar;
 mod fillsign_toolbar;
 mod i18n;
