@@ -298,6 +298,11 @@ pub struct PdfWindow {
     focus: FocusHandle,
     save_status: SaveStatus,
     title_menu_open: bool,
+    /// Right-click context menu: `None` means closed, `Some` stores its
+    /// window position and the text under the selection at open time.
+    context_menu: Option<(gpui::Point<Pixels>, crate::context_menu::ContextMenuState)>,
+    /// Last selection text, mirrored from `SelectionChanged` for the menu.
+    selection_text: Option<SharedString>,
     selected_annotation: Option<arc_pdf_view::AnnotationSelection>,
     /// Active text-edit session, created from an async `TextModel` snapshot.
     text_session: Option<arc_pdf_view::TextEditSession>,
@@ -440,6 +445,11 @@ impl PdfWindow {
             this.markup_panel.update(cx, |panel, cx| {
                 panel.update_selection(event.selection.clone(), event.bounds, cx);
             });
+            this.selection_text = event
+                .selection
+                .as_ref()
+                .map(|s| SharedString::from(s.text.clone()))
+                .filter(|s| !s.is_empty());
         })
         .detach();
         cx.subscribe(&reader, |this, _, event: &SelectionCommitted, cx| {
@@ -522,6 +532,8 @@ impl PdfWindow {
             focus: cx.focus_handle(),
             save_status: SaveStatus::Idle,
             title_menu_open: false,
+            context_menu: None,
+            selection_text: None,
             selected_annotation: None,
             text_session: None,
             text_session_id: None,
@@ -2247,6 +2259,85 @@ impl PdfWindow {
         cx.notify();
     }
 
+    // --- Right-click context menu -----------------------------------------
+
+    fn open_context_menu(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        self.close_tools_popover(cx);
+        self.title_menu_open = false;
+        // Swift shows only the single-selection text group when the hit point
+        // lies inside the selection rect. We approximate with "has selection".
+        let state = crate::context_menu::ContextMenuState {
+            selected_text: self.selection_text.clone(),
+            has_document_url: true,
+            single_page: true,
+            two_pages: false,
+        };
+        self.context_menu = Some((position, state));
+        cx.notify();
+    }
+
+    fn close_context_menu(&mut self, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn handle_context_menu_action(
+        &mut self,
+        id: &'static str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = self.selection_text.clone();
+        self.close_context_menu(cx);
+        match id {
+            "context-lookup" => {
+                #[cfg(target_os = "macos")]
+                if let Some(text) = text {
+                    crate::platform::native_lookup(&text);
+                }
+            }
+            "context-translate" => {
+                #[cfg(target_os = "macos")]
+                if let Some(text) = text {
+                    crate::platform::native_translate(&text);
+                }
+            }
+            "context-search" => {
+                if let Some(text) = text {
+                    crate::context_menu::open_web_search(&text);
+                }
+            }
+            "context-copy" => {
+                if let Some(text) = text {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+                }
+            }
+            "context-fit-page" => {
+                self.reader.update(cx, |reader, cx| reader.set_fit_page(cx));
+            }
+            "context-fit-width" => {
+                self.reader.update(cx, |reader, cx| reader.set_fit_width(cx));
+            }
+            "context-print" => {
+                #[cfg(target_os = "macos")]
+                crate::platform::native_print();
+            }
+            "context-finder" => {
+                #[cfg(target_os = "macos")]
+                crate::platform::native_show_in_finder(&self.path);
+            }
+            "context-share" => {
+                #[cfg(target_os = "macos")]
+                crate::platform::native_share(&self.path, _window);
+            }
+            "context-single-page" | "context-two-pages" => {
+                // Layout mode is not implemented in the Rust port yet.
+            }
+            _ => {}
+        }
+    }
+
     /// Commit any still-active session without writing. Used before tool
     /// changes and when the view leaves the work area.
     pub fn commit_active_sessions(&mut self, cx: &mut Context<Self>) {
@@ -2290,8 +2381,6 @@ impl PdfWindow {
             .h_full()
             .w(width)
             .flex_shrink_0()
-            .border_r_1()
-            .border_color(rgb(0x33_333333))
             .bg(if drag == PaneDrag::Inspector {
                 hsla(0.0, 0.0, 0.11, 0.96)
             } else {
@@ -2311,9 +2400,11 @@ impl PdfWindow {
         }
     }
 
-    fn resize_strip(&self, drag: PaneDrag, cx: &mut Context<Self>) -> impl IntoElement {
+    fn resize_strip(&self, drag: PaneDrag, dark: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let accent = if dark { rgb(0x0A84FF) } else { rgb(0x007AFF) };
         div()
             .id(drag.id())
+            .group(drag.id())
             .absolute()
             .top(px(0.))
             .bottom(px(0.))
@@ -2329,6 +2420,18 @@ impl PdfWindow {
             })
             .w(px(15.))
             .cursor_col_resize()
+            // Hidden like the Library split: only hover or drag paints the line.
+            .child(
+                div()
+                    .absolute()
+                    .top(px(0.))
+                    .bottom(px(0.))
+                    .left(px(6.))
+                    .w(px(2.))
+                    .rounded(px(1.))
+                    .when(self.sidebar_drag == Some(drag), |line| line.bg(accent))
+                    .group_hover(drag.id(), move |line| line.bg(accent)),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _window, cx| {
@@ -2984,7 +3087,7 @@ impl PdfWindow {
             .gap(px(8.))
             .pl(TRAFFIC_LIGHTS_W)
             .pr(px(10.))
-            .child(div().flex_1().title_bar())
+            .child(div().flex_1())
             .child(
                 toolbar_icon_button("pdf-sidebar-collapse", PDF_SIDEBAR_SVG, dark, icon_color)
                     .no_drag()
@@ -3187,7 +3290,7 @@ impl PdfWindow {
                         )
                     }),
             )
-            .child(div().flex_1().min_w_0().title_bar())
+            .child(div().flex_1().min_w_0())
             .child(
                 toolbar_toggle_button(
                     "pdf-markup",
@@ -3261,7 +3364,7 @@ impl PdfWindow {
                         .child(self.render_tools_popover(dark, border, muted, cx))
                     }),
             )
-            .child(div().flex_1().min_w_0().title_bar())
+            .child(div().flex_1().min_w_0())
             .child(
                 toolbar_icon_button("pdf-share", PDF_SHARE_SVG, dark, icon_color)
                     .no_drag()
@@ -3279,6 +3382,9 @@ impl PdfWindow {
             .relative()
             .flex()
             .flex_row()
+            // The whole titlebar row is draggable; its second click zooms the
+            // window, like quiet-md. Controls opt out with `no_drag`.
+            .title_bar()
             .when(self.sidebar_open, |d| d.child(self.render_sidebar_header(dark, cx)))
             .child(self.render_toolbar(dark, cx))
             .when(self.sidebar_open, |d| {
@@ -3311,8 +3417,6 @@ impl Render for PdfWindow {
                 .h_full()
                 .w(self.sidebar_width)
                 .flex_shrink_0()
-                .border_r_1()
-                .border_color(rgb(0x33_333333))
                 .child(self.navigation.clone())
                 .into_any_element()
         } else {
@@ -3398,7 +3502,9 @@ impl Render for PdfWindow {
             .id("pdf-workspace")
             .key_context("pdf")
             .track_focus(&self.focus)
+            .relative()
             .size_full()
+            .bg(if dark { rgb(0x1C1C1E) } else { rgb(0xF7F7F7) })
             .on_key_down(cx.listener(Self::on_save_key))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save(window, cx)))
             .capture_action(cx.listener(|this, _: &Undo, _, cx| {
@@ -3454,6 +3560,12 @@ impl Render for PdfWindow {
                             .flex_1()
                             .h_full()
                             .min_w(PDF_CENTER_MIN)
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                    this.open_context_menu(ev.position, cx);
+                                }),
+                            )
                             .when_some(input_layer, |d, layer| d.child(layer))
                             .child(reader)
                             // MarkupToolbar is an overlay on the PDF area,
@@ -3479,21 +3591,44 @@ impl Render for PdfWindow {
                             .child(self.markup_panel.clone()),
                     )
                     .child(right)
-                    .child(if self.sidebar_open && drag != Some(PaneDrag::Inspector) {
-                        self.resize_strip(PaneDrag::Sidebar, cx).into_any_element()
-                    } else {
-                        div().into_any_element()
-                    })
-                    .child(if self.inspector_open && drag != Some(PaneDrag::Sidebar) {
-                        self.resize_strip(PaneDrag::Inspector, cx).into_any_element()
-                    } else {
-                        div().into_any_element()
-                    })
                     .children(self.pages_panel(dark, cx))
                     .children(self.pages_transition_overlay())
                     .children(self.overlay(window, cx)),
             )
+            .child(if self.sidebar_open && drag != Some(PaneDrag::Inspector) {
+                self.resize_strip(PaneDrag::Sidebar, dark, cx).into_any_element()
+            } else {
+                div().into_any_element()
+            })
+            .child(if self.inspector_open && drag != Some(PaneDrag::Sidebar) {
+                self.resize_strip(PaneDrag::Inspector, dark, cx).into_any_element()
+            } else {
+                div().into_any_element()
+            })
             .when_some(marked_capsule, |d, layer| d.child(layer))
+            .when(
+                self.context_menu.is_some(),
+                |d| {
+                    d.child(deferred(
+                        div()
+                            .id("pdf-context-dismiss")
+                            .absolute()
+                            .inset(px(0.))
+                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                this.close_context_menu(cx)
+                            })),
+                    ))
+                },
+            )
+            .when_some(self.context_menu.clone(), |d, (position, state)| {
+                d.child(crate::context_menu::render_context_menu(
+                    &state,
+                    position,
+                    dark,
+                    cx,
+                    |this, id, window, cx| this.handle_context_menu_action(id, window, cx),
+                ))
+            })
     }
 }
 

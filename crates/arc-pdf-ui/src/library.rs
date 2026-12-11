@@ -65,6 +65,13 @@ pub fn pdf_window_options(cx: &App) -> WindowOptions {
     #[allow(unused_mut)]
     let mut options = WindowOptions {
         window_bounds: Some(bounds),
+        // Same material as the Library and batch windows: in Light mode a
+        // default Opaque background paints the transparent titlebar row black.
+        window_background: if cfg!(target_os = "macos") {
+            WindowBackgroundAppearance::Blurred
+        } else {
+            WindowBackgroundAppearance::Opaque
+        },
         titlebar: Some(TitlebarOptions {
             // The native title is hidden on macOS; this name is what Windows
             // taskbar and Linux window lists show.
@@ -490,9 +497,11 @@ impl LibraryWindow {
                     .justify_end()
                     .pl(px(92.))
                     .pr(px(10.))
-                    .child(div().flex_1().title_bar())
+                    .title_bar()
+                    .child(div().flex_1())
                     .child(with_tooltip(
                         toolbar_icon_button("library-sidebar-collapse", LIBRARY_SIDEBAR_SVG, dark, Hsla::from(fg))
+                            .no_drag()
                             .text_color(Hsla::from(fg))
                             .on_click(cx.listener(Self::toggle_sidebar)),
                         "Toggle Sidebar",
@@ -532,9 +541,12 @@ impl LibraryWindow {
             .gap(px(8.))
             .px(px(10.))
             .text_color(fg)
+            // quiet-md's whole header row: drag anywhere, double-click zooms.
+            .title_bar()
             .when(!self.sidebar_open, |d| {
                 d.child(with_tooltip(
                     toolbar_icon_button("library-sidebar-toggle", LIBRARY_SIDEBAR_SVG, dark, icon_color)
+                        .no_drag()
                         .text_color(icon_color)
                         .on_click(cx.listener(Self::toggle_sidebar)),
                     "Toggle Sidebar",
@@ -547,9 +559,10 @@ impl LibraryWindow {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.source.title()),
             )
-            .child(div().flex_1().title_bar())
+            .child(div().flex_1())
             .child(with_tooltip(
                 toolbar_icon_button("library-open-file", LIBRARY_FOLDER_SVG, dark, icon_color)
+                    .no_drag()
                     .text_color(icon_color)
                     .on_click(cx.listener(Self::open_pdf)),
                 "Open File",
@@ -559,6 +572,7 @@ impl LibraryWindow {
                     .relative()
                     .child(with_tooltip(
                         toolbar_icon_button("library-sort", LIBRARY_SORT_SVG, dark, icon_color)
+                            .no_drag()
                             .text_color(icon_color)
                             .on_click(cx.listener(Self::toggle_sort_menu)),
                         "Sort",
@@ -622,6 +636,7 @@ impl LibraryWindow {
             )
             .child(with_tooltip(
                 toolbar_icon_button("library-view-style", view_style_icon, dark, icon_color)
+                    .no_drag()
                     .text_color(icon_color)
                     .on_click(cx.listener(Self::toggle_style)),
                 "Switch View",
@@ -629,6 +644,7 @@ impl LibraryWindow {
             .child(
                 div()
                     .id("library-search")
+                    .no_drag()
                     .w(px(180.))
                     .h(px(28.))
                     .flex()
