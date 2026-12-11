@@ -26,6 +26,13 @@ log = { version = "0.4", features = ["std"] }
 tempfile = "3.27"
 thiserror = "2"
 
+# Local fix for the AppKit KVO crash in accesskit_macos 0.26.x: its
+# SubclassingAdapter::drop must not reset the view's class when KVO has
+# subclassed it in turn. Upstream fixed this in 0.27.2, which gpui_macos
+# cannot use because it still depends on accesskit 0.24 / 0.26.
+[patch.crates-io]
+accesskit_macos = { path = "vendor/accesskit_macos" }
+
 [workspace.lints.rust]
 unexpected_cfgs = "warn"
 
