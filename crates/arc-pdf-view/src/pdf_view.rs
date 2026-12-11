@@ -70,6 +70,10 @@ const WHEEL_ZOOM_STEP: f32 = 0.25;
 /// Slight overlap hides one-device-pixel seams between adjacent tile images.
 const TILE_SEAM_OVERLAP_PX: f32 = 1.0;
 const REMOVE_DELAY: Duration = Duration::from_millis(150);
+/// Wheel scrolling is the highest-frequency input path. Defer expensive
+/// high-resolution tile and annotation work until the view has been still for
+/// this long; previews still render so the page is never blank.
+const SCROLL_IDLE_DELAY: Duration = Duration::from_millis(140);
 static NEXT_DOCUMENT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Emitted when the strictly-visible page changes, used by the thumbnail panel.
@@ -103,6 +107,12 @@ pub struct PdfView {
     scroll_handle: ScrollHandle,
     focus: FocusHandle,
     removal_task: Option<Task<()>>,
+    /// True between a wheel event and the settle timer. While true the view
+    /// renders previews but skips tiles/annotation APs, which would otherwise
+    /// be re-queued for every wheel step and saturate PdfiumGate.
+    scrolling: bool,
+    scroll_generation: u64,
+    scroll_idle_task: Option<Task<()>>,
     current_page: usize,
     content_generation: ContentGeneration,
     active_sessions: HashMap<usize, (u64, EditCommand)>,
@@ -116,6 +126,10 @@ pub struct PdfView {
     /// Document-scoped compressed preview cache, shared across all page views
     /// and their lifetimes. Keys encode scale/flags/generation (§5.3).
     preview_cache: PreviewCache,
+    /// Per-page bucket to paint while the current bucket is incomplete.
+    fallback_buckets: HashMap<usize, ScaleBucket>,
+    /// Last tile resolution bucket, for zoom-transition diagnostics.
+    last_tile_bucket: Option<ScaleBucket>,
     /// Last viewport/zoom dispatched to render requests; coalesces per-frame
     /// duplicate scroll updates without dropping genuine geometry changes.
     last_dispatch: Option<(Viewport, f32)>,
@@ -131,6 +145,9 @@ pub struct PdfView {
     >,
     pending_annotations: HashSet<crate::annotation_layer::AnnotationLayerKey>,
     pending_vector_annotations: HashSet<crate::annotation_layer::AnnotationLayerKey>,
+    /// AP renders rejected by a guard or failed by the engine are not retried
+    /// on every viewport frame; they are cleared on structural/generation change.
+    failed_annotation_layers: HashSet<crate::annotation_layer::AnnotationLayerKey>,
     /// Markup/widget layers that must be composited with multiply (§5.6).
     multiply_annotations: HashSet<crate::annotation_layer::AnnotationLayerKey>,
     /// All annotations from the engine, indexed by page. Layers are created
@@ -181,6 +198,9 @@ impl PdfView {
             scroll_handle: ScrollHandle::new(),
             focus: cx.focus_handle(),
             removal_task: None,
+            scrolling: false,
+            scroll_generation: 0,
+            scroll_idle_task: None,
             current_page: 0,
             content_generation: ContentGeneration::default(),
             active_sessions: HashMap::new(),
@@ -189,12 +209,15 @@ impl PdfView {
             fillsign_points: Vec::new(),
             selected_annotation: None,
             preview_cache: PreviewCache::new(),
+            fallback_buckets: HashMap::new(),
+            last_tile_bucket: None,
             last_dispatch: None,
             annotation_layers: HashMap::new(),
             annotation_rects: HashMap::new(),
             annotation_vector_layers: HashMap::new(),
             pending_annotations: HashSet::new(),
             pending_vector_annotations: HashSet::new(),
+            failed_annotation_layers: HashSet::new(),
             multiply_annotations: HashSet::new(),
             annotation_snapshots: Vec::new(),
             selection: SelectionState::default(),
@@ -323,17 +346,18 @@ impl PdfView {
             || self.annotation_rects.contains_key(&key)
             || self.annotation_vector_layers.contains_key(&key)
             || self.pending_annotations.contains(&key)
-            || self.pending_vector_annotations.contains(&key);
+            || self.pending_vector_annotations.contains(&key)
+            || self.failed_annotation_layers.contains(&key);
         if already_requested {
             return;
         }
         // Engine rectangles use PDF's bottom-left origin; the document view
         // uses top-left. Convert once so visibility checks and painting agree.
-        let page_height = self
-            .frames
-            .get(snapshot.selection.page.0 as usize)
+        let frame = self.frames.get(snapshot.selection.page.0 as usize).copied();
+        let page_height = frame
             .map(|frame| frame.size_pt.height)
             .unwrap_or(snapshot.rect.origin.y + snapshot.rect.size.height);
+        let in_visible = frame.is_some_and(|frame| self.viewport.visible.intersects(frame.rect));
         let view_rect = annotation_view_rect(snapshot.rect, page_height);
         let generation = self.content_generation;
         let actor = self.actor.clone();
@@ -360,7 +384,10 @@ impl PdfView {
                         if let Some(geometry) = geometry {
                             view.annotation_vector_layers
                                 .insert(key, Arc::new(geometry));
+                            view.failed_annotation_layers.remove(&key);
                             cx.notify();
+                        } else {
+                            view.failed_annotation_layers.insert(key);
                         }
                     });
                 }
@@ -388,8 +415,16 @@ impl PdfView {
         let guard = RenderGuard::for_tile(
             annotation_key,
             view_rect,
-            Priority::VisibleTile,
-            RenderScope::VisiblePreview,
+            if in_visible {
+                Priority::Preview
+            } else {
+                Priority::Prefetch
+            },
+            if in_visible {
+                RenderScope::VisiblePreview
+            } else {
+                RenderScope::PrefetchPreview
+            },
             true,
         );
         guard.set_generation(generation);
@@ -424,8 +459,11 @@ impl PdfView {
                         view.annotation_layers
                             .insert(key, crate::page_view::image_from_raster(&raster));
                         view.annotation_rects.insert(key, view_rect);
+                        view.failed_annotation_layers.remove(&key);
+                        cx.notify();
+                    } else {
+                        view.failed_annotation_layers.insert(key);
                     }
-                    cx.notify();
                 });
             }
         })
@@ -556,6 +594,11 @@ impl PdfView {
         self.page_sizes = sizes;
         self.rebuild_frames();
         self.last_dispatch = None;
+        self.fallback_buckets.clear();
+        self.last_tile_bucket = None;
+        self.pending_annotations.clear();
+        self.pending_vector_annotations.clear();
+        self.failed_annotation_layers.clear();
         self.load_annotations(cx);
         cx.notify();
     }
@@ -570,6 +613,7 @@ impl PdfView {
         self.annotation_vector_layers.clear();
         self.pending_annotations.clear();
         self.pending_vector_annotations.clear();
+        self.failed_annotation_layers.clear();
         self.multiply_annotations.clear();
         self.load_annotations(cx);
         cx.notify();
@@ -601,10 +645,11 @@ impl PdfView {
         .detach();
     }
 
-    /// Request a layer for every annotation on pages in the prefetch band.
-    /// The per-layer key makes repeated calls idempotent.
+    /// Request layers only for annotations on strictly visible pages.
+    /// Rasterising annotations across the whole prefetch band can saturate the
+    /// single PDFium gate during scrolling. The per-layer key is idempotent.
     fn request_visible_annotation_layers(&mut self, cx: &mut Context<Self>) {
-        let wanted: HashSet<usize> = visible_pages(&self.frames, &self.viewport)
+        let wanted: HashSet<usize> = strictly_visible_pages(&self.frames, &self.viewport)
             .into_iter()
             .collect();
         let pending: Vec<_> = self
@@ -620,6 +665,12 @@ impl PdfView {
                 rect: item.rect,
             })
             .collect();
+        log::debug!(
+            "[Render][Scroll] annotation request pages={:?} candidates={} pending={}",
+            wanted,
+            self.annotation_snapshots.len(),
+            pending.len()
+        );
         for snapshot in pending {
             self.request_annotation_layer(snapshot, cx);
         }
@@ -657,11 +708,14 @@ impl PdfView {
         arc_pdf_runtime::PdfiumGate::cancel_generation(previous_generation);
         self.last_dispatch = None;
         self.preview_cache.retain_generation(generation);
+        self.fallback_buckets.clear();
+        self.last_tile_bucket = None;
         self.annotation_layers.clear();
         self.annotation_rects.clear();
         self.annotation_vector_layers.clear();
         self.pending_annotations.clear();
         self.pending_vector_annotations.clear();
+        self.failed_annotation_layers.clear();
         self.multiply_annotations.clear();
         for page in self.pages.values() {
             page.update(cx, |page, _| page.invalidate_generation(generation));
@@ -882,10 +936,24 @@ impl PdfView {
         self.frames = page_frame(&self.page_sizes);
     }
 
-    fn current_viewport(&self) -> Option<Viewport> {
+    fn current_viewport(&self, window: &Window) -> Option<Viewport> {
         let bounds = self.scroll_handle.bounds();
         let width = bounds.size.width.as_f32();
-        let height = bounds.size.height.as_f32();
+        let raw_height = bounds.size.height.as_f32();
+        // GPUI's ScrollHandle bounds can report the scrollable content height
+        // during a wheel event. Without clamping, every page in the document
+        // becomes "visible" and the serial PDFium queue is flooded.
+        let window_height = window.viewport_size().height.as_f32();
+        let height = if raw_height > window_height && window_height > 0.0 {
+            log::debug!(
+                "[Render][Scroll] viewport height clamped {} -> {}",
+                raw_height,
+                window_height
+            );
+            window_height
+        } else {
+            raw_height
+        };
         if width <= 0.0 || height <= 0.0 {
             return None;
         }
@@ -936,6 +1004,43 @@ impl PdfView {
             + BOTTOM_INSET_PT
     }
 
+    /// Mark a wheel scroll as active and schedule the settle pass that will
+    /// request high-resolution tiles once the wheel stops.
+    fn begin_scroll(&mut self, cx: &mut Context<Self>) {
+        self.scrolling = true;
+        self.scroll_generation += 1;
+        let generation = self.scroll_generation;
+        log::debug!(
+            "[Render][Scroll] begin gen={} offset={:?}",
+            generation,
+            self.scroll_handle.offset()
+        );
+        self.scroll_idle_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SCROLL_IDLE_DELAY).await;
+            if let Some(this) = this.upgrade() {
+                cx.update_entity(&this, |view: &mut Self, cx| {
+                    log::debug!(
+                        "[Render][Scroll] idle tick gen={} current={} scrolling={}",
+                        generation,
+                        view.scroll_generation,
+                        view.scrolling
+                    );
+                    if !view.scrolling || view.scroll_generation != generation {
+                        return;
+                    }
+                    view.scrolling = false;
+                    view.last_dispatch = None;
+                    log::debug!(
+                        "[Render][Scroll] settled gen={} offset={:?} -> requeue tiles",
+                        generation,
+                        view.scroll_handle.offset()
+                    );
+                    cx.notify();
+                });
+            }
+        }));
+    }
+
     pub fn update_viewport(
         &mut self,
         viewport: Viewport,
@@ -943,12 +1048,28 @@ impl PdfView {
         cx: &mut Context<Self>,
     ) {
         log::debug!(
-            "[Render][Diag] update_viewport enter pages={} zoom={} viewport={:?} BUILD_MARKER_2",
-            self.frames.len(), self.zoom, viewport
+            "[Render][Scroll] update enter pages={} zoom={} scrolling={} last={:?} viewport={:?}",
+            self.frames.len(),
+            self.zoom,
+            self.scrolling,
+            self.last_dispatch,
+            viewport
         );
+        let tile_bucket = ScaleBucket::from_scale(self.zoom * window.scale_factor());
+        if let Some(old) = self.last_tile_bucket.filter(|old| *old != tile_bucket) {
+            log::debug!(
+                "[Render][Zoom] bucket {} -> {} zoom={:.3} device={:.2}",
+                old.0,
+                tile_bucket.0,
+                self.zoom,
+                window.scale_factor()
+            );
+        }
+        self.last_tile_bucket = Some(tile_bucket);
+
         let dispatch_key = (viewport, self.zoom);
         if self.last_dispatch == Some(dispatch_key) {
-            log::debug!("[Render][Diag] update_viewport coalesced BUILD_MARKER_2");
+            log::debug!("[Render][Scroll] update coalesced scrolling={}", self.scrolling);
             return;
         }
         self.last_dispatch = Some(dispatch_key);
@@ -974,6 +1095,14 @@ impl PdfView {
         }
         let wanted: Vec<usize> = visible_pages(&self.frames, &viewport);
         let wanted_set: HashSet<usize> = wanted.iter().copied().collect();
+        log::debug!(
+            "[Render][Scroll] wanted pages={} current={} scrolling={} tile_requests={} pages={:?}",
+            wanted.len(),
+            current,
+            self.scrolling,
+            !self.scrolling,
+            wanted
+        );
 
         for index in wanted {
             let frame = self.frames[index];
@@ -1124,23 +1253,45 @@ impl PdfView {
             let local = self.local_viewport(&viewport, &frame);
             let zoom = self.zoom;
             let generation = self.content_generation;
-            let actor = self.actor.clone();
-            log::debug!(
-                "[Render] request tiles page: {} local: {:?} zoom: {}",
-                index, local, zoom
-            );
-            entity.update(cx, |page, page_cx| {
-                page.request_tiles(
-                    local,
-                    zoom,
-                    generation,
-                    self.document_id,
-                    &actor,
-                    window,
-                    page_cx,
+            if !self.scrolling {
+                let actor = self.actor.clone();
+                log::debug!(
+                    "[Render] request tiles page: {} local: {:?} zoom: {}",
+                    index, local, zoom
                 );
-            });
+                entity.update(cx, |page, page_cx| {
+                    page.request_tiles(
+                        local,
+                        zoom,
+                        generation,
+                        self.document_id,
+                        &actor,
+                        window,
+                        page_cx,
+                    );
+                });
+            }
+            let fallback = entity.read(cx).fallback_bucket(&local, tile_bucket, generation);
+            if let Some(bucket) = fallback {
+                log::debug!(
+                    "[Render][Zoom] page={} current_bucket={} incomplete; painting cached bucket={}",
+                    index,
+                    tile_bucket.0,
+                    bucket.0
+                );
+                self.fallback_buckets.insert(index, bucket);
+            } else {
+                self.fallback_buckets.remove(&index);
+            }
         }
+        self.fallback_buckets
+            .retain(|index, _| wanted_set.contains(index));
+        log::debug!(
+            "[Render][Scroll] preview/tile pass done pages={} scrolling={} offset={:?}",
+            wanted_set.len(),
+            self.scrolling,
+            self.scroll_handle.offset()
+        );
 
         for (index, entity) in &self.pages {
             let in_band = self
@@ -1157,7 +1308,9 @@ impl PdfView {
             });
         }
 
-        self.request_visible_annotation_layers(cx);
+        if !self.scrolling {
+            self.request_visible_annotation_layers(cx);
+        }
         self.removal_task = Some(self.schedule_removal(wanted_set, cx));
         cx.notify();
     }
@@ -1222,20 +1375,42 @@ impl PdfView {
             let page = entity.read(cx);
             if let Some(preview) = page.preview() {
                 if let Some(frame) = self.frames.get(*index) {
+                    log::debug!(
+                        "[Render][Paint] preview page={} -> base layer",
+                        index
+                    );
                     previews.push((page_bounds(frame, zoom, inset), preview.0.clone()));
                 }
             }
+            // While a new bucket is incomplete, keep one complete older bucket
+            // on screen instead of dropping to preview or mixing resolutions.
+            let paint_bucket = self.fallback_buckets.get(index).copied().unwrap_or(bucket);
+            let mut painted_tiles = 0usize;
             for (key, tile) in page.tiles() {
-                // Tiles from older zoom buckets stay cached for reuse, but
-                // painting them together makes grid seams visible while zooming.
-                if key.bucket != bucket || key.generation != generation {
+                if key.bucket != paint_bucket || key.generation != generation {
                     continue;
                 }
                 if let Some(frame) = self.frames.get(*index) {
                     tiles.push((tile_bounds(frame, tile, zoom, inset), tile.image.clone()));
+                    painted_tiles += 1;
                 }
             }
+            log::debug!(
+                "[Render][Paint] tiles page={} requested_bucket={} paint_bucket={} count={} fallback={}",
+                index,
+                bucket.0,
+                paint_bucket.0,
+                painted_tiles,
+                paint_bucket != bucket
+            );
         }
+        log::debug!(
+            "[Render][Paint] state previews={} tiles={} bucket={} generation={:?}",
+            previews.len(),
+            tiles.len(),
+            bucket.0,
+            generation
+        );
         for (key, image) in &self.annotation_layers {
             if let (Some(frame), Some(rect)) = (
                 self.frames.get(key.selection.page.0 as usize),
@@ -1307,10 +1482,11 @@ impl PdfView {
         // Use the real window width here; ScrollHandle::bounds() is only set
         // after the first layout and reports a zero/placeholder width earlier.
         let window_width = window.viewport_size().width.as_f32();
+        let window_height = window.viewport_size().height.as_f32();
         if window_width > 0.0 {
             self.set_viewport_width(window_width, cx);
         }
-        if let Some(viewport) = self.current_viewport() {
+        if let Some(viewport) = self.current_viewport(window) {
             self.update_viewport(viewport, window, cx);
         }
 
@@ -1339,6 +1515,10 @@ impl PdfView {
             .id("pdf-view")
             .track_focus(&self.focus)
             .size_full()
+            // `size_full()` resolves against a content-sized parent here and
+            // lets the scroll container grow to the whole document. Pinning
+            // the height keeps ScrollHandle.max_offset positive.
+            .h(px(window_height))
             .cursor(cursor)
             .overflow_y_scroll()
             .track_scroll(&self.scroll_handle)
@@ -1366,10 +1546,22 @@ impl PdfView {
                 this.refresh_selection_bounds(cx);
                 cx.stop_propagation();
             }))
-            .on_scroll(cx.listener(|this: &mut Self, _: &ScrollEvent, window, cx| {
-                if let Some(viewport) = this.current_viewport() {
+            .on_scroll(cx.listener(|this: &mut Self, event: &ScrollEvent, window, cx| {
+                let before = this.scroll_handle.offset();
+                log::debug!(
+                    "[Render][Scroll] event delta={:?} mods={:?} offset_before={:?}",
+                    event.delta,
+                    event.modifiers,
+                    before
+                );
+                this.begin_scroll(cx);
+                if let Some(viewport) = this.current_viewport(window) {
                     this.update_viewport(viewport, window, cx);
                 }
+                log::debug!(
+                    "[Render][Scroll] event done offset_after={:?}",
+                    this.scroll_handle.offset()
+                );
                 this.refresh_selection_bounds(cx);
             }))
             .capture_pinch(cx.listener(|this: &mut Self, event: &PinchEvent, window, cx| {
@@ -1544,6 +1736,11 @@ impl PdfView {
                 canvas(
                     move |_, _, _| (),
                     move |bounds, _, window, _| {
+                        log::debug!(
+                            "[Render][Paint] canvas begin previews={} tiles={} order=preview->tile",
+                            state.previews.len(),
+                            state.tiles.len()
+                        );
                         // Paint the low-res full-page preview first, then the
                         // high-res tiles on top (Swift PageView layer order).
                         for (target, image) in &state.previews {
@@ -1559,6 +1756,10 @@ impl PdfView {
                                 );
                             }
                         }
+                        log::debug!(
+                            "[Render][Paint] preview layer done; overlaying {} tile images",
+                            state.tiles.len()
+                        );
                         for (target, image) in &state.tiles {
                             let target = *target + bounds.origin;
                             if target.intersects(&bounds) {

@@ -12,6 +12,12 @@ fn main() {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
     });
 
+    app.on_reopen(|cx| {
+        if cx.windows().is_empty() {
+            open_library(cx);
+        }
+    });
+
     // Arc-macOS AppDelegate: the Library is the launch window unless the app
     // was opened with a file. quiet-md main.rs: open the workspace window
     // from `app.run` with configured titlebar/min-size options.
@@ -36,13 +42,7 @@ fn main() {
             KeyBinding::new(redo_key, Redo, Some("pdf")),
             KeyBinding::new("escape", CancelTool, Some("pdf")),
         ]);
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                open_library(cx);
-            }
-        })
-        .detach();
-        if let Some(path) = initial_pdf.clone() {
+    if let Some(path) = initial_pdf.clone() {
             arc_pdf_ui::record_recent_document(&path);
             open_pdf_window(path, cx);
         } else {
@@ -57,8 +57,10 @@ fn open_library(cx: &mut App) {
 
 fn open_pdf_window(path: PathBuf, cx: &mut App) {
     let options = pdf_window_options(cx);
-    cx.open_window(options, |_window, cx| {
-        cx.new(|cx| PdfWindow::new(path.clone(), cx))
+    cx.open_window(options, |window, cx| {
+        let view = cx.new(|cx| PdfWindow::new(path.clone(), cx));
+        view.update(cx, |view, cx| view.observe_window_bounds(window, cx));
+        view
     })
     .unwrap();
 }

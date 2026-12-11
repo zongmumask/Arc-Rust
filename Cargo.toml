@@ -31,3 +31,8 @@ unexpected_cfgs = "warn"
 
 [workspace.lints.clippy]
 all = "warn"
+
+# Keep line tables in release builds so the "Debug ... (release)" launch
+# configurations can still show useful stack traces and source locations.
+[profile.release]
+debug = 1
