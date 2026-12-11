@@ -11,6 +11,7 @@ use gpui::{
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
 };
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const NAV_THUMBNAIL_SVG: &[u8] = include_bytes!("../../../../assets/svg/nav_thumbnail.svg");
 const NAV_OUTLINE_SVG: &[u8] = include_bytes!("../../../../assets/svg/nav_outline.svg");
@@ -124,8 +125,19 @@ pub enum NavigationEvent {
     SearchHighlight { page: usize, rect: arc_pdf_core::Rect },
 }
 
+const TAB_ANIM_DURATION: Duration = Duration::from_millis(180);
+
+/// Sliding indicator between the six navigation tabs.
+#[derive(Clone, Copy)]
+struct TabIndicatorAnimation {
+    from: usize,
+    to: usize,
+    started: Instant,
+}
+
 pub struct NavigationPanelState {
     pub(crate) selected: NavigationPanel,
+    tab_anim: Option<TabIndicatorAnimation>,
     pub(crate) page_count: usize,
     pub(crate) current_page: usize,
     pub(crate) actor: PdfiumActor,
@@ -155,6 +167,7 @@ impl NavigationPanelState {
     pub fn new(actor: PdfiumActor, cx: &mut Context<Self>) -> Self {
         Self {
             selected: NavigationPanel::Thumbnail,
+            tab_anim: None,
             page_count: 0,
             current_page: 0,
             actor,
@@ -223,7 +236,18 @@ impl NavigationPanelState {
     }
 
     fn select_panel(&mut self, panel: NavigationPanel, cx: &mut Context<Self>) {
-        self.selected = panel;
+        if panel != self.selected {
+            let from = match self.tab_anim {
+                Some(anim) => anim.to,
+                None => self.selected as usize,
+            };
+            self.tab_anim = Some(TabIndicatorAnimation {
+                from,
+                to: panel as usize,
+                started: Instant::now(),
+            });
+            self.selected = panel;
+        }
         match panel {
             NavigationPanel::Outline if !self.outline_loaded => {
                 self.outline_loaded = true;
@@ -428,6 +452,27 @@ impl Render for NavigationPanelState {
             window.appearance(),
             gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
         ));
+        // Slide the segmented indicator between tabs. `request_animation_frame`
+        // below drives the remaining frames until it reaches the target.
+        let (indicator_pos, tab_animating) = match self.tab_anim {
+            Some(anim) => {
+                let t = anim.started.elapsed().as_secs_f32() / TAB_ANIM_DURATION.as_secs_f32();
+                if t >= 1.0 {
+                    self.tab_anim = None;
+                    (anim.to as f32, false)
+                } else {
+                    let eased = 1.0 - (1.0 - t).powi(3);
+                    (
+                        anim.from as f32 + (anim.to as f32 - anim.from as f32) * eased,
+                        true,
+                    )
+                }
+            }
+            None => (self.selected as usize as f32, false),
+        };
+        let tab_width = (width.as_f32() - 16.0) / NavigationPanel::ALL.len() as f32;
+        let indicator_left = px(indicator_pos * tab_width);
+
         div()
             .size_full()
             .flex()
@@ -435,6 +480,7 @@ impl Render for NavigationPanelState {
             .bg(colors.bg)
             .child(
                 div()
+                    .relative()
                     .h(px(38.))
                     .flex_none()
                     .flex()
@@ -443,21 +489,27 @@ impl Render for NavigationPanelState {
                     .mt(px(4.))
                     .rounded(px(16.))
                     .bg(colors.segmented_bg)
+                    // Sliding selection pill, behind the tab icons.
+                    .child(
+                        div()
+                            .absolute()
+                            .left(indicator_left)
+                            .top(px(3.))
+                            .h(px(32.))
+                            .w(px(tab_width))
+                            .rounded(px(14.))
+                            .bg(colors.indicator),
+                    )
                     .children(NavigationPanel::ALL.into_iter().map(|panel| {
                         div()
                             .id(("nav-tab", panel as usize))
+                            .relative()
                             .h(px(32.))
                             .mt(px(3.))
                             .flex_1()
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(px(14.))
-                            .bg(if panel == self.selected {
-                                colors.indicator
-                            } else {
-                                gpui::hsla(0., 0., 0., 0.)
-                            })
                             .cursor_pointer()
                             .tooltip_show_delay(std::time::Duration::ZERO)
                             .tooltip(move |_, cx| {
@@ -475,6 +527,19 @@ impl Render for NavigationPanelState {
                             }))
                     })),
             )
-            .child(div().flex_1().min_h(px(0.)).child(self.render_panel_content(cx, width, &colors)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(self.render_panel_content(cx, width, &colors)),
+            )
+            .child(if tab_animating {
+                gpui::canvas(|_, _, _| {}, |_, _, window, _| window.request_animation_frame())
+                    .absolute()
+                    .size_0()
+                    .into_any_element()
+            } else {
+                div().size_0().into_any_element()
+            })
     }
 }

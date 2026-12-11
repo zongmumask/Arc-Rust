@@ -98,3 +98,8 @@ pub fn set_starred(path: &Path, starred: bool) {
         save(&entries);
     }
 }
+
+/// Remove all recent documents (`File ▸ Open Recent ▸ Clear Menu`).
+pub fn clear() {
+    save(&[]);
+}

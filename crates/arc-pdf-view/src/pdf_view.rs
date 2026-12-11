@@ -104,6 +104,9 @@ pub struct PdfView {
     viewport: Viewport,
     zoom: f32,
     fit_width: bool,
+    /// Actual width of the center pane, set by the window each frame so
+    /// fit-width survives sidebar/inspector toggles.
+    layout_width: Option<f32>,
     scroll_handle: ScrollHandle,
     focus: FocusHandle,
     removal_task: Option<Task<()>>,
@@ -195,6 +198,7 @@ impl PdfView {
             viewport: Viewport::new(Rect::new(0.0, 0.0, 0.0, 0.0)),
             zoom: 1.0,
             fit_width: true,
+            layout_width: None,
             scroll_handle: ScrollHandle::new(),
             focus: cx.focus_handle(),
             removal_task: None,
@@ -826,6 +830,13 @@ impl PdfView {
         self.tool_state
             .escape()
             .map(|session| (session.id, session.command))
+    }
+
+    /// Override the width used for fit-width calculations. The window calls
+    /// this with the center pane width, which differs from the window width
+    /// when the sidebar or inspector is open.
+    pub fn set_layout_width(&mut self, width: f32) {
+        self.layout_width = if width > 0.0 { Some(width) } else { None };
     }
 
     /// Fit the widest page to the viewport width (Swift `updateFitWidthMagnification`).
@@ -1497,8 +1508,9 @@ impl PdfView {
         // after the first layout and reports a zero/placeholder width earlier.
         let window_width = window.viewport_size().width.as_f32();
         let window_height = window.viewport_size().height.as_f32();
-        if window_width > 0.0 {
-            self.set_viewport_width(window_width, cx);
+        let fit_width_source = self.layout_width.unwrap_or(window_width);
+        if fit_width_source > 0.0 {
+            self.set_viewport_width(fit_width_source, cx);
         }
         if let Some(viewport) = self.current_viewport(window) {
             self.update_viewport(viewport, window, cx);

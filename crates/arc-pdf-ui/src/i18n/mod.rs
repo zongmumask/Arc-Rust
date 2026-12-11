@@ -6,12 +6,21 @@
 //! system language, e.g. `ARC_LOCALE=zh-Hans`.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 mod data;
 use data::TRANSLATIONS;
 
 static LANGUAGE: OnceLock<String> = OnceLock::new();
+// The catalog is not strictly sorted (storyboard-id keys are mixed in), so a
+// hash index is used instead of binary search to avoid missing translations.
+static INDEX: OnceLock<HashMap<&'static str, &'static [(&'static str, &'static str)]>> =
+    OnceLock::new();
+
+fn index() -> &'static HashMap<&'static str, &'static [(&'static str, &'static str)]> {
+    INDEX.get_or_init(|| TRANSLATIONS.iter().copied().collect())
+}
 
 fn normalize(locale: &str) -> String {
     let value = locale.replace('_', "-").to_lowercase();
@@ -43,18 +52,16 @@ fn preferred_language() -> String {
 }
 
 pub fn tr(key: &'static str) -> Cow<'static, str> {
-    let language = LANGUAGE.get_or_init(preferred_language);
-    if language == "en" {
-        return Cow::Borrowed(key);
-    }
-    TRANSLATIONS
-        .binary_search_by(|(candidate, _)| (*candidate).cmp(key))
-        .ok()
-        .and_then(|index| {
-            TRANSLATIONS[index]
-                .1
+    lookup(key, LANGUAGE.get_or_init(preferred_language))
+}
+
+fn lookup(key: &'static str, language: &str) -> Cow<'static, str> {
+    index()
+        .get(key)
+        .and_then(|pairs| {
+            pairs
                 .iter()
-                .find(|(tag, _)| *tag == language.as_str())
+                .find(|(tag, _)| *tag == language)
                 .map(|(_, text)| Cow::Borrowed(*text))
         })
         .unwrap_or(Cow::Borrowed(key))
@@ -65,6 +72,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn resolves_english_keys_from_catalog() {
+        assert_eq!(lookup("settings.section.general", "en").as_ref(), "General");
+        assert_eq!(
+            lookup("settings.general.defaultPageZoom", "en").as_ref(),
+            "Default Page Zoom"
+        );
+        assert_eq!(lookup("Save", "en").as_ref(), "Save");
+    }
+
+    #[test]
     fn resolves_catalog_keys_and_aliases() {
         std::env::set_var("ARC_LOCALE", "zh-Hans");
         assert_eq!(tr("Save").as_ref(), "保存");
@@ -72,5 +89,10 @@ mod tests {
         assert_eq!(tr("No Recents").as_ref(), "没有最近打开的文件");
         assert_eq!(tr("Batch Processing").as_ref(), "批处理");
         assert_eq!(tr("No such key").as_ref(), "No such key");
+        // Regression: settings keys were shown raw when the catalog was
+        // binary-searched but not strictly sorted.
+        assert_eq!(tr("settings.section.general").as_ref(), "通用");
+        assert_eq!(tr("settings.general.defaultPageZoom").as_ref(), "默认页面缩放");
+        assert_eq!(tr("Fit Width").as_ref(), "适合宽度");
     }
 }

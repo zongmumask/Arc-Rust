@@ -80,6 +80,13 @@ pub(crate) fn native_show_in_finder(path: &Path) {
 /// Kept as a placeholder until that bridge exists.
 pub(crate) fn native_share(_path: &Path, _window: &Window) {}
 
+/// Set Arc PDF as the default app for PDF documents via LaunchServices.
+/// Requires a `UTType` object (UniformTypeIdentifiers); left as a placeholder
+/// until that framework is bridged.
+pub(crate) fn native_set_default_pdf_app() {
+    log::info!("Set as Default PDF App requested (not wired on this build)");
+}
+
 /// Open a URL with the system default browser.
 pub(crate) fn native_open_url(url: &str) {
     unsafe {

@@ -22,7 +22,6 @@ const PDF_SIDEBAR_MIN: Pixels = px(250.);
 const PDF_SIDEBAR_MAX: Pixels = px(400.);
 const PDF_INSPECTOR_MIN: Pixels = px(250.);
 const PDF_INSPECTOR_MAX: Pixels = px(400.);
-const PDF_SIDEBAR_WIDTH: Pixels = px(250.);
 const PDF_INSPECTOR_WIDTH: Pixels = px(250.);
 const PDF_CENTER_MIN: Pixels = px(400.);
 
@@ -84,7 +83,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // Global actions for the PDF window. Registered by the root app so Save and
 // tool changes work anywhere in the window, matching Swift's command menu.
@@ -271,9 +270,21 @@ impl Render for PagesToolbarTooltip {
     }
 }
 
+/// Sidebar width animation, mirroring a short ease-out slide.
+#[derive(Clone, Copy)]
+struct SidebarAnimation {
+    from: Pixels,
+    to: Pixels,
+    started: Instant,
+}
+const SIDEBAR_ANIM_DURATION: Duration = Duration::from_millis(180);
+
 pub struct PdfWindow {
     path: PathBuf,
     sidebar_open: bool,
+    sidebar_anim: Option<SidebarAnimation>,
+    /// Width remembered so collapsing then expanding restores the same size.
+    sidebar_restored_width: Pixels,
     inspector_open: bool,
     /// Mirrors ArcPDFKit `Document.isPagesViewActive`: page organizer owns the
     /// document surface while open. It is a panel, not a `WorkMode` case.
@@ -293,7 +304,7 @@ pub struct PdfWindow {
     inspector_width: Pixels,
     sidebar_drag: Option<PaneDrag>,
     actor: PdfiumActor,
-    reader: Entity<PdfView>,
+    pub(crate) reader: Entity<PdfView>,
     navigation: Entity<NavigationPanelState>,
     focus: FocusHandle,
     save_status: SaveStatus,
@@ -353,6 +364,7 @@ impl PdfWindow {
     }
 
     pub fn new(path: PathBuf, cx: &mut Context<Self>) -> Self {
+        let (sidebar_open, sidebar_width_pt) = crate::settings::pdf_sidebar();
         let actor = PdfiumActor::spawn(cx, cx.background_executor());
         let navigation = cx.new(|cx| NavigationPanelState::new(actor.clone(), cx));
         let reader = cx.new(|cx| PdfView::new(actor.clone(), cx));
@@ -510,7 +522,9 @@ impl PdfWindow {
         .detach();
         Self {
             path,
-            sidebar_open: false,
+            sidebar_open,
+            sidebar_anim: None,
+            sidebar_restored_width: px(sidebar_width_pt),
             inspector_open: false,
             pages_view_active: false,
             pages_closing: false,
@@ -523,7 +537,7 @@ impl PdfWindow {
             pages_viewport_height: px(0.),
             pages_more_open: false,
             tools_popover_open: false,
-            sidebar_width: PDF_SIDEBAR_WIDTH,
+            sidebar_width: if sidebar_open { px(sidebar_width_pt) } else { px(0.) },
             inspector_width: PDF_INSPECTOR_WIDTH,
             sidebar_drag: None,
             actor,
@@ -2365,7 +2379,27 @@ impl PdfWindow {
 
     fn toggle_sidebar(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
         self.close_tools_popover(cx);
+        self.close_context_menu(cx);
         self.sidebar_open = !self.sidebar_open;
+        let target = if self.sidebar_open {
+            self.sidebar_restored_width
+        } else {
+            if self.sidebar_width > px(0.) {
+                self.sidebar_restored_width = self.sidebar_width;
+            }
+            px(0.)
+        };
+        crate::settings::set_pdf_sidebar(self.sidebar_open, self.sidebar_restored_width.into());
+        if cx.reduce_motion() {
+            self.sidebar_width = target;
+            self.sidebar_anim = None;
+        } else {
+            self.sidebar_anim = Some(SidebarAnimation {
+                from: self.sidebar_width,
+                to: target,
+                started: Instant::now(),
+            });
+        }
         cx.notify();
     }
 
@@ -3046,7 +3080,11 @@ impl PdfWindow {
                     };
                     let width = width.clamp(min, max.max(min));
                     match drag {
-                        PaneDrag::Sidebar => this.sidebar_width = width,
+                        PaneDrag::Sidebar => {
+                            this.sidebar_width = width;
+                            this.sidebar_restored_width = width;
+                            crate::settings::set_pdf_sidebar(this.sidebar_open, width.into());
+                        }
                         PaneDrag::Inspector => this.inspector_width = width,
                     }
                     cx.notify();
@@ -3385,9 +3423,9 @@ impl PdfWindow {
             // The whole titlebar row is draggable; its second click zooms the
             // window, like quiet-md. Controls opt out with `no_drag`.
             .title_bar()
-            .when(self.sidebar_open, |d| d.child(self.render_sidebar_header(dark, cx)))
+            .when(self.sidebar_width > px(0.), |d| d.child(self.render_sidebar_header(dark, cx)))
             .child(self.render_toolbar(dark, cx))
-            .when(self.sidebar_open, |d| {
+            .when(self.sidebar_width > px(0.), |d| {
                 d.child(
                     div()
                         .absolute()
@@ -3409,10 +3447,28 @@ impl Focusable for PdfWindow {
 
 impl Render for PdfWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Advance the sidebar slide. `request_animation_frame` below keeps
+        // requesting frames while this is in progress.
+        let mut sidebar_animating = false;
+        if let Some(anim) = self.sidebar_anim {
+            let elapsed = anim.started.elapsed();
+            if elapsed >= SIDEBAR_ANIM_DURATION {
+                self.sidebar_width = anim.to;
+                self.sidebar_anim = None;
+            } else {
+                let t = elapsed.as_secs_f32() / SIDEBAR_ANIM_DURATION.as_secs_f32();
+                let eased = 1.0 - (1.0 - t).powi(3);
+                let from: f32 = anim.from.into();
+                let to: f32 = anim.to.into();
+                self.sidebar_width = px(from + (to - from) * eased);
+                sidebar_animating = true;
+            }
+        }
         let sidebar_width = self.sidebar_width;
         self.navigation.update(cx, |nav, _| nav.set_sidebar_width(sidebar_width));
         let drag = self.sidebar_drag;
-        let left = if self.sidebar_open {
+        let sidebar_visible = self.sidebar_width > px(0.);
+        let left = if sidebar_visible {
             div()
                 .h_full()
                 .w(self.sidebar_width)
@@ -3430,7 +3486,7 @@ impl Render for PdfWindow {
         );
         let reader = self.reader.clone();
         let center_width = window.viewport_size().width
-            - if self.sidebar_open { self.sidebar_width } else { px(0.) }
+            - sidebar_width
             - if self.inspector_open {
                 self.inspector_width
             } else {
@@ -3438,6 +3494,8 @@ impl Render for PdfWindow {
             };
         self.pages_overlay_width = window.viewport_size().width;
         self.pages_viewport_height = window.viewport_size().height - TOOLBAR_HEIGHT;
+        self.reader
+            .update(cx, |reader, _| reader.set_layout_width(center_width.into()));
         self.markup_toolbar
             .update(cx, |toolbar, _| toolbar.set_available_width(center_width));
         let dark = matches!(
@@ -3613,7 +3671,9 @@ impl Render for PdfWindow {
                         div()
                             .id("pdf-context-dismiss")
                             .absolute()
-                            .inset(px(0.))
+                            .top(px(0.))
+                            .left(px(0.))
+                            .size(px(0.))
                             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                                 this.close_context_menu(cx)
                             })),
@@ -3628,6 +3688,13 @@ impl Render for PdfWindow {
                     cx,
                     |this, id, window, cx| this.handle_context_menu_action(id, window, cx),
                 ))
+            })
+            .when(sidebar_animating, |d| {
+                d.child(
+                    canvas(|_, _, _| {}, |_, _, window, _| window.request_animation_frame())
+                        .absolute()
+                        .size_0(),
+                )
             })
     }
 }

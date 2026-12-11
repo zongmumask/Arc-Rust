@@ -16,12 +16,14 @@ struct Frame {
 struct Store {
     library: Option<Frame>,
     pdf: Option<Frame>,
+    settings: Option<Frame>,
 }
 
 #[derive(Clone, Copy)]
 enum Kind {
     Library,
     Pdf,
+    Settings,
 }
 
 fn store_path() -> Option<PathBuf> {
@@ -66,6 +68,7 @@ fn frame(kind: Kind) -> Option<Frame> {
     match kind {
         Kind::Library => store.library,
         Kind::Pdf => store.pdf,
+        Kind::Settings => store.settings,
     }
 }
 
@@ -75,6 +78,10 @@ pub fn library_bounds(min_width: Pixels, min_height: Pixels) -> Option<Bounds<Pi
 
 pub fn pdf_bounds(min_width: Pixels, min_height: Pixels) -> Option<Bounds<Pixels>> {
     bounds(frame(Kind::Pdf), min_width, min_height)
+}
+
+pub fn settings_bounds(min_width: Pixels, min_height: Pixels) -> Option<Bounds<Pixels>> {
+    bounds(frame(Kind::Settings), min_width, min_height)
 }
 
 fn bounds(stored: Option<Frame>, min_width: Pixels, min_height: Pixels) -> Option<Bounds<Pixels>> {
@@ -98,6 +105,10 @@ pub fn remember_pdf(window: &mut Window) {
     remember(Kind::Pdf, window);
 }
 
+pub fn remember_settings(window: &mut Window) {
+    remember(Kind::Settings, window);
+}
+
 fn remember(kind: Kind, window: &mut Window) {
     let WindowBounds::Windowed(bounds) = window.window_bounds() else {
         return;
@@ -115,6 +126,7 @@ fn remember(kind: Kind, window: &mut Window) {
     match kind {
         Kind::Library => store.library = Some(frame),
         Kind::Pdf => store.pdf = Some(frame),
+        Kind::Settings => store.settings = Some(frame),
     }
     save(&store);
 }
