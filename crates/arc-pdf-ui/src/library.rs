@@ -10,7 +10,6 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use crate::i18n::tr;
 use crate::pdf_window::PdfWindow;
@@ -19,33 +18,12 @@ use crate::thumbnails::{self, ThumbnailKey, ThumbnailKind};
 use crate::window_state;
 const LIBRARY_GRID_COLUMNS: usize = 4;
 
-struct LibraryTooltip {
-    label: SharedString,
-}
-
-impl Render for LibraryTooltip {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(px(8.))
-            .py(px(4.))
-            .rounded(px(6.))
-            .bg(rgb(0x2C2C2E))
-            .text_color(rgb(0xFFFFFF))
-            .text_size(px(12.))
-            .child(self.label.clone())
-    }
-}
-
-fn with_tooltip(button: Stateful<Div>, label: impl Into<SharedString>) -> Stateful<Div> {
-    let label: SharedString = label.into();
-    button
-        .tooltip_show_delay(Duration::ZERO)
-        .tooltip(move |_, cx| {
-            cx.new(|_| LibraryTooltip {
-                label: label.clone(),
-            })
-            .into()
-        })
+fn with_tooltip(
+    button: Stateful<Div>,
+    label: &'static str,
+    shortcut: Option<&str>,
+) -> Stateful<Div> {
+    crate::tooltip::tip(button, crate::tooltip::tip_label(label, shortcut))
 }
 
 use crate::style::{
@@ -505,6 +483,7 @@ impl LibraryWindow {
                             .text_color(Hsla::from(fg))
                             .on_click(cx.listener(Self::toggle_sidebar)),
                         "Toggle Sidebar",
+                        Some("⌘ + ⌥ + B"),
                     )),
             )
             .child(
@@ -550,6 +529,7 @@ impl LibraryWindow {
                         .text_color(icon_color)
                         .on_click(cx.listener(Self::toggle_sidebar)),
                     "Toggle Sidebar",
+                    Some("⌘ + ⌥ + B"),
                 ))
             })
             .child(
@@ -566,6 +546,7 @@ impl LibraryWindow {
                     .text_color(icon_color)
                     .on_click(cx.listener(Self::open_pdf)),
                 "Open File",
+                Some("⌘ + O"),
             ))
             .child(
                 div()
@@ -576,6 +557,7 @@ impl LibraryWindow {
                             .text_color(icon_color)
                             .on_click(cx.listener(Self::toggle_sort_menu)),
                         "Sort",
+                        None,
                     ))
                     .when(self.sort_menu_open, |d| {
                         d.child(deferred(
@@ -640,6 +622,7 @@ impl LibraryWindow {
                     .text_color(icon_color)
                     .on_click(cx.listener(Self::toggle_style)),
                 "Switch View",
+                None,
             ))
             .child(
                 div()

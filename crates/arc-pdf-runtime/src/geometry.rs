@@ -7,8 +7,9 @@
 use arc_pdf_core::{Rect, Size};
 use arc_pdf_render::Viewport;
 
-/// Vertical gap between pages (Swift production `DocumentView.lineSpacing`).
-pub const LINE_SPACING_PT: f32 = 4.0;
+/// Vertical gap between pages. Swift `DocumentView.lineSpacing` defaults to
+/// 4pt; the Rust reader uses a wider gap for clearer separation at any zoom.
+pub const LINE_SPACING_PT: f32 = 8.0;
 /// Horizontal page margin.
 pub const PAGE_MARGIN_PT: f32 = 2.0;
 /// Bottom toolbar clearance supplied by PDFViewController.

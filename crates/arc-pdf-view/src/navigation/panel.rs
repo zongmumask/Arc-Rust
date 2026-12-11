@@ -22,7 +22,6 @@ const NAV_SEARCH_SVG: &[u8] = include_bytes!("../../../../assets/svg/nav_search.
 
 /// Theme tokens mirrored from Arc-macOS FPDFLightTheme / FPDFDarkTheme.
 pub(crate) struct NavColors {
-    pub(crate) bg: gpui::Hsla,
     pub(crate) segmented_bg: gpui::Hsla,
     pub(crate) indicator: gpui::Hsla,
     pub(crate) border: gpui::Hsla,
@@ -38,7 +37,6 @@ impl NavColors {
         let rgb = |v: u32| -> gpui::Hsla { gpui::rgb(v).into() };
         if dark {
             Self {
-                bg: rgb(0x282828),
                 segmented_bg: rgb(0x323232),
                 indicator: gpui::hsla(0., 0., 1., 0.15),
                 border: rgb(0x434343),
@@ -50,7 +48,6 @@ impl NavColors {
             }
         } else {
             Self {
-                bg: rgb(0xE9E9E9),
                 segmented_bg: rgb(0xEFEFEF),
                 indicator: rgb(0xFFFFFF),
                 border: rgb(0xC9CDD4),
@@ -273,16 +270,26 @@ impl NavigationPanelState {
         cx.notify();
     }
 
-    fn render_panel_content(&mut self, cx: &mut Context<Self>, width: Pixels, colors: &NavColors) -> AnyElement {
+    fn render_panel_content(
+        &mut self,
+        cx: &mut Context<Self>,
+        width: Pixels,
+        viewport_height: Pixels,
+        colors: &NavColors,
+    ) -> AnyElement {
         match self.selected {
             NavigationPanel::Thumbnail => {
                 let width = (width.as_f32() - 20.0).max(40.0);
                 let rows = (0..self.page_count)
                     .map(|i| self.render_thumbnail_row(i, width, cx, colors))
                     .collect::<Vec<_>>();
+                // Pin the scroll viewport's height so GPUI computes a positive
+                // max_offset from the overflowing rows (same fix as PdfView).
+                let list_height = (viewport_height.as_f32() - 58.0).max(80.0);
                 div()
                     .id("thumbnail-list")
-                    .size_full()
+                    .w_full()
+                    .h(px(list_height))
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
                     .p(px(10.))
@@ -448,6 +455,7 @@ impl Focusable for NavigationPanelState {
 impl Render for NavigationPanelState {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = self.sidebar_width;
+        let viewport_height = window.viewport_size().height;
         let colors = NavColors::new(matches!(
             window.appearance(),
             gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
@@ -477,7 +485,9 @@ impl Render for NavigationPanelState {
             .size_full()
             .flex()
             .flex_col()
-            .bg(colors.bg)
+            // Transparent: the window paints native glass underneath, as in
+            // the Library sidebar. No painted background under the tabs.
+            .bg(gpui::hsla(0., 0., 0., 0.))
             .child(
                 div()
                     .relative()
@@ -531,7 +541,7 @@ impl Render for NavigationPanelState {
                 div()
                     .flex_1()
                     .min_h(px(0.))
-                    .child(self.render_panel_content(cx, width, &colors)),
+                    .child(self.render_panel_content(cx, width, viewport_height, &colors)),
             )
             .child(if tab_animating {
                 gpui::canvas(|_, _, _| {}, |_, _, window, _| window.request_animation_frame())

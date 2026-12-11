@@ -54,10 +54,10 @@ use arc_pdf_runtime::{
     RenderScope,
 };
 use gpui::{
-    canvas, div, point, px, size, App, AppContext, BlendMode, Bounds, ClickEvent, Context, Corners,
-    CursorStyle, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton,
-    MouseMoveEvent, ParentElement, Pixels, PinchEvent, Render, ScrollDelta, ScrollEvent,
-    ScrollHandle, StatefulInteractiveElement, Styled, Task, Window,
+    canvas, div, fill, hsla, point, px, size, App, AppContext, BlendMode, Bounds, BoxShadow,
+    ClickEvent, Context, Corners, CursorStyle, Entity, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, MouseButton, MouseMoveEvent, ParentElement, Pixels, PinchEvent, Render,
+    ScrollDelta, ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled, Task, Window,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -241,15 +241,16 @@ impl PdfView {
             selection_tint: Arc::new(gpui::RenderImage::new([image::Frame::new({
                 // A large solid tile avoids atlas edge sampling bleeding dark
                 // padding into the highlighted rect when a 1x1 image is
-                // stretched (visible as darker red on the left/right edges).
+                // stretched. Colour matches Arc-macOS `TextHighlightsView`:
+                // NSColor(rgb: 0xa8d2fd), opaque.
                 const SIZE: u32 = 256;
                 let mut raw = vec![0u8; (SIZE * SIZE * 4) as usize];
                 for pixel in raw.chunks_exact_mut(4) {
-                    // GPUI atlas byte order is BGRA: pure red.
-                    pixel[0] = 0x00;
-                    pixel[1] = 0x00;
-                    pixel[2] = 0xff;
-                    pixel[3] = 0xff;
+                    // GPUI atlas byte order is BGRA: #A8D2FD, alpha 255.
+                    pixel[0] = 0xfd; // B
+                    pixel[1] = 0xd2; // G
+                    pixel[2] = 0xa8; // R
+                    pixel[3] = 0xff; // A
                 }
                 image::RgbaImage::from_raw(SIZE, SIZE, raw).expect("selection tint buffer")
             })])),
@@ -532,6 +533,11 @@ impl PdfView {
         self.scroll_handle
             .set_offset(point(px(0.), px(-scroll_pt * self.zoom)));
         cx.notify();
+    }
+
+    /// The scroll handle of the PDF viewport, used by the overlay scrollbar.
+    pub fn scroll_handle(&self) -> &gpui::ScrollHandle {
+        &self.scroll_handle
     }
 
     pub fn page_count(&self) -> usize {
@@ -1393,6 +1399,11 @@ impl PdfView {
     ) -> PaintState {
         let zoom = self.zoom;
         let inset = self.horizontal_inset();
+        let all_page_bounds: Vec<Bounds<gpui::Pixels>> = self
+            .frames
+            .iter()
+            .map(|frame| page_bounds(frame, zoom, inset))
+            .collect();
         let mut previews = Vec::new();
         let mut tiles = Vec::new();
         let mut annotations = Vec::new();
@@ -1493,6 +1504,7 @@ impl PdfView {
         }
         draft.extend(self.text_edit_paint_paths());
         PaintState {
+            page_bounds: all_page_bounds,
             previews,
             tiles,
             annotations,
@@ -1767,6 +1779,36 @@ impl PdfView {
                             state.previews.len(),
                             state.tiles.len()
                         );
+                        // PageView background + drop shadow (Arc-macOS
+                        // PageView.swift: white/black by render theme, shadow
+                        // opacity 0.15, offset (0,-2), radius 4; no corner
+                        // radius). Painted before page content so the PDF
+                        // bitmap sits on top of the white/black background.
+                        let page_dark = matches!(
+                            window.appearance(),
+                            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+                        );
+                        let page_bg = if page_dark {
+                            hsla(0., 0., 0., 1.)
+                        } else {
+                            hsla(0., 0., 1., 1.)
+                        };
+                        let page_shadow = BoxShadow {
+                            color: hsla(0., 0., 0., 0.15),
+                            offset: point(px(0.), px(-2.)),
+                            blur_radius: px(4.),
+                            spread_radius: px(0.),
+                            inset: false,
+                        };
+                        for page in &state.page_bounds {
+                            let target = *page + bounds.origin;
+                            window.paint_drop_shadows(
+                                target,
+                                Corners::default(),
+                                std::slice::from_ref(&page_shadow),
+                            );
+                            window.paint_quad(fill(target, page_bg));
+                        }
                         // Paint the low-res full-page preview first, then the
                         // high-res tiles on top (Swift PageView layer order).
                         for (target, image) in &state.previews {
@@ -1799,12 +1841,11 @@ impl PdfView {
                                 );
                             }
                         }
-                        // Transient selection highlight sits above page
-                        // content and below annotations (§5.7), using the
-                        // same multiply compositing as markup APs.
-                        // 1x1 opaque blue stretched over each line box.
-                        // GPUI honours element_blend_mode only for painted
-                        // images, so a Multiply path would just cover glyphs.
+                        // Text selection: Arc-macOS `TextHighlightsView` uses
+                        // opaque #A8D2FD. The Swift view sits *below* the
+                        // transparent PDF page layer; here the page is an
+                        // opaque bitmap painted above, so the same colour is
+                        // composited with Multiply to keep glyphs legible.
                         for rect in &state.selections {
                             let target = *rect + bounds.origin;
                             if !target.intersects(&bounds) {
@@ -1870,6 +1911,8 @@ impl PdfView {
 }
 
 struct PaintState {
+    /// Each page's frame, for the white/black page background and drop shadow.
+    page_bounds: Vec<Bounds<gpui::Pixels>>,
     previews: Vec<(Bounds<gpui::Pixels>, std::sync::Arc<gpui::RenderImage>)>,
     tiles: Vec<(Bounds<gpui::Pixels>, std::sync::Arc<gpui::RenderImage>)>,
     annotations: Vec<(Bounds<gpui::Pixels>, std::sync::Arc<gpui::RenderImage>, bool)>,
