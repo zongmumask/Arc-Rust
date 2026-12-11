@@ -68,7 +68,7 @@ use crate::fillsign_toolbar::{FillSignToolSelected, FillSignToolbar};
 use crate::markup_toolbar::{
     MarkupStampSelected, MarkupTool, MarkupToolSelected, MarkupToolbar,
 };
-use crate::text_markup_panel::{MarkupRequested, TextMarkupPanel};
+use crate::text_markup_panel::{LookupRequested, MarkupRequested, TextMarkupPanel, TranslateRequested};
 use crate::window_state;
 use arc_pdf_view::{
     AnnotationEdited, AnnotationSelected, EditActionRequested, EditPhase,
@@ -282,6 +282,8 @@ const SIDEBAR_ANIM_DURATION: Duration = Duration::from_millis(180);
 pub struct PdfWindow {
     path: PathBuf,
     sidebar_open: bool,
+    /// Native glass behind the sidebar, matching the Library window.
+    sidebar_glass: crate::platform::NativeSidebarGlass,
     sidebar_anim: Option<SidebarAnimation>,
     /// Width remembered so collapsing then expanding restores the same size.
     sidebar_restored_width: Pixels,
@@ -312,6 +314,8 @@ pub struct PdfWindow {
     /// Right-click context menu: `None` means closed, `Some` stores its
     /// window position and the text under the selection at open time.
     context_menu: Option<(gpui::Point<Pixels>, crate::context_menu::ContextMenuState)>,
+    /// Overlay scrollbar for the PDF viewport (quiet-md style).
+    scrollbar: Option<crate::scrollbar::ScrollBar>,
     /// Last selection text, mirrored from `SelectionChanged` for the menu.
     selection_text: Option<SharedString>,
     selected_annotation: Option<arc_pdf_view::AnnotationSelection>,
@@ -452,11 +456,16 @@ impl PdfWindow {
         })
         .detach();
         cx.subscribe(&reader, |this, _, event: &SelectionChanged, cx| {
-            // `SelectionChanged` also fires during a drag. Only update the
-            // floating panel here; markup creation waits for `SelectionCommitted`.
-            this.markup_panel.update(cx, |panel, cx| {
-                panel.update_selection(event.selection.clone(), event.bounds, cx);
-            });
+            // `SelectionChanged` also fires during a drag: keep the anchor up
+            // to date but do not reveal the panel until mouse up commits it.
+            if event.selection.is_none() {
+                this.markup_panel
+                    .update(cx, |panel, cx| panel.dismiss(cx));
+            } else {
+                this.markup_panel.update(cx, |panel, cx| {
+                    panel.update_selection(event.selection.clone(), event.bounds, cx);
+                });
+            }
             this.selection_text = event
                 .selection
                 .as_ref()
@@ -467,14 +476,15 @@ impl PdfWindow {
         cx.subscribe(&reader, |this, _, event: &SelectionCommitted, cx| {
             // Swift `showSelectionPanelIfNeeded`: markupMode present means
             // create the annotation directly, no floating panel.
-            let Some(style) = this.markup_style else {
+            if let Some(style) = this.markup_style {
+                this.reader.update(cx, |reader, cx| {
+                    reader.create_markup(&event.selection, style, cx)
+                });
+                this.refresh_history_status(cx);
+                this.reader.update(cx, |reader, cx| reader.clear_selection(cx));
                 return;
-            };
-            this.reader.update(cx, |reader, cx| {
-                reader.create_markup(&event.selection, style, cx)
-            });
-            this.refresh_history_status(cx);
-            this.reader.update(cx, |reader, cx| reader.clear_selection(cx));
+            }
+            this.markup_panel.update(cx, |panel, cx| panel.commit(cx));
         })
         .detach();
         cx.subscribe(&markup_toolbar, |this, _, event: &MarkupToolSelected, cx| {
@@ -501,6 +511,14 @@ impl PdfWindow {
             this.refresh_history_status(cx);
         })
         .detach();
+        cx.subscribe(&markup_panel, |_, _, event: &LookupRequested, _cx| {
+            crate::platform::native_lookup(&event.text);
+        })
+        .detach();
+        cx.subscribe(&markup_panel, |_, _, event: &TranslateRequested, _cx| {
+            crate::platform::native_translate(&event.text);
+        })
+        .detach();
         reader.update(cx, |reader, cx| reader.observe_navigation(&navigation, cx));
         navigation.update(cx, |nav, cx| nav.observe_pdf_view(&reader, cx));
         let navigation_weak = navigation.downgrade();
@@ -523,6 +541,7 @@ impl PdfWindow {
         Self {
             path,
             sidebar_open,
+            sidebar_glass: Default::default(),
             sidebar_anim: None,
             sidebar_restored_width: px(sidebar_width_pt),
             inspector_open: false,
@@ -547,6 +566,7 @@ impl PdfWindow {
             save_status: SaveStatus::Idle,
             title_menu_open: false,
             context_menu: None,
+            scrollbar: None,
             selection_text: None,
             selected_annotation: None,
             text_session: None,
@@ -3127,12 +3147,12 @@ impl PdfWindow {
             .pr(px(10.))
             .child(div().flex_1())
             .child(
-                toolbar_icon_button("pdf-sidebar-collapse", PDF_SIDEBAR_SVG, dark, icon_color)
+                crate::tooltip::tip(toolbar_icon_button("pdf-sidebar-collapse", PDF_SIDEBAR_SVG, dark, icon_color), crate::tooltip::tip_label("Hide sidebar", Some("⌘ + ⌥ + B")))
                     .no_drag()
                     .on_click(cx.listener(Self::toggle_sidebar)),
             )
             .child(
-                toolbar_icon_button("pdf-ai", PDF_AI_SVG, dark, icon_color)
+                crate::tooltip::tip(toolbar_icon_button("pdf-ai", PDF_AI_SVG, dark, icon_color), crate::tooltip::tip_label("Toggle AI Chat", None))
                     .no_drag()
                     .opacity(0.5),
             )
@@ -3152,7 +3172,6 @@ impl PdfWindow {
             rgb(0x6E6E73).into()
         };
         let border = if dark { rgb(0x3B3B3D) } else { rgb(0xD6D6D8) };
-        let work_mode = self.reader.read(cx).work_mode();
         let title = self
             .path
             .file_name()
@@ -3196,19 +3215,19 @@ impl PdfWindow {
             .text_color(icon_color)
             .when(!self.sidebar_open, |d| {
                 d.child(
-                    toolbar_icon_button("pdf-sidebar-toggle", PDF_SIDEBAR_SVG, dark, icon_color)
+                    crate::tooltip::tip(toolbar_icon_button("pdf-sidebar-toggle", PDF_SIDEBAR_SVG, dark, icon_color), crate::tooltip::tip_label("Toggle Navigator", Some("⌘ + ⌥ + B")))
                         .no_drag()
                         .on_click(cx.listener(Self::toggle_sidebar)),
                 )
                 .child(
-                    toolbar_icon_button("pdf-ai", PDF_AI_SVG, dark, icon_color)
+                    crate::tooltip::tip(toolbar_icon_button("pdf-ai", PDF_AI_SVG, dark, icon_color), crate::tooltip::tip_label("Toggle AI Chat", None))
                         .no_drag()
                         .opacity(0.5),
                 )
                 .child(div().w(px(1.)).h(px(20.)).mx(px(2.)).bg(border))
             })
             .child(
-                toolbar_icon_button("pdf-home", PDF_HOME_SVG, dark, icon_color)
+                crate::tooltip::tip(toolbar_icon_button("pdf-home", PDF_HOME_SVG, dark, icon_color), crate::tooltip::tip_label("Show Library", None))
                     .no_drag()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.close_tools_popover(cx);
@@ -3330,46 +3349,69 @@ impl PdfWindow {
             )
             .child(div().flex_1().min_w_0())
             .child(
-                toolbar_toggle_button(
+                crate::tooltip::tip(toolbar_icon_button("pdf-share", PDF_SHARE_SVG, dark, icon_color), crate::tooltip::tip_label("Share", None))
+                    .no_drag()
+                    .opacity(0.5),
+            )
+    }
+
+
+    /// Work-mode button group, centred on the PDF viewport regardless of the
+    /// sidebar state. Positioned absolutely by `render_chrome`.
+    fn render_workmode_group(
+        &self,
+        dark: bool,
+        border: Rgba,
+        muted: Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let icon_color: Hsla = if dark { rgb(0xE7E7E7).into() } else { rgb(0x1D1D1F).into() };
+        let work_mode = self.reader.read(cx).work_mode();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                crate::tooltip::tip(toolbar_toggle_button(
                     "pdf-markup",
                     PDF_MARKUP_SVG,
                     dark,
                     icon_color,
                     work_mode == WorkMode::Markup,
-                )
+                ), crate::tooltip::tip_label("Comment", None))
                 .no_drag()
                 .on_click(cx.listener(Self::set_markup_tool)),
             )
             .child(
-                toolbar_toggle_button(
+                crate::tooltip::tip(toolbar_toggle_button(
                     "pdf-edit",
                     PDF_EDIT_SVG,
                     dark,
                     icon_color,
                     work_mode == WorkMode::Edit,
-                )
+                ), crate::tooltip::tip_label("Edit PDF content", None))
                 .no_drag()
                 .on_click(cx.listener(Self::set_edit_tool)),
             )
             .child(
-                toolbar_toggle_button(
+                crate::tooltip::tip(toolbar_toggle_button(
                     "pdf-fillsign",
                     PDF_FILLSIGN_SVG,
                     dark,
                     icon_color,
                     work_mode == WorkMode::FillSign,
-                )
+                ), crate::tooltip::tip_label("Fill & Sign", None))
                 .no_drag()
                 .on_click(cx.listener(Self::set_fillsign_tool)),
             )
             .child(
-                toolbar_toggle_button(
+                crate::tooltip::tip(toolbar_toggle_button(
                     "pdf-pages",
                     PDF_PAGES_SVG,
                     dark,
                     icon_color,
                     self.pages_view_active,
-                )
+                ), crate::tooltip::tip_label("Show All Pages", None))
                 .no_drag()
                 .on_click(cx.listener(Self::set_pages_view)),
             )
@@ -3377,13 +3419,13 @@ impl PdfWindow {
                 div()
                     .relative()
                     .child(
-                        toolbar_toggle_button(
+                        crate::tooltip::tip(toolbar_toggle_button(
                             "pdf-tools",
                             PDF_TOOLS_SVG,
                             dark,
                             icon_color,
                             self.tools_popover_open,
-                        )
+                        ), crate::tooltip::tip_label("tools", None))
                         .no_drag()
                         .on_click(cx.listener(Self::toggle_tools)),
                     )
@@ -3402,18 +3444,24 @@ impl PdfWindow {
                         .child(self.render_tools_popover(dark, border, muted, cx))
                     }),
             )
-            .child(div().flex_1().min_w_0())
-            .child(
-                toolbar_icon_button("pdf-share", PDF_SHARE_SVG, dark, icon_color)
-                    .no_drag()
-                    .opacity(0.5),
-            )
+
+            .into_any_element()
     }
 
     /// Full-width titlebar row. The thin line at the sidebar's right edge is
     /// the GPUI equivalent of `NSTrackingSeparatorToolbarItem` (divider 0).
-    fn render_chrome(&self, dark: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let border = if dark { rgb(0x3B3B3D) } else { rgb(0xD6D6D8) };
+    fn render_chrome(
+        &self,
+        dark: bool,
+        center_x: Pixels,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let border: Rgba = if dark { rgb(0x3B3B3D) } else { rgb(0xD6D6D8) };
+        let muted: Hsla = if dark {
+            rgb(0x98989D).into()
+        } else {
+            rgb(0x6E6E73).into()
+        };
         div()
             .h(TOOLBAR_HEIGHT)
             .flex_none()
@@ -3425,6 +3473,15 @@ impl PdfWindow {
             .title_bar()
             .when(self.sidebar_width > px(0.), |d| d.child(self.render_sidebar_header(dark, cx)))
             .child(self.render_toolbar(dark, cx))
+            // Work-mode buttons are centred on the PDF viewport, not the
+            // toolbar: stable whether the sidebar is open or closed.
+            .child(
+                div()
+                    .absolute()
+                    .left(center_x - px(91.))
+                    .top(px(11.))
+                    .child(self.render_workmode_group(dark, border, muted, cx)),
+            )
             .when(self.sidebar_width > px(0.), |d| {
                 d.child(
                     div()
@@ -3464,7 +3521,17 @@ impl Render for PdfWindow {
                 sidebar_animating = true;
             }
         }
+        if self.scrollbar.is_none() {
+            let handle = self.reader.read(cx).scroll_handle().clone();
+            self.scrollbar = Some(crate::scrollbar::ScrollBar::new(handle));
+        }
         let sidebar_width = self.sidebar_width;
+        let glass_dark = matches!(
+            window.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        self.sidebar_glass
+            .sync(sidebar_width.into(), window, glass_dark);
         self.navigation.update(cx, |nav, _| nav.set_sidebar_width(sidebar_width));
         let drag = self.sidebar_drag;
         let sidebar_visible = self.sidebar_width > px(0.);
@@ -3502,6 +3569,7 @@ impl Render for PdfWindow {
             window.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         );
+        let scrollbar_el = self.scrollbar.as_ref().map(|bar| bar.render(dark));
 
         // Register the text-input (IME) handler while a text session is active.
         // Painted first (behind the reader) so it never intercepts clicks; its
@@ -3602,7 +3670,7 @@ impl Render for PdfWindow {
             }))
             .flex()
             .flex_col()
-            .child(self.render_chrome(dark, cx))
+            .child(self.render_chrome(dark, sidebar_width + center_width / 2., cx))
             .child(
                 div()
                     .id("pdf-workspace")
@@ -3618,6 +3686,7 @@ impl Render for PdfWindow {
                             .flex_1()
                             .h_full()
                             .min_w(PDF_CENTER_MIN)
+                            .bg(if dark { rgb(0x1C1C1E) } else { rgb(0xFFFFFF) })
                             .on_mouse_down(
                                 MouseButton::Right,
                                 cx.listener(|this, ev: &MouseDownEvent, _, cx| {
@@ -3651,7 +3720,8 @@ impl Render for PdfWindow {
                     .child(right)
                     .children(self.pages_panel(dark, cx))
                     .children(self.pages_transition_overlay())
-                    .children(self.overlay(window, cx)),
+                    .children(self.overlay(window, cx))
+                    .children(scrollbar_el),
             )
             .child(if self.sidebar_open && drag != Some(PaneDrag::Inspector) {
                 self.resize_strip(PaneDrag::Sidebar, dark, cx).into_any_element()

@@ -55,6 +55,11 @@ pub fn tr(key: &'static str) -> Cow<'static, str> {
     lookup(key, LANGUAGE.get_or_init(preferred_language))
 }
 
+/// Current normalized language tag (e.g. `en`, `zh-Hans`).
+pub fn language() -> &'static str {
+    LANGUAGE.get_or_init(preferred_language)
+}
+
 fn lookup(key: &'static str, language: &str) -> Cow<'static, str> {
     index()
         .get(key)

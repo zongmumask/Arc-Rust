@@ -15,11 +15,13 @@ mod menu;
 mod pdf_window;
 mod platform;
 mod recents;
+mod scrollbar;
 mod settings;
 mod settings_window;
 mod style;
 mod text_markup_panel;
 mod thumbnails;
+mod tooltip;
 mod window_state;
 
 pub const APP_NAME: &str = "Arc PDF";
