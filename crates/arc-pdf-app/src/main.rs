@@ -1,6 +1,6 @@
 mod logger;
 
-use arc_pdf_ui::{pdf_window_options, CancelTool, PdfWindow, Redo, Save, Undo};
+use arc_pdf_ui::{CancelTool, Redo, Save, Undo};
 use gpui::*;
 use std::path::PathBuf;
 
@@ -43,8 +43,7 @@ fn main() {
             KeyBinding::new("escape", CancelTool, Some("pdf")),
         ]);
     if let Some(path) = initial_pdf.clone() {
-            arc_pdf_ui::record_recent_document(&path);
-            open_pdf_window(path, cx);
+            arc_pdf_ui::open_pdf_window_from_menu(path, cx);
         } else {
             open_library(cx);
         }
@@ -53,14 +52,4 @@ fn main() {
 
 fn open_library(cx: &mut App) {
     arc_pdf_ui::open_library_window(cx);
-}
-
-fn open_pdf_window(path: PathBuf, cx: &mut App) {
-    let options = pdf_window_options(cx);
-    cx.open_window(options, |window, cx| {
-        let view = cx.new(|cx| PdfWindow::new(path.clone(), cx));
-        view.update(cx, |view, cx| view.observe_window_bounds(window, cx));
-        view
-    })
-    .unwrap();
 }

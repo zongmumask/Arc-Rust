@@ -9,6 +9,13 @@ use crate::pdf_window::{
     Redo, Save, Undo,
 };
 use gpui::{App, Menu, MenuItem, OsAction};
+use crate::settings_window::SettingsWindow;
+use std::path::PathBuf;
+
+/// Action carrying a path for `File ▸ Open Recent` entries.
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(no_json)]
+pub struct OpenRecentPath(pub PathBuf);
 
 // Menu-only actions. Those without a backend yet are registered as no-ops
 // (entry points first, per the migration plan).
@@ -107,10 +114,26 @@ fn menu_bar() -> Vec<Menu> {
                 MenuItem::action("Close Tab Page", CloseTab),
                 MenuItem::separator(),
                 MenuItem::action("Open…", OpenDocument),
-                MenuItem::submenu(menu(
-                    "Open Recent",
-                    vec![MenuItem::action("Clear Menu", ClearRecent)],
-                )),
+                MenuItem::submenu(menu("Open Recent", {
+                    let mut items: Vec<MenuItem> = crate::recents::load()
+                        .into_iter()
+                        .take(10)
+                        .filter(|entry| entry.path.exists())
+                        .map(|entry| {
+                            let label = entry
+                                .path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| entry.path.to_string_lossy().into_owned());
+                            MenuItem::action(label, OpenRecentPath(entry.path))
+                        })
+                        .collect();
+                    if !items.is_empty() {
+                        items.push(MenuItem::separator());
+                    }
+                    items.push(MenuItem::action("Clear Menu", ClearRecent));
+                    items
+                })),
                 MenuItem::separator(),
                 MenuItem::action("Save…", Save),
                 MenuItem::action("Save As…", SaveAs),
@@ -255,10 +278,13 @@ pub fn bind_global_actions(cx: &mut App) {
 
     // Entry points without a backend yet: no-op handlers keep GPUI from
     // logging "unhandled action" and let the menu items stay clickable.
-    cx.on_action(|_: &About, _| {});
-    cx.on_action(|_: &Preferences, _| {});
-    cx.on_action(|_: &OpenRecent, _| {});
-    cx.on_action(|_: &ClearRecent, _| {});
+    cx.on_action(|_: &About, cx| crate::about::AboutWindow::open(cx));
+    cx.on_action(|_: &Preferences, cx| SettingsWindow::open(cx));
+    cx.on_action(|_: &OpenRecent, cx| crate::open_library_window(cx));
+    cx.on_action(|_: &ClearRecent, _| crate::recents::clear());
+    cx.on_action(|action: &OpenRecentPath, cx| {
+        crate::open_pdf_window_from_menu(action.0.clone(), cx);
+    });
     cx.on_action(|_: &SaveAs, _| {});
     cx.on_action(|_: &Print, _| {});
     cx.on_action(|_: &Find, _| {});

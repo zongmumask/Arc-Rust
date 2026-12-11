@@ -1,0 +1,357 @@
+//! Settings window, mirroring ArcPDF-macOS `SettingsWindowController` and
+//! `SettingsSplitViewController`: a two-pane window (sidebar + detail) with
+//! General and AI Provider sections.
+
+use gpui::prelude::*;
+use gpui::*;
+use gpui::AppContext;
+
+use crate::i18n::tr;
+use crate::settings::{self, DefaultPageZoom};
+use crate::window_state;
+
+const SETTINGS_MIN_SIZE: Size<Pixels> = size(px(700.), px(480.));
+const SETTINGS_DEFAULT_SIZE: Size<Pixels> = size(px(1000.), px(660.));
+const SIDEBAR_WIDTH: Pixels = px(220.);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    General,
+    AiProvider,
+}
+
+impl Section {
+    fn title(self) -> String {
+        match self {
+            Self::General => tr("settings.section.general").into_owned(),
+            Self::AiProvider => "AI Provider".to_string(),
+        }
+    }
+}
+
+pub struct SettingsWindow {
+    section: Section,
+    zoom: DefaultPageZoom,
+    observed: bool,
+}
+
+impl SettingsWindow {
+    pub fn open(cx: &mut App) {
+        let bounds = window_state::settings_bounds(SETTINGS_MIN_SIZE.width, SETTINGS_MIN_SIZE.height)
+            .map(WindowBounds::Windowed)
+            .unwrap_or_else(|| WindowBounds::centered(None, SETTINGS_DEFAULT_SIZE, cx));
+        let options = WindowOptions {
+            window_bounds: Some(bounds),
+            window_min_size: Some(SETTINGS_MIN_SIZE),
+            window_background: if cfg!(target_os = "macos") {
+                WindowBackgroundAppearance::Blurred
+            } else {
+                WindowBackgroundAppearance::Opaque
+            },
+            titlebar: Some(TitlebarOptions {
+                title: Some(tr("Preferences…").into_owned().into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(20.), px(14.))),
+            }),
+            ..Default::default()
+        };
+        cx.open_window(options, |_window, cx| {
+            cx.new(|_| Self {
+                section: Section::General,
+                zoom: settings::default_page_zoom(),
+                observed: false,
+            })
+        })
+        .ok();
+    }
+
+    fn set_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.section = section;
+        cx.notify();
+    }
+
+    fn set_zoom(&mut self, zoom: DefaultPageZoom, cx: &mut Context<Self>) {
+        self.zoom = zoom;
+        settings::set_default_page_zoom(zoom);
+        cx.notify();
+    }
+}
+
+impl Render for SettingsWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.observed {
+            self.observed = true;
+            cx.observe_window_bounds(window, |_, window, _| {
+                window_state::remember_settings(window);
+            })
+            .detach();
+        }
+        let appearance = window.appearance();
+        let dark = matches!(
+            appearance,
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        let pane_bg = if dark { rgb(0x1C1C1E) } else { rgb(0xF7F7F7) };
+        let fg = if dark { rgb(0xE7E7E7) } else { rgb(0x1D1D1F) };
+        let muted = if dark { rgb(0x98989D) } else { rgb(0x6E6E73) };
+        let border = if dark { rgb(0x3B3B3D) } else { rgb(0xD6D6D8) };
+        let hover_bg = if dark { rgb(0x2C2C2E) } else { rgb(0xE5E5EA) };
+
+        let sidebar = div()
+            .id("settings-sidebar")
+            .group("settings-sidebar")
+            .relative()
+            .w(SIDEBAR_WIDTH)
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .p(px(12.))
+            .pt(px(40.))
+            .bg(pane_bg)
+            .child(
+                div()
+                    .absolute()
+                    .top(px(0.))
+                    .bottom(px(0.))
+                    .right(px(-7.))
+                    .w(px(15.))
+                    .group("settings-split")
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(0.))
+                            .bottom(px(0.))
+                            .left(px(6.))
+                            .w(px(2.))
+                            .rounded(px(1.))
+                            .group_hover("settings-split", |line| line.bg(rgb(0x0A84FF))),
+                    ),
+            )
+            .child(self.sidebar_row(Section::General, dark, cx))
+            .child(self.sidebar_row(Section::AiProvider, dark, cx));
+
+        let detail = div()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .bg(pane_bg)
+            .child(
+                div()
+                    .h(px(52.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .px(px(20.))
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(fg)
+                    .child(self.section.title()),
+            )
+            .child(div().flex_1().child(match self.section {
+                Section::General => self.render_general(dark, fg, muted, border, hover_bg, cx).into_any_element(),
+                Section::AiProvider => self.render_ai_provider(dark, fg, muted, border, cx).into_any_element(),
+            }));
+
+        div()
+            .id("settings-workspace")
+            .relative()
+            .size_full()
+            .flex()
+            .flex_row()
+            .text_color(fg)
+            .child(sidebar)
+            .child(detail)
+    }
+}
+
+impl SettingsWindow {
+    fn sidebar_row(
+        &self,
+        section: Section,
+        dark: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let selected = self.section == section;
+        let hover_bg = if dark { rgb(0x2C2C2E) } else { rgb(0xE5E5EA) };
+        let fg = if dark { rgb(0xE7E7E7) } else { rgb(0x1D1D1F) };
+        let accent = rgb(0x0A84FF);
+        let id = match section {
+            Section::General => "settings-nav-general",
+            Section::AiProvider => "settings-nav-ai",
+        };
+        div()
+            .id(id)
+            .h(px(32.))
+            .flex()
+            .items_center()
+            .px(px(10.))
+            .gap(px(8.))
+            .rounded(px(6.))
+            .text_color(fg)
+            .when(selected, |d| d.bg(hover_bg))
+            .when(!selected, |d| d.hover(move |s| s.bg(hover_bg)))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.set_section(section, cx);
+            }))
+            .child(
+                div()
+                    .w(px(6.))
+                    .h(px(6.))
+                    .rounded(px(3.))
+                    .bg(if selected { accent } else { rgb(0x00000000) }),
+            )
+            .child(section.title())
+    }
+
+    fn render_general(
+        &self,
+        _dark: bool,
+        fg: Rgba,
+        muted: Rgba,
+        border: Rgba,
+        hover_bg: Rgba,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let default_app_label = tr("settings.general.defaultPdfApp").into_owned();
+        let zoom_label = tr("settings.general.defaultPageZoom").into_owned();
+        let fit_width = tr("Fit Width").into_owned();
+        let fit_page = tr("Fit Page").into_owned();
+
+        div()
+            .p(px(24.))
+            .flex()
+            .flex_col()
+            .gap(px(20.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .py(px(10.))
+                    .border_b_1()
+                    .border_color(border)
+                    .child(div().text_size(px(13.)).text_color(fg).child(default_app_label))
+                    .child(
+                        div()
+                            .id("settings-default-app")
+                            .px(px(10.))
+                            .py(px(6.))
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(border)
+                            .text_size(px(12.))
+                            .text_color(fg)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(hover_bg))
+                            .on_click(cx.listener(|_, _, _, _| {
+                                #[cfg(target_os = "macos")]
+                                crate::platform::native_set_default_pdf_app();
+                            }))
+                            .child(tr("settings.general.setAsDefault").into_owned()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .py(px(10.))
+                    .border_b_1()
+                    .border_color(border)
+                    .child(div().text_size(px(13.)).text_color(fg).child(zoom_label))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(self.zoom_option(DefaultPageZoom::FitWidth, fit_width, fg, border, hover_bg, cx))
+                            .child(self.zoom_option(DefaultPageZoom::FitPage, fit_page, fg, border, hover_bg, cx)),
+                    ),
+            )
+            .child(
+                div()
+                    .mt(px(12.))
+                    .text_size(px(11.))
+                    .text_color(muted)
+                    .child(tr("settings.general.defaultZoomHint").into_owned()),
+            )
+    }
+
+    fn zoom_option(
+        &self,
+        zoom: DefaultPageZoom,
+        label: String,
+        fg: Rgba,
+        border: Rgba,
+        _hover_bg: Rgba,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let selected = self.zoom == zoom;
+        let id: &'static str = match zoom {
+            DefaultPageZoom::FitWidth => "settings-zoom-fit-width",
+            DefaultPageZoom::FitPage => "settings-zoom-fit-page",
+        };
+        div()
+            .id(id)
+            .px(px(12.))
+            .py(px(6.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(border)
+            .bg(if selected { rgb(0x0A84FF) } else { rgb(0x00000000) })
+            .text_color(if selected { rgb(0xFFFFFF) } else { fg })
+            .text_size(px(12.))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.set_zoom(zoom, cx);
+            }))
+            .child(label)
+    }
+
+    fn render_ai_provider(
+        &self,
+        _dark: bool,
+        fg: Rgba,
+        muted: Rgba,
+        border: Rgba,
+        _cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let providers = [
+            "OpenAI",
+            "Anthropic (Claude)",
+            "Google (Gemini)",
+            "DeepSeek",
+            "GLM",
+            "Grok",
+        ];
+        let mut col = div().p(px(24.)).flex().flex_col().gap(px(4.));
+        col = col.child(
+            div()
+                .text_size(px(13.))
+                .text_color(muted)
+                .mb(px(8.))
+                .child("AI Provider configuration is not available in this build yet."),
+        );
+        for name in providers {
+            col = col.child(
+                div()
+                    .h(px(40.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(12.))
+                    .border_b_1()
+                    .border_color(border)
+                    .text_size(px(13.))
+                    .text_color(fg)
+                    .child(name)
+                    .child("›"),
+            );
+        }
+        col
+    }
+}
