@@ -44,4 +44,4 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-open "$APP"
+open "$APP" "$@"

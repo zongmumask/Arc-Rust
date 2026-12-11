@@ -70,6 +70,7 @@ use crate::markup_toolbar::{
     MarkupStampSelected, MarkupTool, MarkupToolSelected, MarkupToolbar,
 };
 use crate::text_markup_panel::{MarkupRequested, TextMarkupPanel};
+use crate::window_state;
 use arc_pdf_view::{
     AnnotationEdited, AnnotationSelected, EditActionRequested, EditPhase,
     FillSignActionRequested, NavigationPanelState, PageFlightSource, PdfView, SelectionChanged,
@@ -339,6 +340,13 @@ pub struct PdfWindow {
 }
 
 impl PdfWindow {
+    pub fn observe_window_bounds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.observe_window_bounds(window, |_, window, _| {
+            window_state::remember_pdf(window);
+        })
+        .detach();
+    }
+
     pub fn new(path: PathBuf, cx: &mut Context<Self>) -> Self {
         let actor = PdfiumActor::spawn(cx, cx.background_executor());
         let navigation = cx.new(|cx| NavigationPanelState::new(actor.clone(), cx));

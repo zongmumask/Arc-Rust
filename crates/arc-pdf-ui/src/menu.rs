@@ -85,7 +85,7 @@ fn menu(name: &str, items: Vec<MenuItem>) -> Menu {
 fn menu_bar() -> Vec<Menu> {
     vec![
         menu(
-            "Arc PDF",
+            crate::APP_NAME,
             vec![
                 MenuItem::action("About Arc PDF", About),
                 MenuItem::separator(),

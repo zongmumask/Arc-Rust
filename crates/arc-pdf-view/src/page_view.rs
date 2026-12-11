@@ -71,8 +71,15 @@ pub struct PageView {
     tiles: HashMap<TileKey, TileImage>,
     tile_guards: HashMap<TileKey, RenderGuard>,
     tile_generations: HashMap<TileKey, ContentGeneration>,
+    /// Last rendered resolution and a small LRU of complete older buckets.
+    /// During a zoom, a complete older bucket stays on screen until the new
+    /// bucket has all visible cells, matching CATiledLayer's visual behaviour.
+    last_bucket: Option<ScaleBucket>,
+    stale_buckets: Vec<ScaleBucket>,
     in_flight_preview: bool,
 }
+
+const MAX_STALE_BUCKETS: usize = 4;
 
 impl PageView {
     pub fn new(index: usize, size_pt: PdfSize, cx: &mut Context<Self>) -> Self {
@@ -87,6 +94,8 @@ impl PageView {
             tiles: HashMap::new(),
             tile_guards: HashMap::new(),
             tile_generations: HashMap::new(),
+            last_bucket: None,
+            stale_buckets: Vec::new(),
             in_flight_preview: false,
         }
     }
@@ -157,6 +166,69 @@ impl PageView {
         }
     }
 
+    fn page_rect(&self) -> Rect {
+        Rect::new(0.0, 0.0, self.size_pt.width, self.size_pt.height)
+    }
+
+    fn has_complete_tiles(
+        &self,
+        local_visible: &Viewport,
+        bucket: ScaleBucket,
+        generation: ContentGeneration,
+    ) -> bool {
+        TileGrid::visible_tiles(self.page_rect(), local_visible)
+            .into_iter()
+            .all(|(coord, _)| {
+                self.tiles.contains_key(&TileKey {
+                    col: coord.col,
+                    row: coord.row,
+                    bucket,
+                    generation,
+                })
+            })
+    }
+
+    fn remember_stale_bucket(
+        &mut self,
+        bucket: ScaleBucket,
+        local_visible: &Viewport,
+        generation: ContentGeneration,
+    ) {
+        if !self.has_complete_tiles(local_visible, bucket, generation) {
+            return;
+        }
+        self.stale_buckets.retain(|saved| *saved != bucket);
+        if self.stale_buckets.len() == MAX_STALE_BUCKETS {
+            self.stale_buckets.remove(0);
+        }
+        self.stale_buckets.push(bucket);
+        log::debug!(
+            "[Render][Zoom] page={} stale bucket {} remembered; buckets={:?}",
+            self.index,
+            bucket.0,
+            self.stale_buckets.iter().map(|b| b.0).collect::<Vec<_>>()
+        );
+    }
+
+    /// Bucket to paint while the current bucket is still incomplete.
+    /// Returns `None` when the current bucket is complete or no complete
+    /// fallback exists.
+    pub fn fallback_bucket(
+        &self,
+        local_visible: &Viewport,
+        current: ScaleBucket,
+        generation: ContentGeneration,
+    ) -> Option<ScaleBucket> {
+        if self.has_complete_tiles(local_visible, current, generation) {
+            return None;
+        }
+        self.stale_buckets
+            .iter()
+            .rev()
+            .copied()
+            .find(|bucket| self.has_complete_tiles(local_visible, *bucket, generation))
+    }
+
     /// Request high-res tiles intersecting the strict visible region.
     /// `local_visible` is in this page's coordinate space (points).
     #[allow(clippy::too_many_arguments)]
@@ -179,6 +251,11 @@ impl PageView {
         let tile_scale = zoom * device_scale;
         let bucket = ScaleBucket::from_scale(tile_scale);
         let scale = bucket.scale();
+        if let Some(old) = self.last_bucket.filter(|old| *old != bucket) {
+            self.remember_stale_bucket(old, &local_visible, generation);
+        }
+        self.stale_buckets.retain(|saved| *saved != bucket);
+        self.last_bucket = Some(bucket);
         let page_rect = Rect::new(0.0, 0.0, self.size_pt.width, self.size_pt.height);
         let page_id = PageId(self.index as u32);
         let candidates = TileGrid::visible_tiles(page_rect, &local_visible);
@@ -246,6 +323,15 @@ impl PageView {
                     cx.update_entity(&this, |page: &mut Self, cx| {
                         page.tile_guards.remove(&key);
                         if let Some(image) = image {
+                            log::debug!(
+                                "[Render][Tile] ready page={} col={} row={} bucket={} scale={} gen={:?}",
+                                page.index,
+                                key.col,
+                                key.row,
+                                key.bucket.0,
+                                scale,
+                                generation
+                            );
                             page.tiles.insert(key, image);
                             page.tile_generations.insert(key, generation);
                         }
@@ -291,6 +377,8 @@ impl PageView {
         self.preview_in_flight_generation = None;
         self.tile_guards.clear();
         self.tile_generations.clear();
+        self.last_bucket = None;
+        self.stale_buckets.clear();
     }
 
     /// Drop cached pixels produced by an older content generation.
@@ -313,6 +401,8 @@ impl PageView {
             self.tile_generations.remove(&key);
             self.tile_guards.remove(&key);
         }
+        self.last_bucket = None;
+        self.stale_buckets.clear();
     }
 }
 
@@ -344,6 +434,8 @@ mod tests {
             tiles: HashMap::new(),
             tile_guards: HashMap::new(),
             tile_generations: HashMap::new(),
+            last_bucket: None,
+            stale_buckets: Vec::new(),
             in_flight_preview: true,
         };
         view.invalidate_generation(ContentGeneration(3));
@@ -366,6 +458,8 @@ mod tests {
             tiles: HashMap::new(),
             tile_guards: HashMap::new(),
             tile_generations: HashMap::new(),
+            last_bucket: None,
+            stale_buckets: Vec::new(),
             in_flight_preview: true,
         };
         view.finish_preview(None, ContentGeneration(3));

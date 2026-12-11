@@ -38,6 +38,46 @@
             },
             "cwd": "${workspaceFolder}",
             "console": "internalConsole"
+        },
+        {
+            "type": "lldb",
+            "request": "launch",
+            "name": "Debug arc-pdf-cli (release)",
+            "cargo": {
+                "args": [
+                    "build",
+                    "--release",
+                    "--bin=arc-pdf-cli",
+                    "--package=arc-pdf-cli"
+                ],
+                "filter": {
+                    "name": "arc-pdf-cli",
+                    "kind": "bin"
+                },
+                "allFeatures": true
+            },
+            "cwd": "${workspaceFolder}",
+            "console": "internalConsole"
+        },
+        {
+            "type": "lldb",
+            "request": "launch",
+            "name": "Debug arc-pdf-app (release)",
+            "cargo": {
+                "args": [
+                    "build",
+                    "--release",
+                    "--bin=arc-pdf-app",
+                    "--package=arc-pdf-app"
+                ],
+                "filter": {
+                    "name": "arc-pdf-app",
+                    "kind": "bin"
+                },
+                "allFeatures": true
+            },
+            "cwd": "${workspaceFolder}",
+            "console": "internalConsole"
         }
     ]
 }

@@ -5,37 +5,70 @@
 
 use gpui::prelude::*;
 use gpui::*;
+use gpui::{InteractiveElement, StatefulInteractiveElement};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::i18n::tr;
 use crate::pdf_window::PdfWindow;
 use crate::recents::RecentEntry;
 use crate::thumbnails::{self, ThumbnailKey, ThumbnailKind};
+use crate::window_state;
+const LIBRARY_GRID_COLUMNS: usize = 4;
+
+struct LibraryTooltip {
+    label: SharedString,
+}
+
+impl Render for LibraryTooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .bg(rgb(0x2C2C2E))
+            .text_color(rgb(0xFFFFFF))
+            .text_size(px(12.))
+            .child(self.label.clone())
+    }
+}
+
+fn with_tooltip(button: Stateful<Div>, label: impl Into<SharedString>) -> Stateful<Div> {
+    let label: SharedString = label.into();
+    button
+        .tooltip_show_delay(Duration::ZERO)
+        .tooltip(move |_, cx| {
+            cx.new(|_| LibraryTooltip {
+                label: label.clone(),
+            })
+            .into()
+        })
+}
+
 use crate::style::{
     small_shadow, toolbar_icon_button, BROWSER_MIN, CARD_GAP, CARD_HEIGHT, CARD_WIDTH,
-    CONTENT_MARGIN, LIBRARY_FOLDER_SVG, LIBRARY_RECENT_SVG, LIBRARY_SEARCH_SVG, LIBRARY_SIDEBAR_SVG,
-    LIBRARY_SORT_SVG, LIBRARY_STARRED_SVG, LIST_BULLET_SVG, MODE_PAGES_SVG, PLACEHOLDER_SVG,
-    SIDEBAR_MAX, SIDEBAR_MIN, SIDEBAR_WIDTH, STAR_FILL_SVG, STAR_SVG, TOOLBAR_HEIGHT,
+    CONTENT_MARGIN, DELETED_FILE_SVG, LIBRARY_FOLDER_SVG, LIBRARY_RECENT_SVG, LIBRARY_SEARCH_SVG, LIBRARY_SIDEBAR_SVG,
+    LIBRARY_SORT_SVG, LIBRARY_STARRED_SVG, LIST_BULLET_SVG, MODE_PAGES_SVG,
+    SIDEBAR_MAX, SIDEBAR_MIN, SIDEBAR_WIDTH, STAR_FILL_SVG, STAR_SVG, TitleBarExt, TOOLBAR_HEIGHT,
     TOOLBAR_ICON_SIZE, TOOLS_BATCH_SVG,
 };
 
 /// Window options for documents: draw the toolbar in the macOS titlebar row,
 /// clear of the traffic lights, just like the library window.
 pub fn pdf_window_options(cx: &App) -> WindowOptions {
+    let bounds = window_state::pdf_bounds(px(800.), px(600.))
+        .map(WindowBounds::Windowed)
+        .unwrap_or_else(|| WindowBounds::centered(None, size(px(1200.), px(800.)), cx));
     #[allow(unused_mut)]
     let mut options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(
-            None,
-            size(px(1200.), px(800.)),
-            cx,
-        )),
+        window_bounds: Some(bounds),
         titlebar: Some(TitlebarOptions {
             // The native title is hidden on macOS; this name is what Windows
             // taskbar and Linux window lists show.
-            title: Some("Arc PDF".into()),
+            title: Some(crate::APP_NAME.into()),
             appears_transparent: true,
             traffic_light_position: Some(point(px(20.), px(14.))),
         }),
@@ -49,11 +82,15 @@ pub fn pdf_window_options(cx: &App) -> WindowOptions {
     options
 }
 
-/// Open the library in its own window. Callers that are about to close the
-/// last PDF window must open this first, otherwise the app's
-/// `on_window_closed` observer reopens it while AppKit is still tearing down.
+/// Open the library in its own window. Callers that replace the last PDF
+/// window open this first so a window remains while the old one tears down.
 pub fn open_library_window(cx: &mut App) {
-    let bounds = WindowBounds::centered(None, crate::LIBRARY_DEFAULT_SIZE, cx);
+    let bounds = window_state::library_bounds(
+        crate::LIBRARY_MIN_SIZE.width,
+        crate::LIBRARY_MIN_SIZE.height,
+    )
+    .map(WindowBounds::Windowed)
+    .unwrap_or_else(|| WindowBounds::centered(None, crate::LIBRARY_DEFAULT_SIZE, cx));
     #[allow(unused_mut)]
     let mut options = WindowOptions {
         window_bounds: Some(bounds),
@@ -64,7 +101,7 @@ pub fn open_library_window(cx: &mut App) {
             WindowBackgroundAppearance::Opaque
         },
         titlebar: Some(TitlebarOptions {
-            title: Some("Arc PDF".into()),
+            title: Some(crate::APP_NAME.into()),
             appears_transparent: true,
             traffic_light_position: Some(point(px(20.), px(14.))),
         }),
@@ -153,6 +190,10 @@ impl LibraryWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let appearance = window.appearance();
         window.observe_window_appearance(|_window, _cx| {}).detach();
+        cx.observe_window_bounds(window, |_, window, _| {
+            window_state::remember_library(window);
+        })
+        .detach();
 
         Self {
             appearance,
@@ -220,13 +261,14 @@ impl LibraryWindow {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 if let Some(path) = paths.into_iter().next() {
                     crate::recents::record(&path);
-                    // Open first: removing the Library window while no
-                    // other window exists would fire the app's
-                    // "last window closed -> reopen library" observer.
+                    // Open first so the app keeps a window while the Library
+                    // window is being closed.
                     cx.update(|app| {
                         let options = pdf_window_options(app);
-                        app.open_window(options, |_window, cx| {
-                            cx.new(|cx| PdfWindow::new(path.clone(), cx))
+                        app.open_window(options, |window, cx| {
+                            let view = cx.new(|cx| PdfWindow::new(path.clone(), cx));
+                            view.update(cx, |view, cx| view.observe_window_bounds(window, cx));
+                            view
                         })
                         .ok();
                     });
@@ -253,8 +295,10 @@ impl LibraryWindow {
             // re-enter AppKit teardown and crash the app.
             let opened = cx.update(|app| {
                 let options = pdf_window_options(app);
-                app.open_window(options, |_window, cx| {
-                    cx.new(|cx| PdfWindow::new(path.clone(), cx))
+                app.open_window(options, |window, cx| {
+                    let view = cx.new(|cx| PdfWindow::new(path.clone(), cx));
+                    view.update(cx, |view, cx| view.observe_window_bounds(window, cx));
+                    view
                 })
                 .is_ok()
             });
@@ -443,13 +487,16 @@ impl LibraryWindow {
                     .flex_none()
                     .flex()
                     .items_center()
+                    .justify_end()
                     .pl(px(92.))
                     .pr(px(10.))
-                    .child(
+                    .child(div().flex_1().title_bar())
+                    .child(with_tooltip(
                         toolbar_icon_button("library-sidebar-collapse", LIBRARY_SIDEBAR_SVG, dark, Hsla::from(fg))
                             .text_color(Hsla::from(fg))
                             .on_click(cx.listener(Self::toggle_sidebar)),
-                    ),
+                        "Toggle Sidebar",
+                    )),
             )
             .child(
                 div()
@@ -486,11 +533,12 @@ impl LibraryWindow {
             .px(px(10.))
             .text_color(fg)
             .when(!self.sidebar_open, |d| {
-                d.child(
+                d.child(with_tooltip(
                     toolbar_icon_button("library-sidebar-toggle", LIBRARY_SIDEBAR_SVG, dark, icon_color)
                         .text_color(icon_color)
                         .on_click(cx.listener(Self::toggle_sidebar)),
-                )
+                    "Toggle Sidebar",
+                ))
             })
             .child(
                 div()
@@ -499,20 +547,22 @@ impl LibraryWindow {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.source.title()),
             )
-            .child(div().flex_1())
-            .child(
+            .child(div().flex_1().title_bar())
+            .child(with_tooltip(
                 toolbar_icon_button("library-open-file", LIBRARY_FOLDER_SVG, dark, icon_color)
                     .text_color(icon_color)
                     .on_click(cx.listener(Self::open_pdf)),
-            )
+                "Open File",
+            ))
             .child(
                 div()
                     .relative()
-                    .child(
+                    .child(with_tooltip(
                         toolbar_icon_button("library-sort", LIBRARY_SORT_SVG, dark, icon_color)
                             .text_color(icon_color)
                             .on_click(cx.listener(Self::toggle_sort_menu)),
-                    )
+                        "Sort",
+                    ))
                     .when(self.sort_menu_open, |d| {
                         d.child(deferred(
                             div()
@@ -570,11 +620,12 @@ impl LibraryWindow {
                         )
                     }),
             )
-            .child(
+            .child(with_tooltip(
                 toolbar_icon_button("library-view-style", view_style_icon, dark, icon_color)
                     .text_color(icon_color)
                     .on_click(cx.listener(Self::toggle_style)),
-            )
+                "Switch View",
+            ))
             .child(
                 div()
                     .id("library-search")
@@ -598,13 +649,20 @@ impl LibraryWindow {
             )
     }
 
-    fn render_card(&self, entry: &RecentEntry, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_card(
+        &self,
+        entry: &RecentEntry,
+        item_w: Pixels,
+        item_h: Pixels,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let dark = self.is_dark();
         let fg = if dark { rgb(0xE7E7E7) } else { rgb(0x1D1D1F) };
         let muted: Hsla = if dark { rgb(0x98989D).into() } else { rgb(0x6E6E73).into() };
-        let surface = if dark { rgb(0x2C2C2E) } else { rgb(0xFFFFFF) };
-        let border = if dark { rgb(0x3B3B3D) } else { rgb(0xD6D6D8) };
         let accent: Hsla = if dark { rgb(0x0A84FF).into() } else { rgb(0x007AFF).into() };
+        let cover_w = px((f32::from(item_w) - 32.0).max(32.0));
+        let cover_h = px((f32::from(item_h) - 68.0).max(32.0));
+        let placeholder_size = px((f32::from(cover_w) * 0.5).max(24.0));
         let name = entry
             .path
             .file_name()
@@ -613,25 +671,31 @@ impl LibraryWindow {
             .to_string();
         let open_path = entry.path.clone();
         let star_path = entry.path.clone();
+        let metadata = std::fs::metadata(&entry.path).ok();
+        let missing = metadata.is_none();
         let thumbnail = self.thumbnail(&entry.path, ThumbnailKind::Gallery, cx);
         let cover: AnyElement = if let Some(image) = thumbnail {
             img(image)
-                .w(px(148.))
-                .h(px(210.))
+                .w(cover_w)
+                .h(cover_h)
                 .object_fit(ObjectFit::Contain)
                 .rounded(px(5.))
                 .into_any_element()
-        } else {
+        } else if missing {
             div()
-                .w(px(148.))
-                .h(px(210.))
+                .w(cover_w)
+                .h(cover_h)
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(Self::icon_tinted(PLACEHOLDER_SVG, muted, px(72.)))
+                .child(Self::icon_tinted(DELETED_FILE_SVG, muted, placeholder_size))
                 .into_any_element()
+        } else {
+            // Thumbnail is still being generated: reserve the space without
+            // showing a placeholder icon.
+            div().w(cover_w).h(cover_h).into_any_element()
         };
-        let size = std::fs::metadata(&entry.path)
+        let size = metadata
             .map(|m| {
                 let bytes = m.len();
                 if bytes >= 1024 * 1024 {
@@ -640,29 +704,25 @@ impl LibraryWindow {
                     format!("{} KB", bytes / 1024)
                 }
             })
-            .unwrap_or_else(|_| tr("Unknow size").into_owned());
+            .unwrap_or_else(|| tr("Unknow size").into_owned());
 
         div()
             .id(ElementId::Name(format!("library-card-{}", open_path.display()).into()))
-            .w(CARD_WIDTH)
-            .h(CARD_HEIGHT)
+            .w(item_w)
+            .h(item_h)
             .flex_none()
             .rounded(px(5.))
-            .bg(surface)
-            .border_1()
-            .border_color(border)
-            .shadow(small_shadow())
             .cursor_pointer()
             .child(
                 div()
-                    .h(px(210.))
+                    .h(cover_h)
                     .mx(px(16.))
                     .mt(px(10.))
                     .child(cover),
             )
             .child(
                 div()
-                    .mt(px(5.))
+                    .mt(px(8.))
                     .mx(px(16.))
                     .text_size(px(14.))
                     .text_color(fg)
@@ -671,7 +731,7 @@ impl LibraryWindow {
             )
             .child(
                 div()
-                    .mt(px(8.))
+                    .mt(px(2.))
                     .mx(px(16.))
                     .flex()
                     .items_center()
@@ -713,7 +773,7 @@ impl LibraryWindow {
             }))
     }
 
-    fn render_browser(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_browser(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dark = self.is_dark();
         let fg = if dark { rgb(0xE7E7E7) } else { rgb(0x1D1D1F) };
         let muted: Hsla = if dark { rgb(0x98989D).into() } else { rgb(0x6E6E73).into() };
@@ -736,14 +796,43 @@ impl LibraryWindow {
                 .child(div().text_size(px(20.)).text_color(fg).child(message))
                 .into_any_element()
         } else if self.style == ViewStyle::Gallery {
-            div()
+            let sidebar = if self.sidebar_open {
+                f32::from(self.sidebar_width)
+            } else {
+                0.0
+            };
+            let browser_width =
+                (f32::from(window.viewport_size().width) - sidebar).max(f32::from(BROWSER_MIN));
+            let margins = 2.0 * f32::from(CONTENT_MARGIN);
+            let gaps = (LIBRARY_GRID_COLUMNS as f32 - 1.0) * f32::from(CARD_GAP);
+            let item_width = px(
+                ((browser_width - margins - gaps) / LIBRARY_GRID_COLUMNS as f32).max(72.0),
+            );
+            // Give the card extra vertical room so the gap between the cover
+            // and the filename stays visible without clipping the metadata row.
+            let item_height = px(
+                f32::from(item_width)
+                    * (f32::from(CARD_HEIGHT) / f32::from(CARD_WIDTH) + 0.1),
+            );
+
+            let mut grid = div()
                 .flex_1()
                 .p(CONTENT_MARGIN)
                 .flex()
-                .flex_wrap()
-                .gap(CARD_GAP)
-                .children(entries.iter().map(|entry| self.render_card(entry, cx)))
-                .into_any_element()
+                .flex_col()
+                .gap(CARD_GAP);
+            for row in entries.chunks(LIBRARY_GRID_COLUMNS) {
+                grid = grid.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(CARD_GAP)
+                        .children(row.iter().map(|entry| {
+                            self.render_card(entry, item_width, item_height, cx)
+                        })),
+                );
+            }
+            grid.into_any_element()
         } else {
             div()
                 .flex_1()
@@ -760,6 +849,8 @@ impl LibraryWindow {
                         .to_string();
                     let open_path = entry.path.clone();
                     let star_path = entry.path.clone();
+                    let metadata = std::fs::metadata(&entry.path).ok();
+                    let missing = metadata.is_none();
                     let thumbnail = self.thumbnail(&entry.path, ThumbnailKind::List, cx);
                     let cover: AnyElement = if let Some(image) = thumbnail {
                         img(image)
@@ -768,10 +859,12 @@ impl LibraryWindow {
                             .object_fit(ObjectFit::Contain)
                             .rounded(px(3.))
                             .into_any_element()
+                    } else if missing {
+                        Self::icon_tinted(DELETED_FILE_SVG, muted, px(40.)).into_any_element()
                     } else {
-                        Self::icon_tinted(PLACEHOLDER_SVG, muted, px(40.)).into_any_element()
+                        div().w(px(40.)).h(px(40.)).into_any_element()
                     };
-                    let size = std::fs::metadata(&entry.path)
+                    let size = metadata
                         .map(|m| {
                             let bytes = m.len();
                             if bytes >= 1024 * 1024 {
@@ -780,7 +873,7 @@ impl LibraryWindow {
                                 format!("{} KB", bytes / 1024)
                             }
                         })
-                        .unwrap_or_else(|_| tr("Unknow size").into_owned());
+                        .unwrap_or_else(|| tr("Unknow size").into_owned());
                     div()
                         .id(ElementId::Name(format!("library-list-{}", open_path.display()).into()))
                         .h(px(56.))
@@ -843,12 +936,16 @@ impl LibraryWindow {
                 .into_any_element()
         };
 
+        let browser_height =
+            (f32::from(window.viewport_size().height) - f32::from(TOOLBAR_HEIGHT)).max(0.0);
         div()
+            .id("library-browser")
             .flex_1()
             .min_w(BROWSER_MIN)
-            .h_full()
+            .h(px(browser_height))
             .flex()
             .flex_col()
+            .overflow_y_scroll()
             .text_color(fg)
             .child(content)
     }
@@ -896,7 +993,7 @@ impl Render for LibraryWindow {
                     .pl(if self.sidebar_open { px(10.) } else { px(92.) })
                     .child(self.render_toolbar(cx)),
             )
-            .child(self.render_browser(cx));
+            .child(self.render_browser(window, cx));
 
         let mut root = div()
             .id("library-workspace")
@@ -940,9 +1037,11 @@ impl Render for LibraryWindow {
         }
 
         if self.sidebar_open {
+            let resize_accent = if dark { rgb(0x0A84FF) } else { rgb(0x007AFF) };
             root = root.child(
                 div()
                     .id("library-sidebar-resize")
+                    .group("library-sidebar-resize")
                     .absolute()
                     .top(px(0.))
                     .bottom(px(0.))
@@ -954,11 +1053,12 @@ impl Render for LibraryWindow {
                             .absolute()
                             .top(px(0.))
                             .bottom(px(0.))
-                            .left(px(6.))
-                            .w(px(1.))
-                            .bg(if dark { rgb(0x3B3B3D) } else { rgb(0xD6D6D8) })
-                            .when(self.sidebar_drag, |line| {
-                                line.bg(if dark { rgb(0x0A84FF) } else { rgb(0x007AFF) })
+                            .left(px(5.))
+                            .w(px(2.))
+                            .rounded(px(1.))
+                            .when(self.sidebar_drag, |line| line.bg(resize_accent))
+                            .group_hover("library-sidebar-resize", move |line| {
+                                line.bg(resize_accent)
                             }),
                     )
                     .on_mouse_down(

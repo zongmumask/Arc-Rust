@@ -14,6 +14,9 @@ mod recents;
 mod style;
 mod text_markup_panel;
 mod thumbnails;
+mod window_state;
+
+pub const APP_NAME: &str = "Arc PDF";
 
 #[cfg(target_os = "macos")]
 pub use platform::set_dock_icon;
