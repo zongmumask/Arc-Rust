@@ -56,8 +56,9 @@ use arc_pdf_runtime::{
 use gpui::{
     canvas, div, fill, hsla, point, px, size, App, AppContext, BlendMode, Bounds, BoxShadow,
     ClickEvent, Context, Corners, CursorStyle, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, MouseButton, MouseMoveEvent, ParentElement, Pixels, PinchEvent, Render,
-    ScrollDelta, ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled, Task, Window,
+    IntoElement, MouseButton, MouseMoveEvent, ParentElement, PathBuilder, Pixels, PinchEvent,
+    Render, ScrollDelta, ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled, Task,
+    Window,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -95,6 +96,14 @@ pub struct PageFlightSource {
 #[derive(Clone, Copy, Debug)]
 pub struct AnnotationSelected(pub crate::annotation_layer::AnnotationSelection);
 
+/// Request to show or dismiss the annotation editing panel. `None` means the
+/// current click did not hit an annotation, so the panel should be closed.
+#[derive(Clone, Debug)]
+pub struct AnnotationPanelRequested {
+    pub annotation: Option<arc_pdf_engine::AnnotationSnapshot>,
+    pub bounds: Option<Bounds<Pixels>>,
+}
+
 pub struct PdfView {
     actor: PdfiumActor,
     document_id: DocumentId,
@@ -126,6 +135,9 @@ pub struct PdfView {
     /// In-flight handwritten signature points in page-view coordinates.
     fillsign_points: Vec<Vec2>,
     selected_annotation: Option<crate::annotation_layer::AnnotationSelection>,
+    /// Page-view rect of the selected annotation, used for the dashed outline
+    /// and to recompute the anchored panel bounds while scrolling.
+    selected_annotation_rect: Option<Rect>,
     /// Document-scoped compressed preview cache, shared across all page views
     /// and their lifetimes. Keys encode scale/flags/generation (§5.3).
     preview_cache: PreviewCache,
@@ -212,6 +224,7 @@ impl PdfView {
             pages_view_active: false,
             fillsign_points: Vec::new(),
             selected_annotation: None,
+            selected_annotation_rect: None,
             preview_cache: PreviewCache::new(),
             fallback_buckets: HashMap::new(),
             last_tile_bucket: None,
@@ -316,10 +329,19 @@ impl PdfView {
         preserve_session: bool,
         cx: &mut Context<Self>,
     ) {
-        self.selected_annotation = Some(crate::annotation_layer::AnnotationSelection {
+        let selection = crate::annotation_layer::AnnotationSelection {
             page: PageId(page as u32),
             index,
-        });
+        };
+        self.selected_annotation = Some(selection);
+        self.selected_annotation_rect = self
+            .annotation_snapshots
+            .iter()
+            .find(|snapshot| snapshot.page == selection.page && snapshot.index == selection.index)
+            .and_then(|snapshot| {
+                self.page_size(selection.page.0 as usize)
+                    .map(|size| annotation_view_rect(snapshot.rect, size.height))
+            });
         if !preserve_session {
             // Selecting an annotation clears draft/selection residue before
             // any new tool session is started.
@@ -333,6 +355,114 @@ impl PdfView {
         cx.notify();
     }
 
+    /// Topmost annotation under a canvas position. Markup annotations use
+    /// their quads when available; other subtypes use the annotation rect with
+    /// a small tolerance. Iteration is reversed so the highest PDF z-order wins.
+    pub(crate) fn hit_test_annotation(
+        &self,
+        position: gpui::Point<Pixels>,
+    ) -> Option<arc_pdf_engine::AnnotationSnapshot> {
+        let point = self.page_point_from_window(position)?;
+        let height = self.page_size(point.page)?.height;
+        const TOLERANCE: f32 = 3.0;
+        for snapshot in self.annotation_snapshots.iter().rev() {
+            if snapshot.page.0 as usize != point.page {
+                continue;
+            }
+            let view_rect = annotation_view_rect(snapshot.rect, height);
+            if rect_contains_point(view_rect, point.x, point.y, TOLERANCE) {
+                return Some(snapshot.clone());
+            }
+            if matches!(
+                snapshot.subtype,
+                arc_pdf_engine::AnnotationSubtype::Highlight
+                    | arc_pdf_engine::AnnotationSubtype::Underline
+                    | arc_pdf_engine::AnnotationSubtype::Squiggly
+                    | arc_pdf_engine::AnnotationSubtype::Strikeout
+            ) {
+                for quad in &snapshot.quads {
+                    let xs = [quad[0], quad[2], quad[4], quad[6]];
+                    let ys = [
+                        height - quad[1],
+                        height - quad[3],
+                        height - quad[5],
+                        height - quad[7],
+                    ];
+                    let min_x = xs.iter().copied().fold(f32::INFINITY, f32::min);
+                    let max_x = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                    let min_y = ys.iter().copied().fold(f32::INFINITY, f32::min);
+                    let max_y = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                    if point.x >= min_x - TOLERANCE
+                        && point.x <= max_x + TOLERANCE
+                        && point.y >= min_y - TOLERANCE
+                        && point.y <= max_y + TOLERANCE
+                    {
+                        return Some(snapshot.clone());
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Bounds of a page-view annotation rect in the `pdf-center` coordinate
+    /// space used by anchored panels. Recomputed on every render so panels
+    /// follow scrolling and zooming without a separate event channel.
+    pub fn annotation_bounds_in_view(
+        &self,
+        page: PageId,
+        view_rect: Rect,
+    ) -> Option<Bounds<Pixels>> {
+        let frame = self.frames.get(page.0 as usize)?;
+        let offset = self.scroll_handle.offset();
+        let inset = self.horizontal_inset();
+        Some(Bounds::new(
+            point(
+                px(inset + (frame.rect.origin.x + view_rect.origin.x) * self.zoom + offset.x.as_f32()),
+                px((frame.rect.origin.y + view_rect.origin.y) * self.zoom + offset.y.as_f32()),
+            ),
+            size(
+                px(view_rect.size.width * self.zoom),
+                px(view_rect.size.height * self.zoom),
+            ),
+        ))
+    }
+
+    /// Current anchored bounds for an annotation snapshot. Used by the window
+    /// on each render so the panel follows scrolling and zooming.
+    pub fn annotation_bounds_for_snapshot(
+        &self,
+        snapshot: &arc_pdf_engine::AnnotationSnapshot,
+    ) -> Option<Bounds<Pixels>> {
+        let height = self.page_size(snapshot.page.0 as usize)?.height;
+        self.annotation_bounds_in_view(
+            snapshot.page,
+            annotation_view_rect(snapshot.rect, height),
+        )
+    }
+
+    /// Emit the panel request for the current click. `None` closes any open
+    /// annotation panel, matching macOS `dismissAllSelectionVisuals`.
+    fn emit_annotation_panel(
+        &mut self,
+        annotation: Option<arc_pdf_engine::AnnotationSnapshot>,
+        cx: &mut Context<Self>,
+    ) {
+        let bounds = annotation.as_ref().and_then(|snapshot| {
+            let height = self.page_size(snapshot.page.0 as usize)?.height;
+            self.annotation_bounds_in_view(
+                snapshot.page,
+                annotation_view_rect(snapshot.rect, height),
+            )
+        });
+        cx.emit(AnnotationPanelRequested { annotation, bounds });
+    }
+
+    /// Clear the visual selection without emitting `AnnotationSelected`.
+    fn clear_annotation_selection(&mut self) {
+        self.selected_annotation = None;
+        self.selected_annotation_rect = None;
+    }
 
     /// Request one annotation layer for the current scale. Layer creation is
     /// idempotent: the `(page, index, scale bucket)` key prevents duplicate
@@ -619,6 +749,7 @@ impl PdfView {
     /// rebuild annotation layers, never page content.
     pub fn reload_annotations(&mut self, cx: &mut Context<Self>) {
         self.annotation_layers.clear();
+        self.selected_annotation_rect = None;
         self.annotation_rects.clear();
         self.annotation_vector_layers.clear();
         self.pending_annotations.clear();
@@ -721,6 +852,7 @@ impl PdfView {
         self.fallback_buckets.clear();
         self.last_tile_bucket = None;
         self.annotation_layers.clear();
+        self.selected_annotation_rect = None;
         self.annotation_rects.clear();
         self.annotation_vector_layers.clear();
         self.pending_annotations.clear();
@@ -1482,6 +1614,36 @@ impl PdfView {
                 }
             }
         }
+        let mut annotation_outline = Vec::new();
+        if let (Some(selection), Some(view_rect)) =
+            (self.selected_annotation, self.selected_annotation_rect)
+        {
+            if let Some(frame) = self.frames.get(selection.page.0 as usize) {
+                let x = (frame.rect.origin.x + view_rect.origin.x) * zoom + inset;
+                let y = (frame.rect.origin.y + view_rect.origin.y) * zoom;
+                let w = view_rect.size.width * zoom;
+                let h = view_rect.size.height * zoom;
+                let mut builder = PathBuilder::stroke(px(1.5)).dash_array(&[px(4.), px(3.)]);
+                let start = point(px(x), px(y));
+                builder.move_to(start);
+                builder.line_to(point(px(x + w), px(y)));
+                builder.line_to(point(px(x + w), px(y + h)));
+                builder.line_to(point(px(x), px(y + h)));
+                builder.line_to(start);
+                if let Ok(path) = builder.build() {
+                    annotation_outline.push(crate::annotation_layer::VectorPaintPath {
+                        path,
+                        color: gpui::Rgba {
+                            r: 0.0,
+                            g: 0.48,
+                            b: 1.0,
+                            a: 1.0,
+                        },
+                    });
+                }
+            }
+        }
+
         let mut vectors = Vec::new();
         let scroll_origin = self.scroll_handle.bounds().origin;
         let vector_inset = inset + scroll_origin.x.as_f32();
@@ -1510,6 +1672,7 @@ impl PdfView {
             annotations,
             vectors,
             draft,
+            annotation_outline,
             selections,
             selection_tint: self.selection_tint.clone(),
         }
@@ -1616,6 +1779,27 @@ impl PdfView {
                 cx.listener(|this: &mut Self, event: &gpui::MouseDownEvent, window, cx| {
                     if this.pages_view_active {
                         return;
+                    }
+                    if this.tool_state.mode() == WorkMode::Read
+                        && this.tool_state.tool() == ToolKind::Read
+                    {
+                        // Double-click belongs to text selection; only a
+                        // single click activates the annotation panel.
+                        if event.click_count == 1 {
+                            if let Some(hit) = this.hit_test_annotation(event.position) {
+                                this.select_annotation(
+                                    hit.page.0 as usize,
+                                    hit.index,
+                                    false,
+                                    cx,
+                                );
+                                this.emit_annotation_panel(Some(hit), cx);
+                                cx.stop_propagation();
+                                return;
+                            }
+                        }
+                        this.clear_annotation_selection();
+                        this.emit_annotation_panel(None, cx);
                     }
                     if this.tool_state.mode() == WorkMode::FillSign {
                         if let Some(point) = this.page_point_from_window(event.position) {
@@ -1901,6 +2085,9 @@ impl PdfView {
                         for vector in &state.draft {
                             window.paint_path(vector.path.clone(), vector.color);
                         }
+                        for outline in &state.annotation_outline {
+                            window.paint_path(outline.path.clone(), outline.color);
+                        }
                     },
                 )
                 .w(content_size.width)
@@ -1918,6 +2105,7 @@ struct PaintState {
     annotations: Vec<(Bounds<gpui::Pixels>, std::sync::Arc<gpui::RenderImage>, bool)>,
     vectors: Vec<crate::annotation_layer::VectorPaintPath>,
     draft: Vec<crate::annotation_layer::VectorPaintPath>,
+    annotation_outline: Vec<crate::annotation_layer::VectorPaintPath>,
     selections: Vec<Bounds<gpui::Pixels>>,
     selection_tint: Arc<gpui::RenderImage>,
 }
@@ -1931,6 +2119,13 @@ fn annotation_view_rect(rect: Rect, page_height: f32) -> Rect {
         rect.size.width,
         rect.size.height,
     )
+}
+
+fn rect_contains_point(rect: Rect, x: f32, y: f32, tolerance: f32) -> bool {
+    x >= rect.origin.x - tolerance
+        && x <= rect.origin.x + rect.size.width + tolerance
+        && y >= rect.origin.y - tolerance
+        && y <= rect.origin.y + rect.size.height + tolerance
 }
 
 fn page_bounds(frame: &PageFrame, zoom: f32, inset: f32) -> Bounds<gpui::Pixels> {
@@ -1972,6 +2167,7 @@ fn tile_bounds(frame: &PageFrame, tile: &crate::page_view::TileImage, zoom: f32,
 
 impl gpui::EventEmitter<VisiblePageChanged> for PdfView {}
 impl gpui::EventEmitter<AnnotationSelected> for PdfView {}
+impl gpui::EventEmitter<AnnotationPanelRequested> for PdfView {}
 impl gpui::EventEmitter<SelectionChanged> for PdfView {}
 impl gpui::EventEmitter<SelectionCommitted> for PdfView {}
 impl gpui::EventEmitter<EditActionRequested> for PdfView {}
@@ -2002,5 +2198,14 @@ mod tests {
         assert_eq!(view.origin.y, 62.0);
         assert_eq!(view.size.width, 80.0);
         assert_eq!(view.size.height, 30.0);
+    }
+
+    #[test]
+    fn annotation_hit_test_uses_view_rect_with_tolerance() {
+        let view = Rect::new(10.0, 62.0, 80.0, 30.0);
+        assert!(rect_contains_point(view, 20.0, 70.0, 3.0));
+        assert!(rect_contains_point(view, 8.0, 70.0, 3.0));
+        assert!(!rect_contains_point(view, 6.0, 70.0, 3.0));
+        assert!(!rect_contains_point(view, 20.0, 96.0, 3.0));
     }
 }

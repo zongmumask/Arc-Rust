@@ -35,6 +35,7 @@ impl PdfWindow {
         if self.text_session.is_some() {
             self.end_text_session(cx);
         }
+        self.close_annotation_panel(cx);
         let actor = self.actor.clone();
         self.reader.update(cx, |reader, cx| reader.clear_selection(cx));
         cx.spawn(async move |this, cx| {
@@ -65,6 +66,7 @@ impl PdfWindow {
         if self.text_session.is_some() {
             self.end_text_session(cx);
         }
+        self.close_annotation_panel(cx);
         let actor = self.actor.clone();
         self.reader.update(cx, |reader, cx| reader.clear_selection(cx));
         cx.spawn(async move |this, cx| {

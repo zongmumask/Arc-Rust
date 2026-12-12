@@ -3,7 +3,7 @@
 use super::edit::{EditCommand, EditSnapshot, MarkupEdit};
 use super::guard::RenderGuard;
 use super::types::{ActorError, DocumentInfo, SaveReport, UndoStatus};
-use arc_pdf_core::{AnnotationEdit, PageId, Rect, TextSelection, Vec2};
+use arc_pdf_core::{AnnotationEdit, AnnotationState, PageId, Rect, TextSelection, Vec2};
 use arc_pdf_engine::Raster;
 use futures::channel::oneshot;
 use std::path::PathBuf;
@@ -125,6 +125,13 @@ pub enum Request {
     RemoveAnnotation {
         page: PageId,
         index: usize,
+        reply: Reply<bool>,
+    },
+    /// Write an edited annotation state and register a symmetric undo pair.
+    UpdateAnnotation {
+        page: PageId,
+        index: usize,
+        state: AnnotationState,
         reply: Reply<bool>,
     },
     /// Insert an image content object (Edit mode).

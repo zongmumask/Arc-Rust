@@ -13,7 +13,7 @@ mod text_model;
 mod text_selection;
 mod watermark;
 
-pub use annotation_edit::{AnnotationEdit, AnnotationKind};
+pub use annotation_edit::{AnnotationEdit, AnnotationKind, AnnotationState};
 pub use fill_sign::{FillSignEdit, FillSignTool};
 pub use page_label::{rebasing_page_labels, PageLabelRange, PageLabelStyle};
 pub use page_selection::PageSelection;

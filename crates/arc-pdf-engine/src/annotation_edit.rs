@@ -5,13 +5,15 @@
 //! send-safe snapshot, this module writes the PDFium annotation and a
 //! hand-built appearance stream, and undo/redo replay uses the same snapshot.
 
-use super::{serial, wide, EngineError, Page, Result};
-use arc_pdf_core::{AnnotationEdit, AnnotationKind};
+use super::{markup, serial, wide, Annotation, EngineError, Page, Result};
+use arc_pdf_core::{AnnotationEdit, AnnotationKind, AnnotationState, Rect};
 use arc_pdfium_ext as ext;
 use arc_pdfium_sys as sys;
 use std::os::raw::c_char;
+use std::ptr::NonNull;
 
 const SHAPE_TYPE_KEY: &[u8] = b"QLShapeType\0";
+const SHAPE_TYPE_KEY_NAME: &str = "QLShapeType";
 
 /// Create one drawing annotation and return its index on the page.
 pub fn create_annotation(page: &Page<'_>, edit: &AnnotationEdit) -> Result<usize> {
@@ -136,6 +138,152 @@ pub fn remove_annotation(page: &Page<'_>, index: usize) -> Result<()> {
     Ok(())
 }
 
+/// Snapshot every inspector-editable field of an existing annotation.
+///
+/// Geometry stays in page-view space (top-left origin) so it can be compared
+/// directly with the UI's annotation layer rect. Quad points stay in PDF user
+/// space, matching `FPDFAnnot_GetAttachmentPoints`.
+pub fn annotation_state_at(page: &Page<'_>, index: usize) -> Option<AnnotationState> {
+    let raw = serial::with_pdfium(|| unsafe {
+        sys::FPDFPage_GetAnnot(page.handle.as_ptr(), index as std::os::raw::c_int)
+    });
+    let handle = NonNull::new(raw)?;
+    let annot = Annotation::load(handle);
+    let subtype_raw = serial::with_pdfium(|| unsafe { sys::FPDFAnnot_GetSubtype(raw) }) as i32;
+    let height = page.size().ok()?.height;
+    if height <= 0.0 {
+        return None;
+    }
+
+    let mut pdf_rect = sys::FS_RECTF {
+        left: 0.,
+        bottom: 0.,
+        right: 0.,
+        top: 0.,
+    };
+    if serial::with_pdfium(|| unsafe { sys::FPDFAnnot_GetRect(raw, &mut pdf_rect) }) == 0 {
+        return None;
+    }
+
+    let (color, alpha) = read_color_from_dict(raw, ext::FPDFANNOT_COLORTYPE_FPDFANNOT_COLORTYPE_Color)
+        .unwrap_or(((0.0, 0.0, 0.0), 1.0));
+    let (fill_color, fill_alpha) =
+        match read_color_from_dict(raw, ext::FPDFANNOT_COLORTYPE_FPDFANNOT_COLORTYPE_InteriorColor) {
+            Some((rgb, a)) => (Some(rgb), a),
+            None => (None, 1.0),
+        };
+
+    let quads = (0..annot.quad_count())
+        .filter_map(|quad_index| annot.quad(quad_index))
+        .collect();
+
+    Some(AnnotationState {
+        page: page.id(),
+        index,
+        subtype_raw,
+        rect: Rect::new(
+            pdf_rect.left,
+            height - pdf_rect.top,
+            (pdf_rect.right - pdf_rect.left).max(0.0),
+            (pdf_rect.top - pdf_rect.bottom).max(0.0),
+        ),
+        color,
+        alpha,
+        fill_color,
+        fill_alpha,
+        border_width: read_border_width(raw),
+        contents: annot.string_value("Contents").unwrap_or_default(),
+        title: annot.string_value("Title").unwrap_or_default(),
+        name: annot.string_value("Name").unwrap_or_default(),
+        date_format: annot.string_value("DateFormat").unwrap_or_default(),
+        quads,
+        shape_type: annot.string_value(SHAPE_TYPE_KEY_NAME).unwrap_or_default(),
+    })
+}
+
+/// Write the edited inspector state back without changing the annotation's
+/// identity. Markup subtypes may be converted among 9..=12; every other
+/// subtype is left untouched.
+pub fn update_annotation(page: &Page<'_>, index: usize, state: &AnnotationState) -> Result<()> {
+    let raw = serial::with_pdfium(|| unsafe {
+        sys::FPDFPage_GetAnnot(page.handle.as_ptr(), index as std::os::raw::c_int)
+    });
+    if raw.is_null() {
+        return Err(EngineError::new("annotation not found"));
+    }
+    let before_raw = serial::with_pdfium(|| unsafe { sys::FPDFAnnot_GetSubtype(raw) }) as i32;
+    if is_markup_subtype(before_raw) && is_markup_subtype(state.subtype_raw) {
+        if before_raw != state.subtype_raw {
+            let ok = serial::with_pdfium(|| unsafe {
+                ext::FPDFAnnot_SetSubtype(
+                    raw as ext::FPDF_ANNOTATION,
+                    state.subtype_raw as ext::FPDF_ANNOTATION_SUBTYPE,
+                )
+            });
+            if ok == 0 {
+                return Err(EngineError::new("FPDFAnnot_SetSubtype failed"));
+            }
+        }
+    } else if before_raw != state.subtype_raw {
+        return Err(EngineError::new("annotation subtype cannot be changed"));
+    }
+
+    // FPDFAnnot_SetBorder removes /AP, so remember whether an appearance needs
+    // to be rebuilt before touching the dictionary.
+    let needs_ap = has_appearance(raw);
+    let annot = Annotation::load(NonNull::new(raw).expect("checked non-null annotation"));
+    let to_byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+
+    if let Some((r, g, b)) = state.fill_color {
+        let ok = serial::with_pdfium(|| unsafe {
+            ext::FPDFAnnot_SetColorToDict(
+                raw as ext::FPDF_ANNOTATION,
+                ext::FPDFANNOT_COLORTYPE_FPDFANNOT_COLORTYPE_InteriorColor,
+                to_byte(r),
+                to_byte(g),
+                to_byte(b),
+                to_byte(state.fill_alpha),
+            )
+        });
+        if ok == 0 {
+            return Err(EngineError::new("FPDFAnnot_SetColorToDict failed for /IC"));
+        }
+    }
+    let (r, g, b) = state.color;
+    let ok = serial::with_pdfium(|| unsafe {
+        ext::FPDFAnnot_SetColorToDict(
+            raw as ext::FPDF_ANNOTATION,
+            ext::FPDFANNOT_COLORTYPE_FPDFANNOT_COLORTYPE_Color,
+            to_byte(r),
+            to_byte(g),
+            to_byte(b),
+            to_byte(state.alpha),
+        )
+    });
+    if ok == 0 {
+        return Err(EngineError::new("FPDFAnnot_SetColorToDict failed for /C"));
+    }
+
+    annot.set_string_value("Contents", &state.contents)?;
+    annot.set_string_value("Title", &state.title)?;
+    annot.set_string_value("Name", &state.name)?;
+    annot.set_string_value("DateFormat", &state.date_format)?;
+    annot.set_string_value(SHAPE_TYPE_KEY_NAME, &state.shape_type)?;
+
+    if serial::with_pdfium(|| unsafe {
+        sys::FPDFAnnot_SetBorder(raw, 0.0, 0.0, state.border_width.max(0.0))
+    }) == 0
+    {
+        return Err(EngineError::new("FPDFAnnot_SetBorder failed"));
+    }
+    write_quads(raw, &state.quads)?;
+
+    if needs_ap {
+        regenerate_appearance(page, raw, state)?;
+    }
+    Ok(())
+}
+
 /// Read back enough state to recreate an annotation. Used by the eraser so a
 /// whole drag is one reversible command.
 pub fn annotation_edit_at(page: &Page<'_>, index: usize) -> Option<AnnotationEdit> {
@@ -229,6 +377,189 @@ pub fn annotation_edit_at(page: &Page<'_>, index: usize) -> Option<AnnotationEdi
         line_width,
         contents,
     })
+}
+
+fn is_markup_subtype(raw: i32) -> bool {
+    (9..=12).contains(&raw)
+}
+
+fn read_color_from_dict(
+    annot: sys::FPDF_ANNOTATION,
+    color_type: ext::FPDFANNOT_COLORTYPE,
+) -> Option<((f32, f32, f32), f32)> {
+    let (mut r, mut g, mut b, mut a) = (0u32, 0u32, 0u32, 0u32);
+    let ok = serial::with_pdfium(|| unsafe {
+        ext::FPDFAnnot_GetColorFromDict(
+            annot as ext::FPDF_ANNOTATION,
+            color_type,
+            &mut r,
+            &mut g,
+            &mut b,
+            &mut a,
+        )
+    });
+    (ok != 0).then(|| {
+        (
+            (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0),
+            a as f32 / 255.0,
+        )
+    })
+}
+
+fn read_border_width(annot: sys::FPDF_ANNOTATION) -> f32 {
+    let mut style = ext::FPDFExt_BorderStyle_FPDFExt_BorderStyle_Solid;
+    let mut width = 1.0f32;
+    let mut dash_count = 0i32;
+    let mut line_cap = 1i32;
+    let mut line_join = 1i32;
+    let ok = serial::with_pdfium(|| unsafe {
+        ext::FPDFAnnot_GetBorderStyle(
+            annot as ext::FPDF_ANNOTATION,
+            &mut style,
+            &mut width,
+            std::ptr::null_mut(),
+            &mut dash_count,
+            &mut line_cap,
+            &mut line_join,
+        )
+    });
+    if ok != 0 {
+        return width.max(0.0);
+    }
+    let (mut horizontal, mut vertical, mut fallback) = (0.0f32, 0.0f32, 1.0f32);
+    if serial::with_pdfium(|| unsafe {
+        sys::FPDFAnnot_GetBorder(annot, &mut horizontal, &mut vertical, &mut fallback)
+    }) == 0
+    {
+        1.0
+    } else {
+        fallback.max(0.0)
+    }
+}
+
+fn has_appearance(annot: sys::FPDF_ANNOTATION) -> bool {
+    let mut bbox = ext::FS_RECTF {
+        left: 0.0,
+        bottom: 0.0,
+        right: 0.0,
+        top: 0.0,
+    };
+    serial::with_pdfium(|| unsafe {
+        ext::FPDFAnnot_GetAppearanceBBox(annot as ext::FPDF_ANNOTATION, 0, &mut bbox)
+    }) != 0
+}
+
+fn quad_from_array(values: [f32; 8]) -> ext::FS_QUADPOINTSF {
+    ext::FS_QUADPOINTSF {
+        x1: values[0],
+        y1: values[1],
+        x2: values[2],
+        y2: values[3],
+        x3: values[4],
+        y3: values[5],
+        x4: values[6],
+        y4: values[7],
+    }
+}
+
+fn write_quads(annot: sys::FPDF_ANNOTATION, quads: &[[f32; 8]]) -> Result<()> {
+    if quads.is_empty() {
+        return Ok(());
+    }
+    let ext_annot = annot as ext::FPDF_ANNOTATION;
+    let existing = serial::with_pdfium(|| unsafe { sys::FPDFAnnot_CountAttachmentPoints(annot) });
+    let zero = quad_from_array([0.0; 8]);
+    for _ in existing..quads.len() {
+        if serial::with_pdfium(|| unsafe {
+            ext::FPDFAnnot_AppendAttachmentPoints(ext_annot, &zero)
+        }) == 0
+        {
+            return Err(EngineError::new("FPDFAnnot_AppendAttachmentPoints failed"));
+        }
+    }
+    for (index, values) in quads.iter().enumerate() {
+        let quad = quad_from_array(*values);
+        if serial::with_pdfium(|| unsafe {
+            ext::FPDFAnnot_SetAttachmentPoints(ext_annot, index, &quad)
+        }) == 0
+        {
+            return Err(EngineError::new("FPDFAnnot_SetAttachmentPoints failed"));
+        }
+    }
+    // PDFium has no public "clear quad" API. Collapse surplus quads to a
+    // zero-area point so they cannot affect the rebuilt appearance while the
+    // annotation index remains stable.
+    for index in quads.len()..existing.max(quads.len()) {
+        if serial::with_pdfium(|| unsafe {
+            ext::FPDFAnnot_SetAttachmentPoints(ext_annot, index, &zero)
+        }) == 0
+        {
+            return Err(EngineError::new("FPDFAnnot_SetAttachmentPoints failed"));
+        }
+    }
+    Ok(())
+}
+
+fn view_rect_to_pdf(rect: Rect, height: f32) -> sys::FS_RECTF {
+    sys::FS_RECTF {
+        left: rect.origin.x,
+        bottom: height - (rect.origin.y + rect.size.height),
+        right: rect.origin.x + rect.size.width,
+        top: height - rect.origin.y,
+    }
+}
+
+fn regenerate_appearance(
+    page: &Page<'_>,
+    annot: sys::FPDF_ANNOTATION,
+    state: &AnnotationState,
+) -> Result<()> {
+    if is_markup_subtype(state.subtype_raw) {
+        return markup::regenerate_appearance(annot, state.subtype_raw, state.color, &state.quads);
+    }
+
+    match state.subtype_raw {
+        3 | 13 => {
+            // FreeText/Stamp already know how to regenerate from their
+            // dictionary keys through the extension bridge.
+            if serial::with_pdfium(|| unsafe {
+                ext::FPDFAnnot_GenerateAP(annot as ext::FPDF_ANNOTATION)
+            }) == 0
+            {
+                return Err(EngineError::new("FPDFAnnot_GenerateAP failed"));
+            }
+            Ok(())
+        }
+        1 | 4 | 5 | 6 | 15 => {
+            let mut edit = annotation_edit_at(page, state.index)
+                .ok_or_else(|| EngineError::new("annotation geometry snapshot failed"))?;
+            edit.color = state.color;
+            edit.opacity = state.alpha;
+            edit.line_width = state.border_width;
+            edit.contents = state.contents.clone();
+            let height = page.size()?.height;
+            let pdf_rect = view_rect_to_pdf(edit.rect, height);
+            let stream = appearance_stream(&edit, &pdf_rect, height);
+            set_appearance(annot, &stream, b"Normal\0")
+        }
+        _ => Ok(()),
+    }
+}
+
+fn set_appearance(annot: sys::FPDF_ANNOTATION, stream: &str, blend: &[u8]) -> Result<()> {
+    let value = wide::to_pdfium(stream);
+    let ok = serial::with_pdfium(|| unsafe {
+        ext::FPDFAnnot_SetAppearance(
+            annot as ext::FPDF_ANNOTATION,
+            0,
+            value.as_ptr(),
+            blend.as_ptr() as *const c_char,
+        )
+    });
+    if ok == 0 {
+        return Err(EngineError::new("FPDFAnnot_SetAppearance failed"));
+    }
+    Ok(())
 }
 
 fn read_string(annot: sys::FPDF_ANNOTATION, key: &[u8]) -> String {
@@ -403,5 +734,45 @@ fn appearance_stream(edit: &AnnotationEdit, rect: &sys::FS_RECTF, height: f32) -
             cx + 2.,
             cy
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arc_pdf_core::{MarkupStyle, MarkupSubtype, PageId};
+    use std::path::Path;
+
+    #[test]
+    fn update_annotation_can_convert_markup_subtype_and_color() {
+        let runtime = crate::PdfiumRuntime::init();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/smoke.pdf");
+        let document = runtime.open_document(&fixture).expect("open fixture");
+        let page = document.page(PageId(0)).expect("page");
+        let index = super::super::create_text_markup(
+            &page,
+            MarkupStyle {
+                subtype: MarkupSubtype::Highlight,
+                color: (1.0, 1.0, 0.0),
+            },
+            &[Rect::new(72.0, 640.0, 120.0, 14.0)],
+        )
+        .expect("create markup");
+
+        let mut state = annotation_state_at(&page, index).expect("annotation state");
+        assert_eq!(state.subtype_raw, MarkupSubtype::Highlight.as_raw());
+        state.subtype_raw = MarkupSubtype::Underline.as_raw();
+        state.color = (0.0, 0.0, 1.0);
+        update_annotation(&page, index, &state).expect("update annotation");
+
+        let updated = annotation_state_at(&page, index).expect("updated state");
+        assert_eq!(updated.subtype_raw, MarkupSubtype::Underline.as_raw());
+        assert_eq!(updated.color, (0.0, 0.0, 1.0));
+        assert_eq!(updated.index, index);
+        assert_eq!(
+            document.annotation_snapshots()[index].subtype,
+            crate::AnnotationSubtype::Underline
+        );
     }
 }

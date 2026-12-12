@@ -10,6 +10,7 @@ use super::Page;
 use arc_pdf_core::{MarkupStyle, MarkupSubtype, Rect};
 use arc_pdfium_ext as ext;
 use arc_pdfium_sys as sys;
+use std::os::raw::c_char;
 
 /// Create one markup annotation. `quads` are line boxes in page view space
 /// (top-left origin, PDF points); they are converted to PDF user space here.
@@ -119,6 +120,61 @@ pub fn create_text_markup(page: &Page<'_>, style: MarkupStyle, quads: &[Rect]) -
         return Err(EngineError::new("FPDFPage_GetAnnotIndex failed"));
     }
     Ok(index as usize)
+}
+
+/// Rebuild the normal appearance of an existing markup annotation.
+///
+/// Editing dictionary colour keys is not enough once an AP stream exists:
+/// viewers render the AP, so the stream must be rewritten with the new colour
+/// and current quad points. The blend mode stays `Multiply`, matching newly
+/// created markup annotations.
+pub(crate) fn regenerate_appearance(
+    annot: sys::FPDF_ANNOTATION,
+    subtype_raw: i32,
+    color: (f32, f32, f32),
+    quads: &[[f32; 8]],
+) -> Result<()> {
+    let subtype = match subtype_raw {
+        9 => MarkupSubtype::Highlight,
+        10 => MarkupSubtype::Underline,
+        11 => MarkupSubtype::Squiggly,
+        12 => MarkupSubtype::Strikeout,
+        _ => return Err(EngineError::new("unsupported markup subtype for AP")),
+    };
+    let rects: Vec<(f32, f32, f32, f32)> = quads
+        .iter()
+        .map(|q| {
+            // Quad order from PDFium is top-left, top-right, bottom-left,
+            // bottom-right. Derive a positive-height rectangle for the
+            // appearance builder.
+            let x1 = q[0].min(q[4]);
+            let x2 = q[2].max(q[6]);
+            let top = q[1].max(q[3]);
+            let bottom = q[5].min(q[7]);
+            (x1, bottom, x2, top)
+        })
+        .collect();
+    let ap = appearance_stream(
+        MarkupStyle {
+            subtype,
+            color,
+        },
+        &rects,
+    );
+    let ap_wide = wide::to_pdfium(&ap);
+    let blend = b"Multiply\0";
+    let ok = serial::with_pdfium(|| unsafe {
+        ext::FPDFAnnot_SetAppearance(
+            annot as ext::FPDF_ANNOTATION,
+            0,
+            ap_wide.as_ptr(),
+            blend.as_ptr() as *const c_char,
+        )
+    });
+    if ok == 0 {
+        return Err(EngineError::new("FPDFAnnot_SetAppearance failed"));
+    }
+    Ok(())
 }
 
 /// Remove the annotation at `index`. Used by undo/redo replay.

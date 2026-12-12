@@ -7,8 +7,8 @@ mod history;
 mod tools;
 
 use arc_pdf_core::{
-    AnnotationEdit, AnnotationKind, GlyphInfo, MarkupStyle, MarkupSubtype, PageSelection, Rect,
-    SemanticTextSource, Vec2,
+    AnnotationEdit, AnnotationKind, AnnotationState, GlyphInfo, MarkupStyle, MarkupSubtype,
+    PageSelection, Rect, SemanticTextSource, Vec2,
 };
 
 use crate::style::{
@@ -22,7 +22,6 @@ const PDF_SIDEBAR_MIN: Pixels = px(250.);
 const PDF_SIDEBAR_MAX: Pixels = px(400.);
 const PDF_INSPECTOR_MIN: Pixels = px(250.);
 const PDF_INSPECTOR_MAX: Pixels = px(400.);
-const PDF_INSPECTOR_WIDTH: Pixels = px(250.);
 const PDF_CENTER_MIN: Pixels = px(400.);
 
 // PagesViewController geometry and PagesTransitionCoordinator timings.
@@ -58,6 +57,17 @@ const PAGES_EXTRACT_SVG: &[u8] = include_bytes!("../../../assets/svg/pages_extra
 const PAGES_DELETE_SVG: &[u8] = include_bytes!("../../../assets/svg/pages_delete.svg");
 const PAGES_EXIT_SVG: &[u8] = include_bytes!("../../../assets/svg/pages_exit.svg");
 const PAGES_MORE_SVG: &[u8] = include_bytes!("../../../assets/svg/chevron_forward_2.svg");
+const ANNOT_HIGHLIGHT_SVG: &[u8] = include_bytes!("../../../assets/svg/markup_highlight.svg");
+const ANNOT_UNDERLINE_SVG: &[u8] = include_bytes!("../../../assets/svg/markup_underline.svg");
+const ANNOT_SQUIGGLY_SVG: &[u8] = include_bytes!("../../../assets/svg/markup_squiggly.svg");
+const ANNOT_STRIKEOUT_SVG: &[u8] = include_bytes!("../../../assets/svg/markup_strikeout.svg");
+const ANNOT_NOTE_SVG: &[u8] = include_bytes!("../../../assets/svg/markup_note.svg");
+const ANNOT_LOOKUP_SVG: &[u8] = include_bytes!("../../../assets/svg/lookup.svg");
+const ANNOT_TRANSLATE_SVG: &[u8] = include_bytes!("../../../assets/svg/translate.svg");
+const ANNOT_BORDER_SVG: &[u8] = include_bytes!("../../../assets/svg/panel_border.svg");
+const ANNOT_FILL_SVG: &[u8] = include_bytes!("../../../assets/svg/panel_fill.svg");
+const ANNOT_THICKNESS_SVG: &[u8] = include_bytes!("../../../assets/svg/shape_thickness.svg");
+const ANNOT_DELETE_SVG: &[u8] = include_bytes!("../../../assets/svg/markup_delete.svg");
 const PAGES_ASPECT: f32 = 1.414;
 const PAGES_FLIGHT_DURATION: Duration = Duration::from_millis(300);
 const PAGES_CROSSFADE_DURATION: Duration = Duration::from_millis(80);
@@ -71,7 +81,7 @@ use crate::markup_toolbar::{
 use crate::text_markup_panel::{LookupRequested, MarkupRequested, TextMarkupPanel, TranslateRequested};
 use crate::window_state;
 use arc_pdf_view::{
-    AnnotationEdited, AnnotationSelected, EditActionRequested, EditPhase,
+    AnnotationEdited, AnnotationPanelRequested, AnnotationSelected, EditActionRequested, EditPhase,
     FillSignActionRequested, NavigationPanelState, PageFlightSource, PdfView, SelectionChanged,
     SelectionCommitted, ToolKind, WorkMode,
 };
@@ -104,6 +114,47 @@ actions!(
         MarkupNote,
     ]
 );
+
+/// Live formatting state for the right-side text format inspector.
+/// Mirrors the fields of macOS `TextFormatPanelController` that are not
+/// already stored in `TextModel` (font name/size/spacing live there).
+#[derive(Clone, Debug)]
+struct TextFormatState {
+    alignment: TextAlignment,
+    bold: bool,
+    italic: bool,
+    superscript: bool,
+    subscript: bool,
+    line_spacing: f32,
+    paragraph_after: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TextAlignment { Left, Center, Right, Justify }
+
+impl Default for TextFormatState {
+    fn default() -> Self {
+        Self {
+            alignment: TextAlignment::Left,
+            bold: false,
+            italic: false,
+            superscript: false,
+            subscript: false,
+            line_spacing: 1.0,
+            paragraph_after: 0.0,
+        }
+    }
+}
+
+/// State for the anchored panel opened by clicking an existing annotation.
+/// Mirrors macOS `AnnotationSelectSession` plus the subtype-specific panels.
+#[derive(Clone, Debug)]
+struct AnnotationPanelState {
+    snapshot: arc_pdf_engine::AnnotationSnapshot,
+    bounds: Bounds<Pixels>,
+    note_draft: String,
+    note_editing: bool,
+}
 
 /// Mirrors macOS `PDFSidebarMode` (PDFSidebarPanelController.swift:14-17).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -331,12 +382,15 @@ pub struct PdfWindow {
     /// Last selection text, mirrored from `SelectionChanged` for the menu.
     selection_text: Option<SharedString>,
     selected_annotation: Option<arc_pdf_view::AnnotationSelection>,
+    annotation_panel: Option<AnnotationPanelState>,
     /// Active text-edit session, created from an async `TextModel` snapshot.
     text_session: Option<arc_pdf_view::TextEditSession>,
     /// Session id registered with the actor when the text session began.
     text_session_id: Option<u64>,
     /// Character index returned by the last Edit-text hit test.
     text_caret: usize,
+    /// Live text-format state shown in the inspector when a session is active.
+    text_format: TextFormatState,
     /// IME composing (marked) text. Kept out of the page model until commit;
     /// drawn as a capsule anchored at the caret (phase 4).
     marked_text: Option<String>,
@@ -379,6 +433,186 @@ impl PdfWindow {
         .detach();
     }
 
+    fn open_annotation_panel(
+        &mut self,
+        snapshot: arc_pdf_engine::AnnotationSnapshot,
+        bounds: Option<Bounds<Pixels>>,
+        cx: &mut Context<Self>,
+    ) {
+        let note_draft = snapshot.contents.clone();
+        // Bounds may be missing for a page outside the current viewport; the
+        // panel still opens using a small fallback anchor.
+        let bounds = bounds.unwrap_or_else(|| {
+            Bounds::new(
+                point(px(24.), px(80.)),
+                size(
+                    px(snapshot.rect.size.width.max(24.)),
+                    px(snapshot.rect.size.height.max(24.)),
+                ),
+            )
+        });
+        self.annotation_panel = Some(AnnotationPanelState {
+            snapshot,
+            bounds,
+            note_draft,
+            note_editing: false,
+        });
+        cx.notify();
+    }
+
+    fn close_annotation_panel(&mut self, cx: &mut Context<Self>) {
+        if self.annotation_panel.take().is_some() {
+            self.selected_annotation = None;
+            cx.notify();
+        }
+    }
+
+    fn annotation_state_from_snapshot(
+        snapshot: &arc_pdf_engine::AnnotationSnapshot,
+    ) -> AnnotationState {
+        AnnotationState {
+            page: snapshot.page,
+            index: snapshot.index,
+            subtype_raw: snapshot.subtype.as_raw(),
+            rect: snapshot.rect,
+            color: snapshot.color,
+            alpha: snapshot.alpha,
+            fill_color: snapshot.fill_color,
+            fill_alpha: snapshot.fill_alpha,
+            border_width: snapshot.border_width,
+            contents: snapshot.contents.clone(),
+            title: snapshot.title.clone(),
+            name: snapshot.name.clone(),
+            date_format: snapshot.date_format.clone(),
+            quads: snapshot.quads.clone(),
+            shape_type: snapshot.shape_type.clone(),
+        }
+    }
+
+    fn sync_panel_snapshot(&mut self, state: &AnnotationState) {
+        if let Some(panel) = self.annotation_panel.as_mut() {
+            panel.snapshot.subtype = arc_pdf_engine::AnnotationSubtype::from_raw(state.subtype_raw);
+            panel.snapshot.rect = state.rect;
+            panel.snapshot.color = state.color;
+            panel.snapshot.alpha = state.alpha;
+            panel.snapshot.fill_color = state.fill_color;
+            panel.snapshot.fill_alpha = state.fill_alpha;
+            panel.snapshot.border_width = state.border_width;
+            panel.snapshot.contents = state.contents.clone();
+            panel.snapshot.title = state.title.clone();
+            panel.snapshot.name = state.name.clone();
+            panel.snapshot.date_format = state.date_format.clone();
+            panel.snapshot.quads = state.quads.clone();
+            panel.snapshot.shape_type = state.shape_type.clone();
+        }
+    }
+
+    fn commit_annotation_state(&mut self, state: AnnotationState, cx: &mut Context<Self>) {
+        let actor = self.actor.clone();
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let _ = actor
+                .update_annotation(state.page, state.index, state.clone())
+                .await;
+            if let Some(this) = weak.upgrade() {
+                cx.update_entity(&this, |window: &mut Self, cx| {
+                    window.reader.update(cx, |reader, cx| reader.reload_annotations(cx));
+                    window.refresh_history_status(cx);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn patch_annotation(
+        &mut self,
+        patch: impl FnOnce(&mut AnnotationState),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(panel) = self.annotation_panel.as_ref() else {
+            return;
+        };
+        let mut state = Self::annotation_state_from_snapshot(&panel.snapshot);
+        patch(&mut state);
+        self.sync_panel_snapshot(&state);
+        self.commit_annotation_state(state, cx);
+    }
+
+    fn apply_annotation_color(&mut self, color: (f32, f32, f32), cx: &mut Context<Self>) {
+        self.patch_annotation(
+            |state| {
+                state.color = color;
+                state.alpha = 1.0;
+            },
+            cx,
+        );
+    }
+
+    fn apply_annotation_fill(&mut self, color: Option<(f32, f32, f32)>, cx: &mut Context<Self>) {
+        self.patch_annotation(
+            |state| {
+                state.fill_color = color;
+                state.fill_alpha = if color.is_some() { 1.0 } else { 0.0 };
+            },
+            cx,
+        );
+    }
+
+    fn apply_markup_subtype(&mut self, subtype: MarkupSubtype, cx: &mut Context<Self>) {
+        self.patch_annotation(|state| state.subtype_raw = subtype.as_raw(), cx);
+    }
+
+    fn adjust_annotation_border_width(&mut self, delta: f32, cx: &mut Context<Self>) {
+        self.patch_annotation(
+            |state| state.border_width = (state.border_width + delta).clamp(0.5, 30.0),
+            cx,
+        );
+    }
+
+    fn commit_annotation_note(&mut self, cx: &mut Context<Self>) {
+        let Some(contents) = self
+            .annotation_panel
+            .as_ref()
+            .map(|panel| panel.note_draft.clone())
+        else {
+            return;
+        };
+        self.patch_annotation(
+            |state| {
+                state.contents = contents;
+            },
+            cx,
+        );
+        if let Some(panel) = self.annotation_panel.as_mut() {
+            panel.note_editing = false;
+        }
+        cx.notify();
+    }
+
+    fn delete_selected_annotation(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = self.annotation_panel.as_ref() else {
+            return;
+        };
+        let page = panel.snapshot.page;
+        let index = panel.snapshot.index;
+        let actor = self.actor.clone();
+        let weak = cx.entity().downgrade();
+        self.annotation_panel = None;
+        self.selected_annotation = None;
+        cx.spawn(async move |_, cx| {
+            let _ = actor.remove_annotation(page, index).await;
+            if let Some(this) = weak.upgrade() {
+                cx.update_entity(&this, |window: &mut Self, cx| {
+                    window.reader.update(cx, |reader, cx| reader.reload_annotations(cx));
+                    window.refresh_history_status(cx);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     pub fn new(path: PathBuf, cx: &mut Context<Self>) -> Self {
         let (sidebar_open, sidebar_width_pt) = crate::settings::pdf_sidebar();
         let actor = PdfiumActor::spawn(cx, cx.background_executor());
@@ -388,6 +622,13 @@ impl PdfWindow {
         cx.subscribe(&reader, |this, _, event: &AnnotationSelected, cx| {
             this.selected_annotation = Some(event.0);
             cx.notify();
+        })
+        .detach();
+        cx.subscribe(&reader, |this, _, event: &AnnotationPanelRequested, cx| {
+            match event.annotation.clone() {
+                Some(snapshot) => this.open_annotation_panel(snapshot, event.bounds, cx),
+                None => this.close_annotation_panel(cx),
+            }
         })
         .detach();
         cx.subscribe(&reader, |this, _, _: &AnnotationEdited, cx| {
@@ -582,7 +823,7 @@ impl PdfWindow {
             pages_more_open: false,
             tools_popover_open: false,
             sidebar_width: if sidebar_open { px(sidebar_width_pt) } else { px(0.) },
-            inspector_width: PDF_INSPECTOR_WIDTH,
+            inspector_width: px(crate::settings::pdf_inspector_width()),
             sidebar_drag: None,
             actor,
             reader,
@@ -597,9 +838,11 @@ impl PdfWindow {
             scrollbar: None,
             selection_text: None,
             selected_annotation: None,
+            annotation_panel: None,
             text_session: None,
             text_session_id: None,
             text_caret: 0,
+            text_format: TextFormatState::default(),
             marked_text: None,
             image_objects: HashMap::new(),
             selected_image: None,
@@ -667,6 +910,43 @@ impl PdfWindow {
 
 
     fn on_save_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .annotation_panel
+            .as_ref()
+            .is_some_and(|panel| panel.note_editing)
+        {
+            match event.keystroke.key.as_str() {
+                "escape" => {
+                    if let Some(panel) = self.annotation_panel.as_mut() {
+                        panel.note_draft = panel.snapshot.contents.clone();
+                        panel.note_editing = false;
+                    }
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    self.commit_annotation_note(cx);
+                    return;
+                }
+                "backspace" => {
+                    if let Some(panel) = self.annotation_panel.as_mut() {
+                        panel.note_draft.pop();
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+            if let Some(ch) = event.keystroke.key_char.as_ref().and_then(|s| s.chars().next()) {
+                if !event.keystroke.modifiers.modified() {
+                    if let Some(panel) = self.annotation_panel.as_mut() {
+                        panel.note_draft.push(ch);
+                    }
+                    cx.notify();
+                }
+                return;
+            }
+        }
         if let Some(draft) = self.fillsign_draft.clone() {
             match event.keystroke.key.as_str() {
                 "escape" => {
@@ -801,7 +1081,8 @@ impl PdfWindow {
     }
 
     /// Cancel the active draft without committing, then return to read mode.
-    pub fn cancel_tool(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub     fn cancel_tool(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.close_annotation_panel(cx);
         if self.tools_popover_open {
             self.close_tools_popover(cx);
             return;
@@ -876,6 +1157,9 @@ impl PdfWindow {
                 cx.update_entity(&this, |window: &mut Self, cx| {
                     window.text_session = Some(arc_pdf_view::TextEditSession::new(before));
                     window.text_session_id = Some(id);
+                    // macOS TextEditSession.showFormatPanelOnStart: open the
+                    // inspector only once a text session actually exists.
+                    window.inspector_open = true;
                     cx.notify();
                 });
             }
@@ -1019,6 +1303,15 @@ impl PdfWindow {
             }
         })
         .detach();
+    }
+
+    /// Effective font size at the caret, used by the inspector stepper.
+    fn text_size_of_caret(&self) -> f32 {
+        self.text_session
+            .as_ref()
+            .and_then(|session| session.current().characters.get(self.text_caret))
+            .map(|character| character.font_size)
+            .unwrap_or(12.0)
     }
 
     /// Apply a font-size change to the active text object, matching the
@@ -1350,6 +1643,9 @@ impl PdfWindow {
             .detach();
         }
         if had_session {
+            // macOS TextEditSession.hideFormatPanel: close the inspector when
+            // the session ends (Enter/Esc/click outside).
+            self.inspector_open = false;
             cx.notify();
         }
     }
@@ -1358,6 +1654,11 @@ impl PdfWindow {
     /// the receipt on the view, commit any active session on the actor, then
     /// activate the new tool and refresh the generation snapshot.
     fn switch_tool(&mut self, mode: WorkMode, tool: ToolKind, cx: &mut Context<Self>) {
+        self.close_annotation_panel(cx);
+        // macOS EditController.deactivate(): leaving Edit hides the format panel.
+        if mode != WorkMode::Edit {
+            self.inspector_open = false;
+        }
         let reader = self.reader.clone();
         // Swift `switchToTool` calls `commitAllActiveSessions()` first: pen
         // strokes stay as draft layers until this boundary.
@@ -2324,6 +2625,7 @@ impl PdfWindow {
     // --- Right-click context menu -----------------------------------------
 
     fn open_context_menu(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        self.close_annotation_panel(cx);
         self.close_tools_popover(cx);
         self.title_menu_open = false;
         // Swift shows only the single-selection text group when the hit point
@@ -2509,7 +2811,7 @@ impl PdfWindow {
         cx.notify();
     }
 
-    fn pane(&self, drag: PaneDrag, label: &str, width: Pixels, open: bool) -> impl IntoElement {
+    fn pane(&self, drag: PaneDrag, label: &str, width: Pixels, open: bool, dark: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let detail = if drag == PaneDrag::Inspector {
             self.selected_annotation
                 .map(|selection| format!("Annotation p.{} #{}", selection.page.0 + 1, selection.index))
@@ -2527,11 +2829,17 @@ impl PdfWindow {
                 hsla(0.0, 0.0, 0.13, 0.96)
             })
             .child(
-                div()
-                    .p(px(12.))
-                    .text_sm()
-                    .text_color(rgb(0x99_999999))
-                    .child(detail),
+                if drag == PaneDrag::Inspector && self.text_session.is_some() {
+                    // In Edit mode the inspector hosts the text format panel.
+                    self.render_text_format_panel(dark, cx)
+                } else {
+                    div()
+                        .p(px(12.))
+                        .text_sm()
+                        .text_color(rgb(0x99_999999))
+                        .child(detail)
+                        .into_any_element()
+                },
             );
         if open {
             pane.into_any_element()
@@ -2581,6 +2889,181 @@ impl PdfWindow {
             )
     }
 
+    /// Right-inspector content in Edit mode, mirroring macOS
+    /// `TextFormatPanelController` (7 control groups, 16pt content inset).
+    fn render_text_format_panel(&self, dark: bool, cx: &mut Context<Self>) -> AnyElement {
+        let fg: Hsla = if dark { rgb(0xE7E7E7).into() } else { rgb(0x1D1D1F).into() };
+        let muted: Hsla = if dark { rgb(0x98989D).into() } else { rgb(0x6E6E73).into() };
+        let border: Hsla = if dark { rgb(0x434343).into() } else { rgb(0xC9CDD4).into() };
+        let accent: Hsla = if dark { rgb(0x0A84FF).into() } else { rgb(0x007AFF).into() };
+        let surface: Hsla = if dark { rgb(0x2E2E2E).into() } else { rgb(0xFFFFFF).into() };
+
+        // Read the live font name/size from the caret's object, like
+        // TextFormatPanelController.updatePanelState() (lines 740-831).
+        let (font_name, font_size) = self
+            .text_session
+            .as_ref()
+            .and_then(|session| {
+                let character = session.current().characters.get(self.text_caret)?;
+                Some((character.font_name.clone(), character.font_size))
+            })
+            .unwrap_or_else(|| ("—".into(), 12.0));
+
+        let format = self.text_format.clone();
+        let fmt = format.clone();
+
+        let section = |title: &'static str| {
+            div().text_xs().text_color(muted).mb(px(6.)).child(title)
+        };
+        let icon_toggle = |id: String, label: &'static str, active: bool, cx: &mut Context<Self>| {
+            div()
+                .id(SharedString::from(id))
+                .w(px(32.)).h(px(28.))
+                .flex().items_center().justify_center()
+                .rounded(px(6.))
+                .bg(if active { accent } else { surface })
+                .border_1().border_color(border)
+                .text_color(if active { hsla(0.,0.,1.,1.) } else { fg })
+                .text_size(px(12.))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    match label {
+                        "B" => this.text_format.bold = !this.text_format.bold,
+                        "I" => this.text_format.italic = !this.text_format.italic,
+                        "S^" => { this.text_format.superscript = !this.text_format.superscript; if this.text_format.superscript { this.text_format.subscript = false; } }
+                        "S_" => { this.text_format.subscript = !this.text_format.subscript; if this.text_format.subscript { this.text_format.superscript = false; } }
+                        _ => {}
+                    }
+                    cx.notify();
+                }))
+                .child(label)
+        };
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(16.))
+            // Format heading
+            .child(div().text_sm().font_weight(FontWeight::BOLD).text_color(fg).child("Format"))
+            // Font family + size row
+            .child(
+                div().flex().flex_col().gap(px(6.))
+                    .child(section("Font"))
+                    .child(
+                        div().flex().items_center().gap(px(8.))
+                            .child(
+                                div().flex_1().h(px(28.)).px(px(8.))
+                                    .flex().items_center().rounded(px(6.))
+                                    .border_1().border_color(border).bg(surface)
+                                    .text_size(px(12.)).text_color(fg)
+                                    .child(SharedString::from(font_name)),
+                            )
+                            .child(
+                                div().w(px(56.)).h(px(28.))
+                                    .flex().items_center().justify_center()
+                                    .rounded(px(6.)).border_1().border_color(border).bg(surface)
+                                    .text_size(px(12.)).text_color(fg)
+                                    .child(SharedString::from(format!("{}", font_size as i32))),
+                            )
+                            .child(
+                                div().id("tf-size-down").w(px(28.)).h(px(28.)).flex().items_center().justify_center()
+                                    .rounded(px(6.)).bg(surface).border_1().border_color(border)
+                                    .text_color(fg).cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| { let s = (this.text_size_of_caret() - 1.0).max(4.0); this.set_text_font_size(s, cx); }))
+                                    .child("−"),
+                            )
+                            .child(
+                                div().id("tf-size-up").w(px(28.)).h(px(28.)).flex().items_center().justify_center()
+                                    .rounded(px(6.)).bg(surface).border_1().border_color(border)
+                                    .text_color(fg).cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| { let s = this.text_size_of_caret() + 1.0; this.set_text_font_size(s, cx); }))
+                                    .child("+"),
+                            ),
+                    ),
+            )
+            // Color swatches (visual; engine color not yet modelled)
+            .child(
+                div().flex().flex_col().gap(px(6.))
+                    .child(section("Color"))
+                    .child(
+                        div().flex().items_center().gap(px(6.))
+                            .children([0x000000u32, 0xFF3B30, 0xFF9500, 0xFFCC00, 0x34C759, 0x007AFF, 0x5856D6, 0xFFFFFF].into_iter().enumerate().map(|(i, color)| {
+                                div().id(SharedString::from(format!("tf-color-{i}")))
+                                    .w(px(20.)).h(px(20.)).rounded(px(4.))
+                                    .border_1().border_color(border)
+                                    .bg(Hsla::from(gpui::rgb(color)))
+                                    .cursor_pointer()
+                            })),
+                    ),
+            )
+            // Text alignment
+            .child(
+                div().flex().flex_col().gap(px(6.))
+                    .child(section("Alignment"))
+                    .child(
+                        div().flex().items_center().gap(px(4.))
+                            .children([
+                                ("tf-align-left", "Left", TextAlignment::Left),
+                                ("tf-align-center", "Center", TextAlignment::Center),
+                                ("tf-align-right", "Right", TextAlignment::Right),
+                                ("tf-align-justify", "Justify", TextAlignment::Justify),
+                            ].into_iter().map(|(id, label, align)| {
+                                let active = fmt.alignment == align;
+                                div().id(SharedString::from(id))
+                                    .w(px(56.)).h(px(28.))
+                                    .flex().items_center().justify_center()
+                                    .rounded(px(6.)).bg(if active { accent } else { surface })
+                                    .border_1().border_color(border)
+                                    .text_color(if active { hsla(0.,0.,1.,1.) } else { fg })
+                                    .text_size(px(10.)).cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| { this.text_format.alignment = align; cx.notify(); }))
+                                    .child(label)
+                            })),
+                    ),
+            )
+            // Bold / Italic / Superscript / Subscript
+            .child(
+                div().flex().flex_col().gap(px(6.))
+                    .child(section("Style"))
+                    .child(
+                        div().flex().items_center().gap(px(4.))
+                            .child(icon_toggle("tf-bold".into(), "B", fmt.bold, cx))
+                            .child(icon_toggle("tf-italic".into(), "I", fmt.italic, cx))
+                            .child(icon_toggle("tf-sup".into(), "S^", fmt.superscript, cx))
+                            .child(icon_toggle("tf-sub".into(), "S_", fmt.subscript, cx)),
+                    ),
+            )
+            // Spacing controls
+            .child(
+                div().flex().flex_col().gap(px(6.))
+                    .child(section("Spacing"))
+                    .child(div().flex().items_center().justify_between().text_size(px(11.)).text_color(fg)
+                        .child("Line spacing").child(SharedString::from(format!("{:.1}", fmt.line_spacing))))
+                    .child(div().flex().items_center().justify_between().text_size(px(11.)).text_color(fg)
+                        .child("Paragraph after").child(SharedString::from(format!("{:.0}", fmt.paragraph_after))))
+                    .child(div().flex().items_center().justify_between().text_size(px(11.)).text_color(fg)
+                        .child("Character spacing").child("0.0")),
+            )
+            // Arrange
+            .child(
+                div().flex().flex_col().gap(px(6.))
+                    .child(section("Arrange"))
+                    .child(
+                        div().flex().items_center().gap(px(4.))
+                            .children(["Front", "Forward", "Backward", "Back"].into_iter().enumerate().map(|(i, label)| {
+                                div().id(SharedString::from(format!("tf-arrange-{i}")))
+                                    .flex_1().h(px(26.)).flex().items_center().justify_center()
+                                    .rounded(px(6.)).bg(surface).border_1().border_color(border)
+                                    .text_color(fg).text_size(px(9.)).cursor_pointer()
+                                    .child(label)
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn panel_button(id: &'static str, label: &'static str) -> Stateful<Div> {
         div()
             .id(id)
@@ -2594,94 +3077,306 @@ impl PdfWindow {
             .child(label)
     }
 
-    /// Text-edit surface: caret position, semantic text, font-size controls
-    /// and the keyboard commit/cancel contract.
-    fn text_edit_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let session = self.text_session.as_ref()?;
-        let current = session.current();
-        let caret = self.text_caret.min(current.characters.len());
-        let character = current.characters.get(caret);
-        let font_size = character
-            .map(|item| item.font_size)
-            .or_else(|| current.objects.first().map(|item| item.font_size))
-            .unwrap_or(12.0);
-        let semantic = character
-            .and_then(|item| item.semantic_char())
-            .map(|ch| ch.to_string())
-            .unwrap_or_else(|| "—".to_string());
-        Some(
+    fn annotation_color_row(
+        &self,
+        prefix: &str,
+        border: Hsla,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        const COLORS: [(f32, f32, f32); 6] = [
+            (1.0, 0.84, 0.0),
+            (1.0, 0.35, 0.31),
+            (0.21, 0.78, 0.35),
+            (0.0, 0.48, 1.0),
+            (0.58, 0.36, 0.94),
+            (1.0, 1.0, 1.0),
+        ];
+        let mut row = div().flex().flex_row().items_center().gap(px(6.));
+        for (index, color) in COLORS.iter().enumerate() {
+            let id: SharedString = format!("{prefix}-{index}").into();
+            let value = *color;
+            row = row.child(
+                div()
+                    .id(ElementId::Name(id))
+                    .w(px(20.))
+                    .h(px(20.))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(rgb(
+                        (((value.0 * 255.) as u32) << 16)
+                            | (((value.1 * 255.) as u32) << 8)
+                            | ((value.2 * 255.) as u32),
+                    ))
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.apply_annotation_color(value, cx);
+                    })),
+            );
+        }
+        row
+    }
+
+    /// Anchored editing panel opened by a left click on an existing
+    /// annotation. Mirrors macOS `AnnotationSelectSession` + the markup, note
+    /// and shape panels it dispatches to.
+    fn render_annotation_panel(
+        &self,
+        window: &mut Window,
+        dark: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let panel = self.annotation_panel.as_ref()?;
+        let subtype = panel.snapshot.subtype;
+        let is_markup = matches!(
+            subtype,
+            arc_pdf_engine::AnnotationSubtype::Highlight
+                | arc_pdf_engine::AnnotationSubtype::Underline
+                | arc_pdf_engine::AnnotationSubtype::Squiggly
+                | arc_pdf_engine::AnnotationSubtype::Strikeout
+        );
+        let is_shape = matches!(
+            subtype,
+            arc_pdf_engine::AnnotationSubtype::Square
+                | arc_pdf_engine::AnnotationSubtype::Circle
+                | arc_pdf_engine::AnnotationSubtype::Line
+        );
+        let is_note = subtype == arc_pdf_engine::AnnotationSubtype::Text;
+        if !is_markup && !is_shape && !is_note {
+            return None;
+        }
+
+        let bounds = self
+            .reader
+            .read(cx)
+            .annotation_bounds_for_snapshot(&panel.snapshot)
+            .unwrap_or(panel.bounds);
+        let vp = window.viewport_size();
+        const MARGIN: Pixels = px(7.);
+        const BUTTON_W: Pixels = px(32.);
+        const BUTTON_H: Pixels = px(40.);
+        let (width, height) = if is_note {
+            (px(272.), px(268.))
+        } else if is_shape {
+            (px(248.), px(96.))
+        } else {
+            (px(272.), px(84.))
+        };
+        let center_x = bounds.origin.x + bounds.size.width / 2.;
+        let left = (center_x - width / 2.)
+            .max(MARGIN)
+            .min((vp.width - width - MARGIN).max(MARGIN));
+        let place_above = bounds.origin.y + bounds.size.height + MARGIN + height
+            > vp.height - px(52.);
+        let top = if place_above {
+            (bounds.origin.y - height - MARGIN).max(MARGIN)
+        } else {
+            bounds.origin.y + bounds.size.height + MARGIN
+        };
+
+        let bg = if dark {
+            hsla(0.0, 0.0, 0.14, 0.98)
+        } else {
+            hsla(0.0, 0.0, 1.0, 0.98)
+        };
+        let fg = if dark { rgb(0xE7E7E7) } else { rgb(0x1D1D1F) };
+        let border = if dark {
+            hsla(0.0, 0.0, 1.0, 0.16)
+        } else {
+            hsla(0.0, 0.0, 0.0, 0.12)
+        };
+        let icon_button = |id: &'static str, data: &'static [u8]| {
             div()
-                .id("pdf-text-edit-panel")
-                .absolute()
-                .bottom(px(16.))
-                .left(px(16.))
-                .max_w(px(420.))
-                .p(px(10.))
-                .bg(hsla(0.0, 0.0, 0.14, 0.96))
-                .border_1()
-                .border_color(rgb(0x44_888888))
+                .id(ElementId::Name(id.into()))
+                .w(BUTTON_W)
+                .h(BUTTON_H)
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
                 .rounded(px(6.))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(0x99_cccccc))
-                        .child(format!(
-                            "Text edit · p.{} · {}",
-                            session.page().0 + 1,
-                            if session.is_empty() { "clean" } else { "modified" }
+                .hover(|style| style.bg(hsla(0.58, 0.95, 0.55, 0.18)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(svg().data(data).size(px(20.)).text_color(fg))
+        };
+        let mut root = div()
+            .id("annotation-panel")
+            .absolute()
+            .left(left)
+            .top(top)
+            .w(width)
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .p(px(6.))
+            .rounded_lg()
+            .border_1()
+            .border_color(border)
+            .bg(bg)
+            .shadow(small_shadow())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+        if is_markup {
+            root = root.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(
+                        icon_button("annot-highlight", ANNOT_HIGHLIGHT_SVG).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.apply_markup_subtype(MarkupSubtype::Highlight, cx)
+                            }),
+                        ),
+                    )
+                    .child(
+                        icon_button("annot-underline", ANNOT_UNDERLINE_SVG).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.apply_markup_subtype(MarkupSubtype::Underline, cx)
+                            }),
+                        ),
+                    )
+                    .child(
+                        icon_button("annot-squiggly", ANNOT_SQUIGGLY_SVG).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.apply_markup_subtype(MarkupSubtype::Squiggly, cx)
+                            }),
+                        ),
+                    )
+                    .child(
+                        icon_button("annot-strikeout", ANNOT_STRIKEOUT_SVG).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.apply_markup_subtype(MarkupSubtype::Strikeout, cx)
+                            }),
+                        ),
+                    )
+                    .child(
+                        icon_button("annot-note", ANNOT_NOTE_SVG).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                if let Some(panel) = this.annotation_panel.as_mut() {
+                                    panel.note_editing = true;
+                                }
+                                cx.notify();
+                            },
                         )),
-                )
-                .child(
-                    div()
-                        .mt(px(6.))
-                        .max_w(px(380.))
-                        .truncate()
-                        .text_sm()
-                        .child(current.semantic_string()),
-                )
-                .child(
-                    div()
-                        .mt(px(4.))
-                        .text_xs()
-                        .text_color(rgb(0x99_999999))
-                        .child(format!(
-                            "Caret {}/{} · glyph '{}' · font {:.0} pt",
-                            caret,
-                            current.characters.len(),
-                            semantic,
-                            font_size,
+                    )
+                    .child(div().w(px(1.)).h(px(12.)).mx(px(8.)).bg(border))
+                    .child(
+                        icon_button("annot-lookup", ANNOT_LOOKUP_SVG).on_click(cx.listener(
+                            |this, _, _, _cx| {
+                                let text = this
+                                    .annotation_panel
+                                    .as_ref()
+                                    .map(|panel| panel.snapshot.contents.clone())
+                                    .unwrap_or_default();
+                                if !text.is_empty() {
+                                    crate::platform::native_lookup(&text);
+                                }
+                            },
                         )),
-                )
+                    )
+                    .child(
+                        icon_button("annot-translate", ANNOT_TRANSLATE_SVG).on_click(cx.listener(
+                            |this, _, _, _cx| {
+                                let text = this
+                                    .annotation_panel
+                                    .as_ref()
+                                    .map(|panel| panel.snapshot.contents.clone())
+                                    .unwrap_or_default();
+                                if !text.is_empty() {
+                                    crate::platform::native_translate(&text);
+                                }
+                            },
+                        )),
+                    ),
+            )
+            .child(self.annotation_color_row("annot-markup-color", border, cx));
+        } else if is_shape {
+            root = root
                 .child(
                     div()
-                        .mt(px(6.))
                         .flex()
+                        .flex_row()
                         .items_center()
-                        .gap(px(6.))
+                        .gap(px(4.))
                         .child(
-                            Self::panel_button("pdf-text-font-smaller", "A-").on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.set_text_font_size((font_size - 1.0).max(4.0), cx);
+                            icon_button("annot-border", ANNOT_BORDER_SVG).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.apply_annotation_color((0.0, 0.48, 1.0), cx)
                                 }),
                             ),
                         )
                         .child(
-                            Self::panel_button("pdf-text-font-larger", "A+").on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.set_text_font_size(font_size + 1.0, cx);
+                            icon_button("annot-fill", ANNOT_FILL_SVG).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.apply_annotation_fill(Some((1.0, 0.95, 0.55)), cx)
+                                },
+                            )),
+                        )
+                        .child(
+                            icon_button("annot-thickness", ANNOT_THICKNESS_SVG).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.adjust_annotation_border_width(1.0, cx)
                                 }),
                             ),
+                        )
+                        .child(div().w(px(1.)).h(px(12.)).mx(px(8.)).bg(border))
+                        .child(
+                            icon_button("annot-shape-note", ANNOT_NOTE_SVG).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    if let Some(panel) = this.annotation_panel.as_mut() {
+                                        panel.note_editing = true;
+                                    }
+                                    cx.notify();
+                                },
+                            )),
                         ),
+                )
+                .child(self.annotation_color_row("annot-shape-color", border, cx));
+        } else {
+            root = root
+                .child(self.annotation_color_row("annot-note-color", border, cx))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(if dark { rgb(0x99_999999) } else { rgb(0x6E6E73) })
+                        .child(panel.snapshot.title.clone()),
                 )
                 .child(
                     div()
-                        .mt(px(4.))
-                        .text_xs()
-                        .text_color(rgb(0x99_999999))
-                        .child("Type replaces caret glyph · Backspace clears previous · Enter commits · Esc cancels"),
+                        .id("annot-note-text")
+                        .flex_1()
+                        .min_h(px(140.))
+                        .p(px(8.))
+                        .rounded(px(6.))
+                        .bg(if dark { rgb(0x25_252527) } else { rgb(0xF5F5F7) })
+                        .border_1()
+                        .border_color(border)
+                        .text_sm()
+                        .text_color(fg)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(panel) = this.annotation_panel.as_mut() {
+                                panel.note_editing = true;
+                            }
+                            cx.notify();
+                        }))
+                        .child(panel.note_draft.clone()),
                 )
-                .into_any_element(),
-        )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .child(
+                            icon_button("annot-delete", ANNOT_DELETE_SVG).on_click(
+                                cx.listener(|this, _, _, cx| this.delete_selected_annotation(cx)),
+                            ),
+                        ),
+                );
+        }
+        Some(root.into_any_element())
     }
 
     fn link_edit_panel(&self) -> Option<AnyElement> {
@@ -3191,7 +3886,10 @@ impl PdfWindow {
                             this.sidebar_restored_width = width;
                             crate::settings::set_pdf_sidebar(this.sidebar_open, width.into());
                         }
-                        PaneDrag::Inspector => this.inspector_width = width,
+                        PaneDrag::Inspector => {
+                            this.inspector_width = width;
+                            crate::settings::set_pdf_inspector_width(width.into());
+                        }
                     }
                     cx.notify();
                 }))
@@ -3659,6 +4357,8 @@ impl Render for PdfWindow {
             "Inspector",
             self.inspector_width,
             self.inspector_open,
+            matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark),
+            cx,
         );
         let reader = self.reader.clone();
         let center_width = window.viewport_size().width
@@ -3819,12 +4519,28 @@ impl Render for PdfWindow {
                                 self.reader.read(cx).work_mode() == WorkMode::FillSign,
                                 |d| d.child(self.fillsign_toolbar.clone()),
                             )
-                            .children(self.text_edit_panel(cx))
+                            // Text editing is now driven by the right-side
+                            // TextFormatPanel; the old floating debug overlay
+                            // (text_edit_panel) is intentionally not mounted.
                             .children(self.link_edit_panel())
                             .children(self.fillsign_draft_panel())
                             .children(self.form_field_panel())
                             .children(self.image_edit_panel(cx))
-                            .child(self.markup_panel.clone()),
+                            .child(self.markup_panel.clone())
+                            .when(self.annotation_panel.is_some(), |d| {
+                                d.child(deferred(
+                                    div()
+                                        .id("pdf-annotation-dismiss")
+                                        .absolute()
+                                        .top(px(0.))
+                                        .left(px(0.))
+                                        .size(px(0.))
+                                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                            this.close_annotation_panel(cx)
+                                        })),
+                                ))
+                            })
+                            .children(self.render_annotation_panel(window, dark, cx)),
                     )
                     .child(right)
                     .children(self.pages_panel(dark, cx))

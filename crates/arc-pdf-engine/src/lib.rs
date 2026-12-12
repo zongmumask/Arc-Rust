@@ -52,7 +52,9 @@ pub use session::{CommitData, CommitGate, CommitPayload, DeferredSession, PdfSes
 pub use undo::{Command, UndoStack};
 pub use form::{FormFieldInfo, FormHandler};
 pub use layer::{Layer, LayerRegistry};
-pub use annotation_edit::{annotation_edit_at, create_annotation, remove_annotation};
+pub use annotation_edit::{
+    annotation_edit_at, annotation_state_at, create_annotation, remove_annotation, update_annotation,
+};
 pub use markup::{create_text_markup, remove_text_markup};
 pub use object_edit::{
     create_image, flip, matrix_for_rect, object_matrix, remove_object, reorder_object, rotate,
@@ -128,6 +130,15 @@ pub struct AnnotationSnapshot {
     pub rect: arc_pdf_core::Rect,
     pub title: String,
     pub contents: String,
+    pub color: (f32, f32, f32),
+    pub alpha: f32,
+    pub fill_color: Option<(f32, f32, f32)>,
+    pub fill_alpha: f32,
+    pub border_width: f32,
+    pub name: String,
+    pub date_format: String,
+    pub quads: Vec<[f32; 8]>,
+    pub shape_type: String,
 }
 
 /// One text-search hit with its page and snippet.
@@ -151,6 +162,37 @@ struct BitmapGuard(sys::FPDF_BITMAP);
 impl Drop for BitmapGuard {
     fn drop(&mut self) {
         serial::with_pdfium(|| unsafe { sys::FPDFBitmap_Destroy(self.0) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn annotation_snapshot_carries_typed_inspector_fields() {
+        let snapshot = AnnotationSnapshot {
+            page: PageId(2),
+            index: 4,
+            subtype: AnnotationSubtype::Square,
+            rect: arc_pdf_core::Rect::new(10.0, 20.0, 60.0, 30.0),
+            title: "Author".into(),
+            contents: "Shape".into(),
+            color: (0.2, 0.4, 0.6),
+            alpha: 0.8,
+            fill_color: Some((0.1, 0.2, 0.3)),
+            fill_alpha: 0.4,
+            border_width: 2.5,
+            name: "rect-1".into(),
+            date_format: "D:YYYYMMDD".into(),
+            quads: vec![[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]],
+            shape_type: "Rectangle".into(),
+        };
+
+        assert_eq!(snapshot.index, 4);
+        assert_eq!(snapshot.fill_color, Some((0.1, 0.2, 0.3)));
+        assert_eq!(snapshot.quads.len(), 1);
+        assert_eq!(snapshot.shape_type, "Rectangle");
     }
 }
 

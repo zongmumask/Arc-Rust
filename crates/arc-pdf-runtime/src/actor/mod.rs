@@ -282,6 +282,26 @@ impl PdfiumActor {
         receiver
     }
 
+    /// Apply an edited annotation state (colour, contents, style, quads) and
+    /// register a reversible command on the worker.
+    pub fn update_annotation(
+        &self,
+        page: PageId,
+        index: usize,
+        state: arc_pdf_core::AnnotationState,
+    ) -> oneshot::Receiver<Result<bool, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self
+            .sender
+            .unbounded_send(Request::UpdateAnnotation {
+                page,
+                index,
+                state,
+                reply,
+            });
+        receiver
+    }
+
     pub fn create_image(
         &self,
         edit: arc_pdf_engine::ImageEdit,
