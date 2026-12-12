@@ -3,13 +3,17 @@
 //! Reading-first migration: Thumbnail, Outline, Bookmark, Layers, Annotations
 //! and Search are backed by send-safe snapshots from the PDFium actor.
 
-use crate::pdf_view::VisiblePageChanged;
+use super::annotations::{AnnotationKey, AnnotationPreview};
+use crate::pdf_view::{
+    AnnotationEdited, AnnotationSelected, AnnotationSelectionCleared, VisiblePageChanged,
+};
 use arc_pdf_runtime::PdfiumActor;
 use gpui::{
     div, px, svg, AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Render, RenderImage,
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
 };
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -36,6 +40,10 @@ pub(crate) struct NavColors {
     pub(crate) accent: gpui::Hsla,
     pub(crate) hover: gpui::Hsla,
     pub(crate) surface: gpui::Hsla,
+    /// Annotation list tokens, copied from Arc-macOS FPDF(Dark|Light)Theme.
+    pub(crate) annot_hover: gpui::Hsla,
+    pub(crate) annot_selected_fill: gpui::Hsla,
+    pub(crate) annot_selected_border: gpui::Hsla,
 }
 
 impl NavColors {
@@ -51,6 +59,9 @@ impl NavColors {
                 accent: rgb(0x0A84FF),
                 hover: gpui::hsla(0.60, 0.95, 0.55, 0.18),
                 surface: rgb(0x2E2E2E),
+                annot_hover: rgb(0x544B31),
+                annot_selected_fill: rgb(0x544B31),
+                annot_selected_border: rgb(0xCC9700),
             }
         } else {
             Self {
@@ -62,6 +73,9 @@ impl NavColors {
                 accent: rgb(0x007AFF),
                 hover: gpui::hsla(0.60, 0.95, 0.50, 0.18),
                 surface: rgb(0xFFFFFF),
+                annot_hover: rgb(0xFFF7CD),
+                annot_selected_fill: rgb(0xFFF7CD),
+                annot_selected_border: rgb(0xFFE169),
             }
         }
     }
@@ -146,8 +160,10 @@ pub struct NavigationPanelState {
     pub(crate) actor: PdfiumActor,
     pub(crate) thumbnails: Vec<super::thumbnail::Thumbnail>,
     pub(crate) scroll_handle: ScrollHandle,
+    pub(crate) annotation_scroll_handle: ScrollHandle,
     pub(crate) focus: FocusHandle,
     pub(crate) page_subscription: Option<Subscription>,
+    annotation_subscriptions: Vec<Subscription>,
     pub(crate) pdf_view: Option<Entity<crate::PdfView>>,
     pub(crate) sidebar_width: Pixels,
     pub(crate) outline: super::outline::OutlinePanel,
@@ -157,6 +173,11 @@ pub struct NavigationPanelState {
     pub(crate) layers_loaded: bool,
     pub(crate) annotations: Vec<arc_pdf_engine::AnnotationSnapshot>,
     pub(crate) annotations_loaded: bool,
+    pub(crate) annotation_expanded: HashSet<usize>,
+    pub(crate) selected_annotation: Option<AnnotationKey>,
+    pub(crate) annotation_previews: HashMap<AnnotationKey, AnnotationPreview>,
+    pub(crate) annotation_preview_inflight: HashSet<AnnotationKey>,
+    pub(crate) annotation_export_open: bool,
     pub(crate) outline_query: String,
     pub(crate) bookmark_query: String,
     pub(crate) annotation_query: String,
@@ -176,8 +197,10 @@ impl NavigationPanelState {
             actor,
             thumbnails: Vec::new(),
             scroll_handle: ScrollHandle::new(),
+            annotation_scroll_handle: ScrollHandle::new(),
             focus: cx.focus_handle(),
             page_subscription: None,
+            annotation_subscriptions: Vec::new(),
             pdf_view: None,
             sidebar_width: px(250.),
             outline: super::outline::OutlinePanel::new(),
@@ -187,6 +210,11 @@ impl NavigationPanelState {
             layers_loaded: false,
             annotations: Vec::new(),
             annotations_loaded: false,
+            annotation_expanded: HashSet::new(),
+            selected_annotation: None,
+            annotation_previews: HashMap::new(),
+            annotation_preview_inflight: HashSet::new(),
+            annotation_export_open: false,
             outline_query: String::new(),
             bookmark_query: String::new(),
             annotation_query: String::new(),
@@ -219,7 +247,31 @@ impl NavigationPanelState {
             this.ensure_visible_thumbnail(event.0, cx);
             cx.notify();
         }));
+        self.annotation_subscriptions.clear();
+        self.annotation_subscriptions
+            .push(cx.subscribe(pdf_view, |this, _, event: &AnnotationSelected, cx| {
+                this.selected_annotation = Some((event.0.page.0 as usize, event.0.index));
+                cx.notify();
+            }));
+        self.annotation_subscriptions
+            .push(cx.subscribe(pdf_view, |this, _, _: &AnnotationSelectionCleared, cx| {
+                this.selected_annotation = None;
+                cx.notify();
+            }));
+        self.annotation_subscriptions
+            .push(cx.subscribe(pdf_view, |this, _, _: &AnnotationEdited, cx| {
+                this.annotations_loaded = true;
+                this.annotation_previews.clear();
+                this.annotation_preview_inflight.clear();
+                this.load_annotations(cx);
+            }));
         self.ensure_visible_thumbnail(self.current_page, cx);
+        self.annotations.clear();
+        self.annotations_loaded = false;
+        self.annotation_expanded.clear();
+        self.selected_annotation = None;
+        self.annotation_previews.clear();
+        self.annotation_preview_inflight.clear();
         self.outline_loaded = false;
         self.outline.clear();
         if self.selected == NavigationPanel::Outline {
@@ -278,6 +330,7 @@ impl NavigationPanelState {
 
     fn render_panel_content(
         &mut self,
+        window: &Window,
         cx: &mut Context<Self>,
         width: Pixels,
         viewport_height: Pixels,
@@ -331,46 +384,46 @@ impl NavigationPanelState {
                     ))
                     .into_any_element()
             }
-            NavigationPanel::Bookmark => div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(self.render_nav_search(
-                    "bookmark-search",
-                    "Search Bookmark",
-                    NavSearchKind::Bookmark,
-                    colors,
-                    cx,
-                ))
-                .child(self.render_bookmarks(cx, colors))
-                .into_any_element(),
-            NavigationPanel::Layers => self.render_layers(cx, colors),
-            NavigationPanel::Annotations => div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(self.render_nav_search(
-                    "annotation-search",
-                    "Search Annotations",
-                    NavSearchKind::Annotation,
-                    colors,
-                    cx,
-                ))
-                .child(self.render_annotations(cx, colors))
-                .into_any_element(),
-            NavigationPanel::Search => div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(self.render_nav_search(
-                    "search-field",
-                    "Search",
-                    NavSearchKind::Search,
-                    colors,
-                    cx,
-                ))
-                .child(self.render_search(cx, colors))
-                .into_any_element(),
+            NavigationPanel::Bookmark => {
+                let list_height = (viewport_height.as_f32() - 58.0).max(80.0);
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.render_nav_search(
+                        "bookmark-search",
+                        "Search Bookmark",
+                        NavSearchKind::Bookmark,
+                        colors,
+                        cx,
+                    ))
+                    .child(self.render_bookmarks(cx, colors, px(list_height)))
+                    .into_any_element()
+            }
+            NavigationPanel::Layers => {
+                let list_height = (viewport_height.as_f32() - 58.0).max(80.0);
+                self.render_layers(cx, colors, px(list_height))
+            }
+            NavigationPanel::Annotations => {
+                let list_height = (viewport_height.as_f32() - 58.0).max(80.0);
+                self.render_annotations(window, cx, colors, px(list_height))
+            }
+            NavigationPanel::Search => {
+                let list_height = (viewport_height.as_f32() - 58.0).max(80.0);
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.render_nav_search(
+                        "search-field",
+                        "Search",
+                        NavSearchKind::Search,
+                        colors,
+                        cx,
+                    ))
+                    .child(self.render_search(cx, colors, px(list_height)))
+                    .into_any_element()
+            }
         }
     }
 
@@ -386,7 +439,6 @@ impl NavigationPanelState {
         let query = match kind {
             NavSearchKind::Outline => self.outline_query.as_str(),
             NavSearchKind::Bookmark => self.bookmark_query.as_str(),
-            NavSearchKind::Annotation => self.annotation_query.as_str(),
             NavSearchKind::Search => self.search_query.as_str(),
         };
         div()
@@ -413,7 +465,6 @@ impl NavigationPanelState {
                     let field = match kind {
                         NavSearchKind::Outline => &mut this.outline_query,
                         NavSearchKind::Bookmark => &mut this.bookmark_query,
-                        NavSearchKind::Annotation => &mut this.annotation_query,
                         NavSearchKind::Search => &mut this.search_query,
                     };
                     if event.keystroke.key == "Backspace" {
@@ -442,7 +493,6 @@ impl NavigationPanelState {
 pub(crate) enum NavSearchKind {
     Outline,
     Bookmark,
-    Annotation,
     Search,
 }
 
@@ -563,7 +613,7 @@ impl Render for NavigationPanelState {
                 div()
                     .flex_1()
                     .min_h(px(0.))
-                    .child(self.render_panel_content(cx, width, viewport_height, &colors)),
+                    .child(self.render_panel_content(window, cx, width, viewport_height, &colors)),
             )
             .child(if tab_animating {
                 gpui::canvas(|_, _, _| {}, |_, _, window, _| window.request_animation_frame())

@@ -600,6 +600,68 @@ impl<'page> Annotation<'page> {
         (stroke, width.max(0.5))
     }
 
+    /// Text covered by this annotation's `/QuadPoints`.
+    ///
+    /// Mirrors ArcPDFKit: first ask PDFium for bounded text on the quad's
+    /// 1st/4th corners, then fall back to matching corner character indices
+    /// (which also covers scanned/OCR text layers).
+    pub fn markup_text(&self, page: &super::Page<'_>) -> String {
+        let Ok(text_page) = page.text_page() else {
+            return String::new();
+        };
+        let mut result = String::new();
+        for index in 0..self.quad_count() {
+            let Some(q) = self.quad(index) else { continue };
+            let left = q[0].min(q[6]) as f64;
+            let right = q[0].max(q[6]) as f64;
+            let top = q[1].max(q[7]) as f64;
+            let bottom = q[1].min(q[7]) as f64;
+            let bounded = text_page.bounded_text(left, top, right, bottom);
+            if !bounded.is_empty() {
+                result.push_str(&bounded);
+                continue;
+            }
+            let corners = [(q[0], q[1]), (q[2], q[3]), (q[4], q[5]), (q[6], q[7])];
+            let mut low = usize::MAX;
+            let mut high = 0usize;
+            for (x, y) in corners {
+                if let Some(index) = text_page.char_index_at(x as f64, y as f64, 4.0, 4.0) {
+                    low = low.min(index);
+                    high = high.max(index);
+                }
+            }
+            if low <= high {
+                result.push_str(&text_page.text(low, high - low + 1).unwrap_or_default());
+            }
+        }
+        result
+    }
+
+    /// Whether a line annotation carries a visible arrowhead. Used by the
+    /// list's shape icon resolver, matching Swift `hasArrowhead()`.
+    pub fn has_arrowhead(&self) -> bool {
+        if self.subtype != AnnotationSubtype::Line {
+            return false;
+        }
+        serial::with_pdfium(|| unsafe {
+            let mut start = ext::FPDFExt_LineEnding_FPDFExt_LineEnding_None;
+            let mut end = ext::FPDFExt_LineEnding_FPDFExt_LineEnding_None;
+            if ext::FPDFAnnot_GetLineEndingStyle(
+                self.handle.as_ptr() as ext::FPDF_ANNOTATION,
+                &mut start,
+                &mut end,
+            ) == 0
+            {
+                return false;
+            }
+            let arrow = |style: ext::FPDFExt_LineEnding| {
+                style == ext::FPDFExt_LineEnding_FPDFExt_LineEnding_OpenArrow
+                    || style == ext::FPDFExt_LineEnding_FPDFExt_LineEnding_ClosedArrow
+            };
+            arrow(start) || arrow(end)
+        })
+    }
+
     /// A quad as `[x1, y1, x2, y2, x3, y3, x4, y4]`.
     pub fn quad(&self, index: usize) -> Option<[f32; 8]> {
         let mut q = sys::FS_QUADPOINTSF {

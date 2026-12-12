@@ -2,7 +2,7 @@
 
 use super::{NavColors, NavigationEvent};
 use gpui::{AppContext, Context};
-use gpui::{div, px, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled};
+use gpui::{div, px, InteractiveElement, IntoElement, ParentElement, Pixels, StatefulInteractiveElement, Styled};
 
 impl super::NavigationPanelState {
     pub(crate) fn run_search(&mut self, cx: &mut Context<Self>) {
@@ -27,6 +27,7 @@ impl super::NavigationPanelState {
         &self,
         cx: &Context<Self>,
         colors: &NavColors,
+        height: Pixels,
     ) -> gpui::AnyElement {
         let rows = self
             .search_hits
@@ -66,7 +67,8 @@ impl super::NavigationPanelState {
         } else {
             div()
                 .id("search-results")
-                .size_full()
+                .w_full()
+                .h(height)
                 .overflow_y_scroll()
                 .pt(px(20.))
                 .children(rows)

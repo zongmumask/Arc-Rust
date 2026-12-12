@@ -130,6 +130,10 @@ pub struct AnnotationSnapshot {
     pub rect: arc_pdf_core::Rect,
     pub title: String,
     pub contents: String,
+    /// PDF `/M` value, formatted by the UI like macOS `String.getFormattedDate`.
+    pub pdf_date: String,
+    /// Text covered by `/QuadPoints`, used by the annotation list's markup row.
+    pub markup_text: String,
     pub color: (f32, f32, f32),
     pub alpha: f32,
     pub fill_color: Option<(f32, f32, f32)>,
@@ -139,6 +143,9 @@ pub struct AnnotationSnapshot {
     pub date_format: String,
     pub quads: Vec<[f32; 8]>,
     pub shape_type: String,
+    /// Shape icon selector resolved the same way as Swift `resolvedShapeType`:
+    /// circle / rectangle / line / arrow.
+    pub resolved_shape_type: String,
 }
 
 /// One text-search hit with its page and snippet.
@@ -178,6 +185,8 @@ mod tests {
             rect: arc_pdf_core::Rect::new(10.0, 20.0, 60.0, 30.0),
             title: "Author".into(),
             contents: "Shape".into(),
+            pdf_date: "D:20260101120000Z".into(),
+            markup_text: String::new(),
             color: (0.2, 0.4, 0.6),
             alpha: 0.8,
             fill_color: Some((0.1, 0.2, 0.3)),
@@ -187,6 +196,7 @@ mod tests {
             date_format: "D:YYYYMMDD".into(),
             quads: vec![[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]],
             shape_type: "Rectangle".into(),
+            resolved_shape_type: "rectangle".into(),
         };
 
         assert_eq!(snapshot.index, 4);
