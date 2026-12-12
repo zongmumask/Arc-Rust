@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/arc-pdf-core",
+    "crates/arc-pdf-ai",
     "crates/arc-pdf-abi",
     "crates/arc-pdf-render",
     "crates/arc-pdf-engine",

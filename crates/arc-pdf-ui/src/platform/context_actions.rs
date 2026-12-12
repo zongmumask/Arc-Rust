@@ -97,3 +97,14 @@ pub(crate) fn native_open_url(url: &str) {
         }
     }
 }
+
+/// Speak text using the macOS system `say` command. Mirrors the
+/// AVSpeechSynthesizer path in Arc-macOS AIChatPanelController.swift:343-473.
+pub(crate) fn native_speak(text: &str, rate: f32) {
+    use std::process::Command;
+    let _ = Command::new("say")
+        .arg("-r")
+        .arg(format!("{}", (140.0 * rate) as u32))
+        .arg(text)
+        .spawn();
+}

@@ -14,6 +14,62 @@ pub enum DefaultPageZoom {
     FitPage,
 }
 
+/// Persisted AI settings, mirroring `PreferencesManager` + `CustomAIProviderStore`.
+/// API keys are stored in plaintext JSON by design (user chose plaintext over
+/// keychain in the Rust port).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AiSettings {
+    #[serde(default = "default_ai_provider")]
+    pub provider: String,
+    #[serde(default)]
+    pub api_keys: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    pub models: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    pub enabled_models: std::collections::HashMap<String, Vec<String>>,
+    #[serde(default = "default_temperature")]
+    pub temperature: f32,
+    #[serde(default = "default_response_language")]
+    pub response_language: String,
+    #[serde(default = "default_translation_language")]
+    pub translation_language: String,
+    #[serde(default)]
+    pub custom_providers: Vec<CustomProviderSettings>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CustomProviderSettings {
+    pub id: String,
+    pub name: String,
+    pub api_type: String,
+    pub base_url: String,
+    pub api_key: String,
+    pub models: Vec<String>,
+    pub enabled_models: Vec<String>,
+    #[serde(default)]
+    pub auth_header: Option<String>,
+}
+
+fn default_ai_provider() -> String { "openai".into() }
+fn default_temperature() -> f32 { 0.7 }
+fn default_response_language() -> String { "auto".into() }
+fn default_translation_language() -> String { "zh-Hans".into() }
+
+impl Default for AiSettings {
+    fn default() -> Self {
+        Self {
+            provider: default_ai_provider(),
+            api_keys: Default::default(),
+            models: Default::default(),
+            enabled_models: Default::default(),
+            temperature: default_temperature(),
+            response_language: default_response_language(),
+            translation_language: default_translation_language(),
+            custom_providers: Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Store {
     #[serde(default)]
@@ -22,6 +78,8 @@ struct Store {
     pdf_sidebar_open: bool,
     #[serde(default = "default_sidebar_width")]
     pdf_sidebar_width: f32,
+    #[serde(default)]
+    ai: AiSettings,
 }
 
 fn default_sidebar_open() -> bool {
@@ -37,6 +95,7 @@ impl Default for Store {
             default_page_zoom: DefaultPageZoom::FitWidth,
             pdf_sidebar_open: default_sidebar_open(),
             pdf_sidebar_width: default_sidebar_width(),
+            ai: AiSettings::default(),
         }
     }
 }
@@ -101,5 +160,27 @@ pub fn set_pdf_sidebar(open: bool, width: f32) {
     let mut store = load();
     store.pdf_sidebar_open = open;
     store.pdf_sidebar_width = width;
+    save(&store);
+}
+
+// --- AI settings (plaintext by design) ---
+
+pub fn ai_settings() -> AiSettings {
+    load().ai
+}
+
+pub fn set_ai_settings(ai: AiSettings) {
+    let mut store = load();
+    store.ai = ai;
+    save(&store);
+}
+
+pub fn ai_api_key(provider: &str) -> String {
+    load().ai.api_keys.get(provider).cloned().unwrap_or_default()
+}
+
+pub fn set_ai_api_key(provider: &str, key: &str) {
+    let mut store = load();
+    store.ai.api_keys.insert(provider.to_string(), key.to_string());
     save(&store);
 }

@@ -105,6 +105,13 @@ actions!(
     ]
 );
 
+/// Mirrors macOS `PDFSidebarMode` (PDFSidebarPanelController.swift:14-17).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SidebarMode {
+    Navigation,
+    AiChat,
+}
+
 /// Which divider is currently being dragged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PaneDrag {
@@ -308,6 +315,11 @@ pub struct PdfWindow {
     actor: PdfiumActor,
     pub(crate) reader: Entity<PdfView>,
     navigation: Entity<NavigationPanelState>,
+    /// Left sidebar mode: navigation panels or AI chat.
+    sidebar_mode: SidebarMode,
+    ai_panel: Entity<crate::ai_panel::AiPanel>,
+    /// Per-page text prefetched from the PDF actor for AI read-only tools.
+    ai_page_texts: std::sync::Arc<std::sync::RwLock<Vec<String>>>,
     focus: FocusHandle,
     save_status: SaveStatus,
     title_menu_open: bool,
@@ -371,6 +383,7 @@ impl PdfWindow {
         let (sidebar_open, sidebar_width_pt) = crate::settings::pdf_sidebar();
         let actor = PdfiumActor::spawn(cx, cx.background_executor());
         let navigation = cx.new(|cx| NavigationPanelState::new(actor.clone(), cx));
+        let ai_panel = cx.new(|cx| crate::ai_panel::AiPanel::new(cx));
         let reader = cx.new(|cx| PdfView::new(actor.clone(), cx));
         cx.subscribe(&reader, |this, _, event: &AnnotationSelected, cx| {
             this.selected_annotation = Some(event.0);
@@ -519,6 +532,18 @@ impl PdfWindow {
             crate::platform::native_translate(&event.text);
         })
         .detach();
+        cx.subscribe(&ai_panel, |this, _, event: &crate::ai_panel::AiPanelEvent, cx| {
+            match event {
+                crate::ai_panel::AiPanelEvent::GoToPage(page) => {
+                    this.reader.update(cx, |reader, cx| reader.go_to_page(page.saturating_sub(1), cx));
+                }
+                crate::ai_panel::AiPanelEvent::InsertOutline { .. } => {
+                    // Outline insertion requires creating bookmarks via the actor;
+                    // the panel emits this after user confirmation.
+                }
+            }
+        })
+        .detach();
         reader.update(cx, |reader, cx| reader.observe_navigation(&navigation, cx));
         navigation.update(cx, |nav, cx| nav.observe_pdf_view(&reader, cx));
         let navigation_weak = navigation.downgrade();
@@ -562,6 +587,9 @@ impl PdfWindow {
             actor,
             reader,
             navigation,
+            sidebar_mode: SidebarMode::Navigation,
+            ai_panel,
+            ai_page_texts: std::sync::Arc::new(std::sync::RwLock::new(Vec::new())),
             focus: cx.focus_handle(),
             save_status: SaveStatus::Idle,
             title_menu_open: false,
@@ -2423,6 +2451,64 @@ impl PdfWindow {
         cx.notify();
     }
 
+    /// Prefetch all page text from the PDF actor so AI read-only tools can
+    /// answer without blocking the UI thread.
+    fn prefetch_ai_page_texts(&mut self, cx: &mut Context<Self>) {
+        let actor = self.actor.clone();
+        let page_count = self.reader.read(cx).page_count();
+        let texts = self.ai_page_texts.clone();
+        let this = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let mut all = Vec::with_capacity(page_count);
+            for page in 0..page_count {
+                match actor.extract_text(arc_pdf_core::PageId(page as u32)).await {
+                    Ok(Ok(model)) => {
+                        let text: String = model.characters.iter().map(|c| c.semantic_text.as_str()).collect();
+                        all.push(text);
+                    }
+                    _ => all.push(String::new()),
+                }
+            }
+            if let Ok(mut guard) = texts.write() {
+                *guard = all;
+            }
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
+    /// Mirrors macOS `toggleAIPanel` (PDFWindowController.swift:600-618):
+    /// if AI is visible, collapse the sidebar; otherwise switch the sidebar
+    /// to AI mode, set the document and expand it.
+    fn toggle_ai_panel(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.close_tools_popover(cx);
+        self.close_context_menu(cx);
+        if self.sidebar_open && self.sidebar_mode == SidebarMode::AiChat {
+            // Collapse.
+            self.sidebar_open = false;
+            self.sidebar_restored_width = self.sidebar_width.max(px(1.));
+            let target = px(0.);
+            crate::settings::set_pdf_sidebar(false, self.sidebar_restored_width.into());
+            self.sidebar_anim = Some(SidebarAnimation {
+                from: self.sidebar_width,
+                to: target,
+                started: Instant::now(),
+            });
+        } else {
+            // Switch to AI mode and expand.
+            self.sidebar_mode = SidebarMode::AiChat;
+            let document_id = self.path.to_string_lossy().to_string();
+            self.ai_panel.update(cx, |panel, cx| panel.set_document(document_id, cx));
+            self.prefetch_ai_page_texts(cx);
+            self.sidebar_open = true;
+            let target = self.sidebar_restored_width.max(px(300.));
+            self.sidebar_width = target;
+            self.sidebar_anim = None;
+            crate::settings::set_pdf_sidebar(true, target.into());
+        }
+        cx.notify();
+    }
+
     fn pane(&self, drag: PaneDrag, label: &str, width: Pixels, open: bool) -> impl IntoElement {
         let detail = if drag == PaneDrag::Inspector {
             self.selected_annotation
@@ -3154,7 +3240,7 @@ impl PdfWindow {
             .child(
                 crate::tooltip::tip(toolbar_icon_button("pdf-ai", PDF_AI_SVG, dark, icon_color), crate::tooltip::tip_label("Toggle AI Chat", None))
                     .no_drag()
-                    .opacity(0.5),
+                    .on_click(cx.listener(Self::toggle_ai_panel)),
             )
     }
 
@@ -3222,7 +3308,7 @@ impl PdfWindow {
                 .child(
                     crate::tooltip::tip(toolbar_icon_button("pdf-ai", PDF_AI_SVG, dark, icon_color), crate::tooltip::tip_label("Toggle AI Chat", None))
                         .no_drag()
-                        .opacity(0.5),
+                        .on_click(cx.listener(Self::toggle_ai_panel)),
                 )
                 .child(div().w(px(1.)).h(px(20.)).mx(px(2.)).bg(border))
             })
@@ -3533,6 +3619,25 @@ impl Render for PdfWindow {
         self.sidebar_glass
             .sync(sidebar_width.into(), window, glass_dark);
         self.navigation.update(cx, |nav, _| nav.set_sidebar_width(sidebar_width));
+        // Keep the AI panel's read-only document context fresh.
+        let title = self
+            .path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let page_count = self.reader.read(cx).page_count();
+        let current_page = self.reader.read(cx).current_page() + 1;
+        let selection = self.selection_text.as_ref().map(|s| s.to_string());
+        self.ai_panel.update(cx, |panel, _| {
+            panel.set_host(std::sync::Arc::new(crate::ai_panel::AiHostSnapshot {
+                title,
+                page_count,
+                current_page,
+                selected_text: selection,
+                supports_vision: true,
+                page_texts: self.ai_page_texts.clone(),
+            }));
+        });
         let drag = self.sidebar_drag;
         let sidebar_visible = self.sidebar_width > px(0.);
         let left = if sidebar_visible {
@@ -3540,7 +3645,11 @@ impl Render for PdfWindow {
                 .h_full()
                 .w(self.sidebar_width)
                 .flex_shrink_0()
-                .child(self.navigation.clone())
+                .child(if self.sidebar_mode == SidebarMode::AiChat {
+                    self.ai_panel.clone().into_any_element()
+                } else {
+                    self.navigation.clone().into_any_element()
+                })
                 .into_any_element()
         } else {
             div().w(px(0.)).h_full().into_any_element()
