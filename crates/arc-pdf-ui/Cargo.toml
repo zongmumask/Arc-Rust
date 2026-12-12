@@ -7,6 +7,8 @@ authors.workspace = true
 description = "GPUI windows and panels for the Arc PDF reader"
 
 [dependencies]
+futures = "0.3"
+arc-pdf-ai = { path = "../arc-pdf-ai" }
 gpui = { path = "../../vendor/zed/crates/gpui" }
 arc-pdf-core = { path = "../../crates/arc-pdf-core" }
 arc-pdf-engine = { path = "../../crates/arc-pdf-engine" }

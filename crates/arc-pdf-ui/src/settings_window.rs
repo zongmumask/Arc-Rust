@@ -320,13 +320,14 @@ impl SettingsWindow {
         border: Rgba,
         _cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let providers = [
-            "OpenAI",
-            "Anthropic (Claude)",
-            "Google (Gemini)",
-            "DeepSeek",
-            "GLM",
-            "Grok",
+        let settings = crate::settings::ai_settings();
+        let provider_ids = [
+            ("openai", "OpenAI"),
+            ("anthropic", "Anthropic (Claude)"),
+            ("google", "Google (Gemini)"),
+            ("deepseek", "DeepSeek"),
+            ("glm", "GLM"),
+            ("grok", "Grok"),
         ];
         let mut col = div().p(px(24.)).flex().flex_col().gap(px(4.));
         col = col.child(
@@ -334,22 +335,39 @@ impl SettingsWindow {
                 .text_size(px(13.))
                 .text_color(muted)
                 .mb(px(8.))
-                .child("AI Provider configuration is not available in this build yet."),
+                .child("API keys are stored in plaintext in settings.json. Configure a key to enable a provider."),
         );
-        for name in providers {
+        for (id, name) in provider_ids {
+            let configured = settings.api_keys.get(id).is_some_and(|k| !k.is_empty());
+            let model = settings.models.get(id).cloned().unwrap_or_else(|| {
+                arc_pdf_ai::models::default_models(match id {
+                    "anthropic" => arc_pdf_ai::models::AIProviderType::Anthropic,
+                    "google" => arc_pdf_ai::models::AIProviderType::Google,
+                    "deepseek" => arc_pdf_ai::models::AIProviderType::Deepseek,
+                    "glm" => arc_pdf_ai::models::AIProviderType::Glm,
+                    "grok" => arc_pdf_ai::models::AIProviderType::Grok,
+                    _ => arc_pdf_ai::models::AIProviderType::Openai,
+                })[0].clone()
+            });
             col = col.child(
                 div()
-                    .h(px(40.))
                     .flex()
-                    .items_center()
-                    .justify_between()
+                    .flex_col()
+                    .gap(px(2.))
+                    .py(px(8.))
                     .px(px(12.))
                     .border_b_1()
                     .border_color(border)
-                    .text_size(px(13.))
-                    .text_color(fg)
-                    .child(name)
-                    .child("›"),
+                    .child(
+                        div().flex().items_center().justify_between()
+                            .text_size(px(13.)).text_color(fg)
+                            .child(name)
+                            .child(if configured { "Configured" } else { "Not configured" }),
+                    )
+                    .child(
+                        div().text_size(px(11.)).text_color(muted)
+                            .child(SharedString::from(format!("Model: {model}"))),
+                    ),
             );
         }
         col

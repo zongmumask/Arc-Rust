@@ -25,12 +25,12 @@ pub use window_icon::window_icon;
 
 #[cfg(target_os = "macos")]
 pub(crate) use context_actions::{
-    native_lookup, native_open_url, native_print, native_set_default_pdf_app, native_share,
+    native_lookup, native_open_url, native_speak, native_print, native_set_default_pdf_app, native_share,
     native_show_in_finder, native_translate,
 };
 #[cfg(not(target_os = "macos"))]
 pub(crate) use stub::{
-    native_lookup, native_print, native_share, native_show_in_finder, native_translate,
+    native_lookup, native_print, native_speak, native_share, native_show_in_finder, native_translate,
 };
 
 #[cfg(not(target_os = "macos"))]
@@ -51,6 +51,7 @@ mod stub {
 
     pub(crate) fn native_lookup(_text: &str) {}
     pub(crate) fn native_translate(_text: &str) {}
+    pub(crate) fn native_speak(_text: &str, _rate: f32) {}
     pub(crate) fn native_open_url(_url: &str) {}
     pub(crate) fn native_set_default_pdf_app() {}
     pub(crate) fn native_print() {}

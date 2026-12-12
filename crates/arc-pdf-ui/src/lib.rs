@@ -3,6 +3,7 @@
 use gpui::AppContext;
 
 mod about;
+mod ai_panel;
 mod batch;
 mod batch_window;
 mod context_menu;
