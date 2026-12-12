@@ -735,6 +735,7 @@ mod tests {
             1.5,
             ContentMask { bounds: mask },
             black().into(),
+            crate::BlendMode::Normal,
         ));
         scene.finish();
         let painted: usize = scene.paths.iter().map(PaintedPath::tile_count).sum();

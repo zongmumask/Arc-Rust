@@ -1517,7 +1517,7 @@ impl WgpuRendererCore {
                         instance_range(range),
                         &mut pass,
                     ),
-                    PrimitiveBatch::Paths(range) => {
+                    PrimitiveBatch::Paths { range, .. } => {
                         let tiles_start = path_tile_cursor;
                         path_tile_cursor += scene.paths[range]
                             .iter()

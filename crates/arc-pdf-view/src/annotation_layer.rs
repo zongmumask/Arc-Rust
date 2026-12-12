@@ -28,6 +28,8 @@ pub struct AnnotationLayerSnapshot {
     pub selection: AnnotationSelection,
     pub subtype: AnnotationSubtype,
     pub rect: Rect,
+    /// Ink with alpha < 1 is a highlighter and must composite like markup.
+    pub alpha: f32,
 }
 
 /// On-screen representation. Never inferred from geometry: the subtype is

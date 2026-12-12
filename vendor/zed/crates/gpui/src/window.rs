@@ -5257,6 +5257,7 @@ impl Window {
             scale_factor,
             content_mask,
             color.opacity(opacity),
+            self.element_blend_mode(),
         ));
     }
 
