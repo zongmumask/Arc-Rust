@@ -78,6 +78,8 @@ struct Store {
     pdf_sidebar_open: bool,
     #[serde(default = "default_sidebar_width")]
     pdf_sidebar_width: f32,
+    #[serde(default = "default_inspector_width")]
+    pdf_inspector_width: f32,
     #[serde(default)]
     ai: AiSettings,
 }
@@ -88,6 +90,9 @@ fn default_sidebar_open() -> bool {
 fn default_sidebar_width() -> f32 {
     250.0
 }
+fn default_inspector_width() -> f32 {
+    280.0
+}
 
 impl Default for Store {
     fn default() -> Self {
@@ -95,6 +100,7 @@ impl Default for Store {
             default_page_zoom: DefaultPageZoom::FitWidth,
             pdf_sidebar_open: default_sidebar_open(),
             pdf_sidebar_width: default_sidebar_width(),
+            pdf_inspector_width: default_inspector_width(),
             ai: AiSettings::default(),
         }
     }
@@ -182,5 +188,19 @@ pub fn ai_api_key(provider: &str) -> String {
 pub fn set_ai_api_key(provider: &str, key: &str) {
     let mut store = load();
     store.ai.api_keys.insert(provider.to_string(), key.to_string());
+    save(&store);
+}
+
+/// Persisted PDF window inspector width.
+pub fn pdf_inspector_width() -> f32 {
+    load().pdf_inspector_width
+}
+
+pub fn set_pdf_inspector_width(width: f32) {
+    if !width.is_finite() || width <= 0.0 {
+        return;
+    }
+    let mut store = load();
+    store.pdf_inspector_width = width;
     save(&store);
 }

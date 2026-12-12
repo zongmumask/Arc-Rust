@@ -150,13 +150,43 @@ impl Document {
                 continue;
             };
             for (index, annot) in page.annotations().into_iter().enumerate() {
+                let state = super::annotation_state_at(&page, index);
+                let title = state
+                    .as_ref()
+                    .map(|state| state.title.clone())
+                    .unwrap_or_else(|| annot.string_value("Title").unwrap_or_default());
+                let contents = state
+                    .as_ref()
+                    .map(|state| state.contents.clone())
+                    .unwrap_or_else(|| annot.string_value("Contents").unwrap_or_default());
                 result.push(super::AnnotationSnapshot {
                     page: id,
                     index,
                     subtype: annot.subtype,
                     rect: annot.rect,
-                    title: annot.string_value("Title").unwrap_or_default(),
-                    contents: annot.string_value("Contents").unwrap_or_default(),
+                    title,
+                    contents,
+                    color: state.as_ref().map_or((0.0, 0.0, 0.0), |state| state.color),
+                    alpha: state.as_ref().map_or(1.0, |state| state.alpha),
+                    fill_color: state.as_ref().and_then(|state| state.fill_color),
+                    fill_alpha: state.as_ref().map_or(1.0, |state| state.fill_alpha),
+                    border_width: state.as_ref().map_or(1.0, |state| state.border_width),
+                    name: state
+                        .as_ref()
+                        .map(|state| state.name.clone())
+                        .unwrap_or_default(),
+                    date_format: state
+                        .as_ref()
+                        .map(|state| state.date_format.clone())
+                        .unwrap_or_default(),
+                    quads: state
+                        .as_ref()
+                        .map(|state| state.quads.clone())
+                        .unwrap_or_default(),
+                    shape_type: state
+                        .as_ref()
+                        .map(|state| state.shape_type.clone())
+                        .unwrap_or_default(),
                 });
             }
         }

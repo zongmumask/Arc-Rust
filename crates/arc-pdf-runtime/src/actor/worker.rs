@@ -10,15 +10,17 @@ use super::message::{LayerSnapshot, Request};
 use super::session::{
     annotation_commands, annotation_removal_commands, commands_for, delete_page_commands,
     fillsign_commands, image_commands, markup_commands, move_page_commands,
-    object_matrix_commands, reorder_commands, rotate_page_commands, WatermarkSession,
+    object_matrix_commands, reorder_commands, rotate_page_commands, UpdateAnnotationCommand,
+    WatermarkSession,
 };
 use super::types::{ActorError, DocumentInfo, SaveReport, UndoStatus};
 use crate::pdfium_gate::PdfiumGate;
 use arc_pdf_core::{PageId, TextSelection};
 use arc_pdf_engine::{
-    annotation_edit_at, create_annotation, create_fill_sign, create_image, create_text_markup,
-    delete_page, move_page, object_matrix, paragraph_at, remove_annotation, remove_object,
-    reorder_object, rotate_page, transform_object, Document, DocumentEditor, PendingSession,
+    annotation_edit_at, annotation_state_at, create_annotation, create_fill_sign, create_image,
+    create_text_markup, delete_page, move_page, object_matrix, paragraph_at, remove_annotation,
+    remove_object, reorder_object, rotate_page, transform_object, update_annotation, Document,
+    DocumentEditor, PendingSession,
 };
 use futures::StreamExt;
 use std::path::PathBuf;
@@ -482,6 +484,46 @@ fn handle(
                     }
                     let (undo, redo) = annotation_removal_commands(page, index, &edit);
                     editor.register_undo(undo, redo);
+                    editor.mark_annotation_dirty(page.0);
+                    Ok(true)
+                });
+            let _ = reply.send(result);
+        }
+        Request::UpdateAnnotation {
+            page,
+            index,
+            state,
+            reply,
+        } => {
+            let result: std::result::Result<bool, ActorError> = editor
+                .as_mut()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    let before = {
+                        let document = editor.document();
+                        let page_handle = document
+                            .page(page)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?;
+                        annotation_state_at(&page_handle, index)
+                    };
+                    let Some(before) = before else {
+                        return Ok(false);
+                    };
+                    if before == state {
+                        return Ok(true);
+                    }
+                    {
+                        let document = editor.document();
+                        let page_handle = document
+                            .page(page)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?;
+                        update_annotation(&page_handle, index, &state)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?;
+                    }
+                    editor.register_undo(
+                        Box::new(UpdateAnnotationCommand::new(page, index, before)),
+                        Box::new(UpdateAnnotationCommand::new(page, index, state.clone())),
+                    );
                     editor.mark_annotation_dirty(page.0);
                     Ok(true)
                 });

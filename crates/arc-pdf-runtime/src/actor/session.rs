@@ -5,10 +5,11 @@
 //! handle crosses the actor boundary.
 
 use arc_pdf_engine::{
-    apply_watermark, create_annotation, create_fill_sign, create_image, create_text_markup,
-    current_document, delete_page, insert_page, remove_annotation, remove_object,
-    remove_text_markup, remove_watermark, reorder_object, reorder_pages, set_page_rotation,
-    transform_object, Command, CommitPayload, EngineError, PdfSession, Result, TextEditSnapshot,
+    annotation_state_at, apply_watermark, create_annotation, create_fill_sign, create_image,
+    create_text_markup, current_document, delete_page, insert_page, remove_annotation,
+    remove_object, remove_text_markup, remove_watermark, reorder_object, reorder_pages,
+    set_page_rotation, transform_object, update_annotation, Command, CommitPayload, EngineError,
+    PdfSession, Result, TextEditSnapshot,
 };
 
 use super::edit::{EditCommand, MarkupEdit};
@@ -217,6 +218,46 @@ pub fn annotation_commands(
         }),
         Box::new(CreateAnnotationCommand { edit: edit.clone() }),
     )
+}
+
+/// Reversible edit of an existing annotation's inspector state.
+///
+/// Each execution snapshots the current state first and returns a command that
+/// writes it back, so undo/redo also restores markup subtype conversions.
+#[derive(Debug)]
+pub struct UpdateAnnotationCommand {
+    page: arc_pdf_core::PageId,
+    index: usize,
+    state: arc_pdf_core::AnnotationState,
+}
+
+impl UpdateAnnotationCommand {
+    pub fn new(
+        page: arc_pdf_core::PageId,
+        index: usize,
+        state: arc_pdf_core::AnnotationState,
+    ) -> Self {
+        Self { page, index, state }
+    }
+}
+
+impl Command for UpdateAnnotationCommand {
+    fn label(&self) -> &'static str {
+        "Edit annotation"
+    }
+
+    fn execute(&self) -> Result<Box<dyn Command>> {
+        let document = current_document()?;
+        let page = document.page(self.page)?;
+        let inverse = annotation_state_at(&page, self.index)
+            .ok_or_else(|| EngineError::new("annotation not found"))?;
+        update_annotation(&page, self.index, &self.state)?;
+        Ok(Box::new(Self {
+            page: self.page,
+            index: self.index,
+            state: inverse,
+        }))
+    }
 }
 
 #[derive(Debug)]

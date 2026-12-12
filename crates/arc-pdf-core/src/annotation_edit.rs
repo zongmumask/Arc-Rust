@@ -50,6 +50,32 @@ pub struct AnnotationEdit {
     pub contents: String,
 }
 
+/// Send-safe editable description of an existing annotation.
+///
+/// Unlike `AnnotationEdit` (which describes a drawable annotation suitable for
+/// creation/removal), this snapshot carries every field a typed annotation
+/// inspector can edit, including PDF dictionary keys and markup quad points.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnnotationState {
+    pub page: PageId,
+    pub index: usize,
+    pub subtype_raw: i32,
+    /// Bounding box in page view space (top-left origin, PDF points).
+    pub rect: Rect,
+    pub color: (f32, f32, f32),
+    pub alpha: f32,
+    pub fill_color: Option<(f32, f32, f32)>,
+    pub fill_alpha: f32,
+    pub border_width: f32,
+    pub contents: String,
+    pub title: String,
+    pub name: String,
+    pub date_format: String,
+    /// PDF user space quad points: `[x1, y1, x2, y2, x3, y3, x4, y4]`.
+    pub quads: Vec<[f32; 8]>,
+    pub shape_type: String,
+}
+
 impl AnnotationEdit {
     pub fn ink(
         page: PageId,
@@ -115,5 +141,44 @@ impl AnnotationEdit {
             line_width,
             contents: String::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state() -> AnnotationState {
+        AnnotationState {
+            page: PageId(3),
+            index: 1,
+            subtype_raw: 9,
+            rect: Rect::new(10.0, 20.0, 80.0, 12.0),
+            color: (1.0, 0.5, 0.0),
+            alpha: 0.75,
+            fill_color: None,
+            fill_alpha: 1.0,
+            border_width: 1.5,
+            contents: "note".into(),
+            title: "Annotator".into(),
+            name: "HL".into(),
+            date_format: "D:YYYY".into(),
+            quads: vec![[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]],
+            shape_type: "Rectangle".into(),
+        }
+    }
+
+    #[test]
+    fn annotation_state_partial_eq_compares_all_editable_fields() {
+        let baseline = state();
+        assert_eq!(baseline, state());
+
+        let mut changed = baseline.clone();
+        changed.contents = "edited".into();
+        assert_ne!(baseline, changed);
+
+        let mut changed = baseline.clone();
+        changed.quads.clear();
+        assert_ne!(baseline, changed);
     }
 }
