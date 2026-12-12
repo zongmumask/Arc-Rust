@@ -568,18 +568,25 @@ impl<'a> Iterator for BatchIterator<'a> {
                 Some(PrimitiveBatch::Quads(quads_start..quads_end))
             }
             PrimitiveKind::Path => {
+                let blend_mode = self.paths_iter.peek().unwrap().blend_mode;
                 let paths_start = self.paths_start;
                 let mut paths_end = paths_start + 1;
                 self.paths_iter.next();
                 while self
                     .paths_iter
-                    .next_if(|path| (path.order, batch_kind) < max_order_and_kind)
+                    .next_if(|path| {
+                        (path.order, batch_kind) < max_order_and_kind
+                            && path.blend_mode == blend_mode
+                    })
                     .is_some()
                 {
                     paths_end += 1;
                 }
                 self.paths_start = paths_end;
-                Some(PrimitiveBatch::Paths(paths_start..paths_end))
+                Some(PrimitiveBatch::Paths {
+                    range: paths_start..paths_end,
+                    blend_mode,
+                })
             }
             PrimitiveKind::Underline => {
                 let underlines_start = self.underlines_start;
@@ -692,7 +699,10 @@ impl<'a> Iterator for BatchIterator<'a> {
 pub enum PrimitiveBatch {
     Shadows(Range<usize>),
     Quads(Range<usize>),
-    Paths(Range<usize>),
+    Paths {
+        range: Range<usize>,
+        blend_mode: BlendMode,
+    },
     Underlines(Range<usize>),
     MonochromeSprites {
         texture_id: AtlasTextureId,
@@ -717,7 +727,7 @@ impl PrimitiveBatch {
         match self {
             Self::Shadows(range) => format!("shadows ({})", range.len()),
             Self::Quads(range) => format!("quads ({})", range.len()),
-            Self::Paths(range) => format!("paths ({})", range.len()),
+            Self::Paths { range, .. } => format!("paths ({})", range.len()),
             Self::Underlines(range) => format!("underlines ({})", range.len()),
             Self::MonochromeSprites { texture_id, range } => {
                 format!(
@@ -1137,6 +1147,7 @@ pub struct PaintedPath {
     bounds: Bounds<ScaledPixels>,
     tiles: Rc<PathTiles>,
     paint: PathPaint,
+    blend_mode: BlendMode,
 }
 
 #[expect(missing_docs)]
@@ -1147,6 +1158,7 @@ impl PaintedPath {
         scale_factor: f32,
         content_mask: ContentMask<Pixels>,
         color: Background,
+        blend_mode: BlendMode,
     ) -> Self {
         let content_mask = content_mask.scale(scale_factor);
         let mut tiles = path.bin(scale_factor);
@@ -1163,6 +1175,7 @@ impl PaintedPath {
             bounds: tiles.painted_bounds(),
             tiles: Rc::new(tiles),
             paint,
+            blend_mode,
         }
     }
 

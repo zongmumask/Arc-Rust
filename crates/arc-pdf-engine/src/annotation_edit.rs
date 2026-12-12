@@ -193,7 +193,14 @@ pub fn annotation_state_at(page: &Page<'_>, index: usize) -> Option<AnnotationSt
         fill_alpha,
         border_width: read_border_width(raw),
         contents: annot.string_value("Contents").unwrap_or_default(),
-        title: annot.string_value("Title").unwrap_or_default(),
+        // PDF annotation author is the standard /T entry. ArcPDFKit reads /T;
+        // the previous "Title" key was non-standard and left the list blank.
+        title: annot
+            .string_value("T")
+            .ok()
+            .filter(|value| !value.is_empty())
+            .or_else(|| annot.string_value("Title").ok())
+            .unwrap_or_default(),
         name: annot.string_value("Name").unwrap_or_default(),
         date_format: annot.string_value("DateFormat").unwrap_or_default(),
         quads,
@@ -265,7 +272,7 @@ pub fn update_annotation(page: &Page<'_>, index: usize, state: &AnnotationState)
     }
 
     annot.set_string_value("Contents", &state.contents)?;
-    annot.set_string_value("Title", &state.title)?;
+    annot.set_string_value("T", &state.title)?;
     annot.set_string_value("Name", &state.name)?;
     annot.set_string_value("DateFormat", &state.date_format)?;
     annot.set_string_value(SHAPE_TYPE_KEY_NAME, &state.shape_type)?;

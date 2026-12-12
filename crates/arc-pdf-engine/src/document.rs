@@ -154,7 +154,7 @@ impl Document {
                 let title = state
                     .as_ref()
                     .map(|state| state.title.clone())
-                    .unwrap_or_else(|| annot.string_value("Title").unwrap_or_default());
+                    .unwrap_or_else(|| annot.string_value("T").unwrap_or_default());
                 let contents = state
                     .as_ref()
                     .map(|state| state.contents.clone())

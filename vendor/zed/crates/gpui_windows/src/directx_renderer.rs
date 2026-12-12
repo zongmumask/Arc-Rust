@@ -436,7 +436,7 @@ impl DirectXRenderer {
                     quad_cursor += range.len() as u32;
                     self.draw_quads(range.start, range.len())
                 }
-                PrimitiveBatch::Paths(range) => {
+                PrimitiveBatch::Paths { range, .. } => {
                     let tiles_start = path_tile_cursor;
                     path_tile_cursor += scene.paths[range]
                         .iter()

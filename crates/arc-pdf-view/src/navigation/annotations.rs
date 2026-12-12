@@ -172,10 +172,41 @@ impl super::NavigationPanelState {
             if let Some(this) = this.upgrade() {
                 cx.update_entity(&this, |panel: &mut Self, _| {
                     panel.annotation_preview_inflight.remove(&key);
-                    if let Ok(Ok(Some(geometry))) = result {
-                        panel
-                            .annotation_previews
-                            .insert(key, AnnotationPreview::Vector(Arc::new(geometry)));
+                    match result {
+                        Ok(Ok(Some(geometry))) => {
+                            let ink_strokes = match &geometry.geometry {
+                                arc_pdf_engine::VectorGeometry::Ink { strokes, .. } => {
+                                    Some(strokes.len())
+                                }
+                                _ => None,
+                            };
+                            log::debug!(
+                                "[annotation-list] preview geometry key={:?} subtype={:?} ink_strokes={:?}",
+                                key,
+                                subtype,
+                                ink_strokes
+                            );
+                            panel
+                                .annotation_previews
+                                .insert(key, AnnotationPreview::Vector(Arc::new(geometry)));
+                        }
+                        Ok(Ok(None)) => log::debug!(
+                            "[annotation-list] preview geometry missing key={:?} subtype={:?}",
+                            key,
+                            subtype
+                        ),
+                        Ok(Err(error)) => log::debug!(
+                            "[annotation-list] preview geometry failed key={:?} subtype={:?}: {}",
+                            key,
+                            subtype,
+                            error
+                        ),
+                        Err(error) => log::debug!(
+                            "[annotation-list] preview geometry channel failed key={:?} subtype={:?}: {:?}",
+                            key,
+                            subtype,
+                            error
+                        ),
                     }
                 });
             }
@@ -669,21 +700,26 @@ fn wrapped_height(window: &Window, text: &str, width: f32, font_size: f32) -> f3
     if text.is_empty() {
         return 0.0;
     }
+    let run = window.text_style().to_run(text.len());
     let lines = window
         .text_system()
         .shape_text(
             text.to_string().into(),
             px(font_size),
-            &[] as &[gpui::TextRun],
+            &[run],
             Some(px(width.max(1.0))),
             None,
         )
         .unwrap_or_default();
-    let line_height = lines
-        .first()
-        .map(|line| (line.ascent() + line.descent()).as_f32())
-        .unwrap_or(font_size * 1.4);
-    (lines.len().max(1) as f32) * line_height
+    // `shape_text` returns one WrappedLine per source line; visual rows are in
+    // `wrap_boundaries`. Using `lines.len()` treated a wrapped paragraph as a
+    // single line, which made the colour indicator only one line tall.
+    let visual_lines: usize = lines
+        .iter()
+        .map(|line| line.wrap_boundaries().len().max(1))
+        .sum();
+    let line_height = if font_size == 12.0 { 16.0 } else { font_size * 1.4 };
+    (visual_lines.max(1) as f32) * line_height
 }
 
 fn annotation_row_height(window: &Window, item: &AnnotationSnapshot, width: f32) -> f32 {
@@ -928,6 +964,9 @@ fn note_badge(
         .child(
             div()
                 .px(px(10.))
+                .w_full()
+                .whitespace_normal()
+                .line_height(px(16.))
                 .text_size(px(12.))
                 .text_color(colors.text)
                 .child(contents.to_string()),
@@ -966,6 +1005,9 @@ fn render_note_row(item: &AnnotationSnapshot, contents_height: f32, colors: &Nav
             div()
                 .mt(px(2.))
                 .mx(px(10.))
+                .w_full()
+                .whitespace_normal()
+                .line_height(px(16.))
                 .text_size(px(12.))
                 .text_color(colors.text)
                 .child(item.contents.clone()),
@@ -989,6 +1031,7 @@ fn render_markup_row(
             .flex()
             .child(
                 div()
+                    .w_full()
                     .h(px(30.))
                     .flex()
                     .items_center()
@@ -1023,6 +1066,10 @@ fn render_markup_row(
             .child(
                 div()
                     .ml(px(10.))
+                    .flex_1()
+                    .min_w(px(0.))
+                    .whitespace_normal()
+                    .line_height(px(16.))
                     .text_size(px(12.))
                     .text_color(colors.text)
                     .child(item.markup_text.clone()),
@@ -1138,64 +1185,66 @@ struct ThumbTransform {
     scale: f32,
     dx: f32,
     dy: f32,
+    origin_x: f32,
+    origin_y: f32,
 }
 
 fn map_thumb_point(value: Vec2, transform: ThumbTransform) -> Point<Pixels> {
     gpui::point(
-        px(transform.dx + value.x * transform.scale),
-        px(transform.dy - value.y * transform.scale),
+        px(transform.origin_x + transform.dx + value.x * transform.scale),
+        px(transform.origin_y + transform.dy - value.y * transform.scale),
     )
 }
 
-fn geometry_bounds(geometry: &AnnotationVectorSnapshot) -> (f32, f32, f32, f32) {
-    let mut min_x = geometry.rect.origin.x;
-    let mut max_x = geometry.rect.origin.x + geometry.rect.size.width;
-    let mut min_y = geometry.rect.origin.y;
-    let mut max_y = geometry.rect.origin.y + geometry.rect.size.height;
-    let mut visit = |p: Vec2| {
-        min_x = min_x.min(p.x);
-        max_x = max_x.max(p.x);
-        min_y = min_y.min(p.y);
-        max_y = max_y.max(p.y);
-    };
-    match &geometry.geometry {
-        arc_pdf_engine::VectorGeometry::Ink { strokes, .. } => {
-            for stroke in strokes {
-                for point in stroke {
-                    visit(*point);
-                }
-            }
+/// Bounding box of the actual ink strokes only. macOS deliberately ignores
+/// `/Rect` here: some producers write an oversized rect, which would shrink
+/// the thumbnail to invisibility.
+fn strokes_bounds(strokes: &[Vec<Vec2>]) -> Option<(f32, f32, f32, f32)> {
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut has_point = false;
+    for stroke in strokes {
+        for point in stroke {
+            has_point = true;
+            min_x = min_x.min(point.x);
+            max_x = max_x.max(point.x);
+            min_y = min_y.min(point.y);
+            max_y = max_y.max(point.y);
         }
-        arc_pdf_engine::VectorGeometry::Paths { paths, .. } => {
-            for path in paths {
-                for point in &path.points {
-                    visit(*point);
-                }
-            }
-        }
-        arc_pdf_engine::VectorGeometry::Empty => {}
     }
-    (min_x, min_y, max_x, max_y)
+    has_point.then_some((min_x, min_y, max_x, max_y))
 }
 
-fn transform_for(bounds: (f32, f32, f32, f32), side: f32, pad: f32) -> ThumbTransform {
+fn transform_for(
+    bounds: (f32, f32, f32, f32),
+    side: f32,
+    pad: f32,
+    origin: Point<Pixels>,
+    force_scale: Option<f32>,
+) -> ThumbTransform {
     let (min_x, min_y, max_x, max_y) = bounds;
     let width = (max_x - min_x).max(0.0);
     let height = (max_y - min_y).max(0.0);
     let area = (side - pad * 2.0).max(1.0);
-    let scale = if width <= 0.0 && height <= 0.0 {
-        1.0
-    } else if width <= 0.0 {
-        area / height.max(1.0)
-    } else if height <= 0.0 {
-        area / width.max(1.0)
-    } else {
-        (area / width).min(area / height)
-    };
+    let scale = force_scale.unwrap_or_else(|| {
+        if width <= 0.0 && height <= 0.0 {
+            1.0
+        } else if width <= 0.0 {
+            area / height.max(1.0)
+        } else if height <= 0.0 {
+            area / width.max(1.0)
+        } else {
+            (area / width).min(area / height)
+        }
+    });
     ThumbTransform {
         scale,
         dx: (side - width * scale) / 2.0 - min_x * scale,
         dy: (side - height * scale) / 2.0 + max_y * scale,
+        origin_x: origin.x.as_f32(),
+        origin_y: origin.y.as_f32(),
     }
 }
 
@@ -1246,7 +1295,6 @@ fn vector_thumbnail(
         move |_, _, _| (),
         move |bounds, _, window, _| {
             let side = bounds.size.width.as_f32().min(bounds.size.height.as_f32());
-            let bounds_info = geometry_bounds(&geometry);
             let mut paths: Vec<(Path, gpui::Rgba)> = Vec::new();
             match &geometry.geometry {
                 arc_pdf_engine::VectorGeometry::Ink {
@@ -1254,9 +1302,37 @@ fn vector_thumbnail(
                     stroke,
                     line_width,
                 } => {
-                    let transform = transform_for(bounds_info, side, 4.0);
-                    let scaled = (*line_width * transform.scale).clamp(2.0, side * 0.25);
-                    let mut builder = PathBuilder::stroke(px(scaled));
+                    let Some(stroke_bounds) = strokes_bounds(strokes) else {
+                        log::debug!("[annotation-list] ink preview has no strokes");
+                        return;
+                    };
+                    let raw_width = (stroke_bounds.2 - stroke_bounds.0).max(0.0);
+                    let raw_height = (stroke_bounds.3 - stroke_bounds.1).max(0.0);
+                    let is_dot = (raw_width <= 0.0 && raw_height <= 0.0)
+                        || (raw_width < *line_width && raw_height < *line_width);
+                    let transform = transform_for(
+                        stroke_bounds,
+                        side,
+                        4.0,
+                        bounds.origin,
+                        is_dot.then_some(1.0),
+                    );
+                    let max_line_width = (side * 0.25).max(4.0);
+                    let effective_width = if is_dot {
+                        (*line_width).max(4.0)
+                    } else {
+                        (*line_width * transform.scale)
+                            .max(1.0)
+                            .min(max_line_width)
+                    };
+                    let options = StrokeOptions {
+                        line_width: effective_width,
+                        line_cap: LineCap::Round,
+                        line_join: LineJoin::Round,
+                        miter_limit: 4.0,
+                    };
+                    let mut builder = PathBuilder::stroke(px(options.line_width))
+                        .with_style(PathStyle::Stroke(options));
                     for stroke_points in strokes {
                         for (index, point) in stroke_points.iter().enumerate() {
                             let mapped = map_thumb_point(*point, transform);
@@ -1276,6 +1352,16 @@ fn vector_thumbnail(
                     }
                     if let Ok(path) = builder.build() {
                         let color = stroke.map(|c| rgba(c, fallback.a)).unwrap_or(fallback);
+                        log::trace!(
+                            "[annotation-list] ink paint strokes={} bbox={:?} scale={:.4} line={:.2} alpha={:.2} origin=({:.1},{:.1})",
+                            strokes.len(),
+                            stroke_bounds,
+                            transform.scale,
+                            effective_width,
+                            fallback.a,
+                            bounds.origin.x.as_f32(),
+                            bounds.origin.y.as_f32()
+                        );
                         paths.push((path, color));
                     }
                 }
@@ -1284,6 +1370,8 @@ fn vector_thumbnail(
                         (bbox.origin.x, bbox.origin.y, bbox.origin.x + bbox.size.width, bbox.origin.y + bbox.size.height),
                         side,
                         6.0,
+                        bounds.origin,
+                        None,
                     );
                     let fallback_rgb = Rgb {
                         r: fallback.r,

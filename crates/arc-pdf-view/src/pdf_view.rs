@@ -311,6 +311,11 @@ impl PdfView {
                     rect,
                 } => {
                     this.select_annotation(*page, *index, *preserve_session, cx);
+                    let alpha = this
+                        .annotation_snapshots
+                        .iter()
+                        .find(|item| item.page.0 as usize == *page && item.index == *index)
+                        .map_or(1.0, |item| item.alpha);
                     this.request_annotation_layer(
                         crate::annotation_layer::AnnotationLayerSnapshot {
                             selection: crate::annotation_layer::AnnotationSelection {
@@ -319,6 +324,7 @@ impl PdfView {
                             },
                             subtype: *subtype,
                             rect: *rect,
+                            alpha,
                         },
                         cx,
                     );
@@ -508,6 +514,9 @@ impl PdfView {
         let actor = self.actor.clone();
         let view = cx.entity().downgrade();
 
+        // Ink is always vector: the eraser edits its stroke geometry live.
+        // Highlighter ink is composited with Multiply at paint time, using
+        // the same vector path with GPUI's patched path blend support.
         if AnnotationRepresentation::for_subtype(snapshot.subtype, false)
             == AnnotationRepresentation::Vector
         {
@@ -527,11 +536,23 @@ impl PdfView {
                             return;
                         }
                         if let Some(geometry) = geometry {
+                            log::debug!(
+                                "[Render][Annotation] vector ready page={} index={} subtype={:?}",
+                                snapshot.selection.page.0,
+                                snapshot.selection.index,
+                                snapshot.subtype
+                            );
                             view.annotation_vector_layers
                                 .insert(key, Arc::new(geometry));
                             view.failed_annotation_layers.remove(&key);
                             cx.notify();
                         } else {
+                            log::debug!(
+                                "[Render][Annotation] vector failed page={} index={} subtype={:?}",
+                                snapshot.selection.page.0,
+                                snapshot.selection.index,
+                                snapshot.subtype
+                            );
                             view.failed_annotation_layers.insert(key);
                         }
                     });
@@ -557,9 +578,14 @@ impl PdfView {
             generation,
             flags: RenderFlags::default(),
         };
-        let guard = RenderGuard::for_tile(
+        // Render every AP annotation on a visible page, not only the ones
+        // whose rect currently intersects the viewport. The page-level
+        // visibility filter above already bounds the work, and Swift's
+        // `renderPreviewIfNeeded` likewise refreshes all page annotations.
+        // Using a tile-shaped guard here drops annotations below the fold and
+        // they never reappear reliably when scrolled into view.
+        let guard = RenderGuard::for_preview(
             annotation_key,
-            view_rect,
             if in_visible {
                 Priority::Preview
             } else {
@@ -601,12 +627,26 @@ impl PdfView {
                         return;
                     }
                     if let Some(raster) = raster {
+                        log::debug!(
+                            "[Render][Annotation] AP ready page={} index={} subtype={:?} size={}x{}",
+                            snapshot.selection.page.0,
+                            snapshot.selection.index,
+                            snapshot.subtype,
+                            raster.width,
+                            raster.height
+                        );
                         view.annotation_layers
                             .insert(key, crate::page_view::image_from_raster(&raster));
                         view.annotation_rects.insert(key, view_rect);
                         view.failed_annotation_layers.remove(&key);
                         cx.notify();
                     } else {
+                        log::debug!(
+                            "[Render][Annotation] AP failed page={} index={} subtype={:?}",
+                            snapshot.selection.page.0,
+                            snapshot.selection.index,
+                            snapshot.subtype
+                        );
                         view.failed_annotation_layers.insert(key);
                     }
                 });
@@ -814,6 +854,7 @@ impl PdfView {
                 },
                 subtype: item.subtype,
                 rect: item.rect,
+                alpha: item.alpha,
             })
             .collect();
         log::debug!(
@@ -1607,10 +1648,11 @@ impl PdfView {
             bucket.0,
             generation
         );
-        for (key, image) in &self.annotation_layers {
-            if let (Some(frame), Some(rect)) = (
+        for key in select_annotation_layer_keys(&self.annotation_layers, bucket) {
+            if let (Some(image), Some(frame), Some(rect)) = (
+                self.annotation_layers.get(&key),
                 self.frames.get(key.selection.page.0 as usize),
-                self.annotation_rects.get(key),
+                self.annotation_rects.get(&key),
             ) {
                 let bounds = Bounds::new(
                     point(
@@ -1619,7 +1661,7 @@ impl PdfView {
                     ),
                     size(px(rect.size.width * zoom), px(rect.size.height * zoom)),
                 );
-                let multiply = self.multiply_annotations.contains(key);
+                let multiply = self.multiply_annotations.contains(&key);
                 annotations.push((bounds, image.clone(), multiply));
             }
         }
@@ -1673,19 +1715,98 @@ impl PdfView {
         }
 
         let mut vectors = Vec::new();
+        let mut vectors_multiply = Vec::new();
         let scroll_origin = self.scroll_handle.bounds().origin;
+        // `build_vector_paths` adds this inset after scaling, so it must be
+        // in pixels: horizontal page centring plus the scroll viewport's
+        // window origin. Dividing by zoom shifted every ink/shape left.
         let vector_inset = inset + scroll_origin.x.as_f32();
         let vector_origin_y = scroll_origin.y.as_f32() / zoom;
-        for (key, snapshot) in &self.annotation_vector_layers {
-            if let Some(frame) = self.frames.get(key.selection.page.0 as usize) {
-                vectors.extend(crate::annotation_layer::build_vector_paths(
-                    snapshot,
+        for key in select_annotation_layer_keys(&self.annotation_vector_layers, bucket) {
+            if let (Some(snapshot), Some(frame)) = (
+                self.annotation_vector_layers.get(&key),
+                self.frames.get(key.selection.page.0 as usize),
+            ) {
+                // PDFium's `FPDFAnnot_GetColor` can return no colour for
+                // imported ink appearances even when /C exists. The snapshot
+                // loader reads /C from the dictionary, so use it as fallback;
+                // otherwise `build_vector_paths` drops every ink stroke.
+                let mut effective = snapshot.as_ref().clone();
+                let snapshot_meta = self
+                    .annotation_snapshots
+                    .iter()
+                    .find(|item| {
+                        item.page == key.selection.page && item.index == key.selection.index
+                    })
+                    .map(|item| {
+                        (
+                            arc_pdf_engine::Rgb {
+                                r: item.color.0,
+                                g: item.color.1,
+                                b: item.color.2,
+                            },
+                            item.alpha,
+                        )
+                    });
+                let fallback = snapshot_meta.map(|(rgb, _)| rgb);
+                let alpha = snapshot_meta.map_or(1.0, |(_, alpha)| alpha);
+                match &mut effective.geometry {
+                    arc_pdf_engine::VectorGeometry::Ink { stroke, .. } => {
+                        if stroke.is_none() {
+                            *stroke = fallback;
+                        }
+                    }
+                    arc_pdf_engine::VectorGeometry::Paths { paths, .. } => {
+                        for path in paths {
+                            if path.has_stroke && path.stroke.is_none() {
+                                path.stroke = fallback;
+                            }
+                        }
+                    }
+                    arc_pdf_engine::VectorGeometry::Empty => {}
+                }
+                let geometry = match &effective.geometry {
+                    arc_pdf_engine::VectorGeometry::Ink {
+                        strokes,
+                        stroke,
+                        line_width,
+                    } => {
+                        format!(
+                            "ink strokes={} widths={:?} line={:.2} color={:?}",
+                            strokes.len(),
+                            strokes.iter().map(|s| s.len()).collect::<Vec<_>>(),
+                            line_width,
+                            stroke
+                        )
+                    }
+                    arc_pdf_engine::VectorGeometry::Paths { paths, .. } => {
+                        format!("paths={}", paths.len())
+                    }
+                    arc_pdf_engine::VectorGeometry::Empty => "empty".into(),
+                };
+                let built = crate::annotation_layer::build_vector_paths(
+                    &effective,
                     frame.rect.origin.x,
                     frame.rect.origin.y + vector_origin_y,
                     frame.size_pt.height,
                     zoom,
                     vector_inset,
-                ));
+                );
+                log::trace!(
+                    "[Render][Annotation] vector build page={} index={} subtype={:?} {} -> paths={}",
+                    key.selection.page.0,
+                    key.selection.index,
+                    snapshot.subtype,
+                    geometry,
+                    built.len()
+                );
+                let multiply = snapshot.subtype == arc_pdf_engine::AnnotationSubtype::Ink
+                    && alpha < 0.999;
+                if multiply {
+                    vectors_multiply.extend(built);
+                } else {
+                    vectors.extend(built);
+                }
             }
         }
         let mut draft = self.draft_paint_paths();
@@ -1693,16 +1814,27 @@ impl PdfView {
             draft.push(hover);
         }
         draft.extend(self.text_edit_paint_paths());
+        log::debug!(
+            "[Render][Paint] state annotations={} vectors={} vectors_multiply={} draft={} outline={} scroll={:?}",
+            annotations.len(),
+            vectors.len(),
+            vectors_multiply.len(),
+            draft.len(),
+            annotation_outline.len(),
+            self.scroll_handle.bounds().origin
+        );
         PaintState {
             page_bounds: all_page_bounds,
             previews,
             tiles,
             annotations,
             vectors,
+            vectors_multiply,
             draft,
             annotation_outline,
             selections,
             selection_tint: self.selection_tint.clone(),
+            scroll_origin: self.scroll_handle.bounds().origin,
         }
     }
 
@@ -2106,15 +2238,53 @@ impl PdfView {
                             }
                         }
                         // Native vector annotations share the same layer slot.
-                        // Geometry is rebuilt for the current zoom in paint_state.
+                        // Geometry is rebuilt for the current zoom in paint_state
+                        // and includes `scroll_origin`; translate by the delta
+                        // to the canvas origin so it scrolls with page images.
+                        let path_offset = point(
+                            bounds.origin.x - state.scroll_origin.x,
+                            bounds.origin.y - state.scroll_origin.y,
+                        );
+                        log::trace!(
+                            "[Render][Paint] vector paths={} draft={} outline={} scroll={:?} canvas={:?} offset={:?}",
+                            state.vectors.len(),
+                            state.draft.len(),
+                            state.annotation_outline.len(),
+                            state.scroll_origin,
+                            bounds.origin,
+                            path_offset
+                        );
                         for vector in &state.vectors {
-                            window.paint_path(vector.path.clone(), vector.color);
+                            window.paint_path(
+                                vector.path.transformed(1.0, path_offset),
+                                vector.color,
+                            );
                         }
+                        // Highlighter ink stays vector so the eraser can edit
+                        // its strokes. GPUI's patched path blending lets the
+                        // same path composite with Multiply.
+                        window.with_blend_mode(BlendMode::Multiply, |window| {
+                            for vector in &state.vectors_multiply {
+                                window.paint_path(
+                                    vector.path.transformed(1.0, path_offset),
+                                    vector.color,
+                                );
+                            }
+                        });
                         for vector in &state.draft {
-                            window.paint_path(vector.path.clone(), vector.color);
+                            window.paint_path(
+                                vector.path.transformed(1.0, path_offset),
+                                vector.color,
+                            );
                         }
+                        // Selection outline is built in canvas-local space,
+                        // so it needs the full canvas origin, not just the
+                        // scroll delta.
                         for outline in &state.annotation_outline {
-                            window.paint_path(outline.path.clone(), outline.color);
+                            window.paint_path(
+                                outline.path.transformed(1.0, bounds.origin),
+                                outline.color,
+                            );
                         }
                     },
                 )
@@ -2132,10 +2302,51 @@ struct PaintState {
     tiles: Vec<(Bounds<gpui::Pixels>, std::sync::Arc<gpui::RenderImage>)>,
     annotations: Vec<(Bounds<gpui::Pixels>, std::sync::Arc<gpui::RenderImage>, bool)>,
     vectors: Vec<crate::annotation_layer::VectorPaintPath>,
+    vectors_multiply: Vec<crate::annotation_layer::VectorPaintPath>,
     draft: Vec<crate::annotation_layer::VectorPaintPath>,
     annotation_outline: Vec<crate::annotation_layer::VectorPaintPath>,
     selections: Vec<Bounds<gpui::Pixels>>,
     selection_tint: Arc<gpui::RenderImage>,
+    /// Origin captured from `ScrollHandle::bounds()`. Vector paths already
+    /// include this origin, so paint translates them by the canvas delta.
+    scroll_origin: gpui::Point<gpui::Pixels>,
+}
+
+/// Pick exactly one cached layer per annotation for the current zoom. Without
+/// this, old scale buckets remain in the cache and are painted alongside the
+/// new one; multiply layers stack and the highlight gets darker on every zoom.
+fn select_annotation_layer_keys<V>(
+    layers: &HashMap<crate::annotation_layer::AnnotationLayerKey, V>,
+    target_bucket: arc_pdf_render::ScaleBucket,
+) -> Vec<crate::annotation_layer::AnnotationLayerKey> {
+    let distance = |bucket: arc_pdf_render::ScaleBucket| {
+        (bucket.0 as i32 - target_bucket.0 as i32).abs()
+    };
+    let mut best: HashMap<
+        crate::annotation_layer::AnnotationSelection,
+        crate::annotation_layer::AnnotationLayerKey,
+    > = HashMap::new();
+    for &key in layers.keys() {
+        match best.get_mut(&key.selection) {
+            Some(current) => {
+                let current_distance = distance(current.scale_bucket);
+                let key_distance = distance(key.scale_bucket);
+                // Ties prefer the higher bucket so the result is deterministic
+                // and favours the sharper cached layer.
+                if current_distance < key_distance
+                    || (current_distance == key_distance
+                        && current.scale_bucket.0 >= key.scale_bucket.0)
+                {
+                    continue;
+                }
+                *current = key;
+            }
+            None => {
+                best.insert(key.selection, key);
+            }
+        }
+    }
+    best.into_values().collect()
 }
 
 /// PDF annotation rects use a bottom-left origin; the document view uses
@@ -2217,6 +2428,31 @@ impl Render for PdfView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn annotation_layer_selection_picks_one_closest_bucket() {
+        let selection = crate::annotation_layer::AnnotationSelection {
+            page: PageId(0),
+            index: 0,
+        };
+        let mut layers = HashMap::new();
+        layers.insert(
+            crate::annotation_layer::AnnotationLayerKey::new(selection, ScaleBucket(0)),
+            0,
+        );
+        layers.insert(
+            crate::annotation_layer::AnnotationLayerKey::new(selection, ScaleBucket(4)),
+            1,
+        );
+        layers.insert(
+            crate::annotation_layer::AnnotationLayerKey::new(selection, ScaleBucket(8)),
+            2,
+        );
+
+        let picked = select_annotation_layer_keys(&layers, ScaleBucket(6));
+        assert_eq!(picked.len(), 1);
+        assert_eq!(picked[0].scale_bucket.0, 8);
+    }
 
     #[test]
     fn annotation_rect_flips_from_pdf_to_view_coordinates() {
