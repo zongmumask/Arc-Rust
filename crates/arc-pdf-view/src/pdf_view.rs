@@ -68,6 +68,10 @@ use std::time::Duration;
 const ZOOM_MIN: f32 = 0.25;
 const ZOOM_MAX: f32 = 8.0;
 const WHEEL_ZOOM_STEP: f32 = 0.25;
+/// Side breathing room used only in Fit Width mode. The shared page-frame
+/// margin stays small for fixed zoom levels; Fit Width scales the page so
+/// both sides keep this many PDF points of space.
+const FIT_WIDTH_MARGIN_PT: f32 = 12.0;
 /// Slight overlap hides one-device-pixel seams between adjacent tile images.
 const TILE_SEAM_OVERLAP_PX: f32 = 1.0;
 const REMOVE_DELAY: Duration = Duration::from_millis(150);
@@ -985,8 +989,9 @@ impl PdfView {
         let content_width = self
             .frames
             .iter()
-            .map(|frame| frame.rect.origin.x + frame.rect.size.width + PAGE_MARGIN_PT)
-            .fold(0.0f32, f32::max);
+            .map(|frame| frame.rect.origin.x + frame.rect.size.width)
+            .fold(0.0f32, f32::max)
+            + self.horizontal_page_margin();
         if content_width <= 0.0 {
             return;
         }
@@ -1008,6 +1013,7 @@ impl PdfView {
     /// scale on the next render. Mirrors Swift `zoomToFitWidth`.
     pub fn set_fit_width(&mut self, cx: &mut Context<Self>) {
         self.fit_width = true;
+        self.rebuild_frames();
         cx.notify();
     }
 
@@ -1097,6 +1103,14 @@ impl PdfView {
 
     fn rebuild_frames(&mut self) {
         self.frames = page_frame(&self.page_sizes);
+        if self.fit_width {
+            // `page_frame` reserves PAGE_MARGIN_PT on each side. Shift pages
+            // right so Fit Width can reserve FIT_WIDTH_MARGIN_PT symmetrically.
+            let shift = FIT_WIDTH_MARGIN_PT - PAGE_MARGIN_PT;
+            for frame in &mut self.frames {
+                frame.rect.origin.x += shift;
+            }
+        }
     }
 
     fn current_viewport(&self, window: &Window) -> Option<Viewport> {
@@ -1140,6 +1154,14 @@ impl PdfView {
         ))
     }
 
+    fn horizontal_page_margin(&self) -> f32 {
+        if self.fit_width {
+            FIT_WIDTH_MARGIN_PT
+        } else {
+            PAGE_MARGIN_PT
+        }
+    }
+
     /// Extra left padding when the page stack is narrower than the viewport.
     /// GPUI cannot scroll a child smaller than its container, so the page must
     /// be drawn inside an enlarged content area to stay horizontally centred.
@@ -1149,7 +1171,7 @@ impl PdfView {
             .iter()
             .map(|frame| frame.rect.origin.x + frame.rect.size.width)
             .fold(0.0f32, f32::max)
-            + PAGE_MARGIN_PT;
+            + self.horizontal_page_margin();
         let content_px = content_pt * self.zoom;
         let viewport_px = self.scroll_handle.bounds().size.width.as_f32();
         if viewport_px > content_px {
@@ -1511,7 +1533,7 @@ impl PdfView {
             .iter()
             .map(|frame| frame.rect.origin.x + frame.rect.size.width)
             .fold(0.0f32, f32::max)
-            + PAGE_MARGIN_PT;
+            + self.horizontal_page_margin();
         let height = self
             .frames
             .iter()

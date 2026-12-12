@@ -973,9 +973,10 @@ impl Render for LibraryWindow {
         );
 
         let muted: Hsla = if dark { rgb(0x98989D).into() } else { rgb(0x6E6E73).into() };
-        // One opaque plane under the header and the browser, as quiet-md's note
-        // plane: the glass underlap no longer shows through beside the title.
-        let pane_bg = if dark { rgb(0x1C1C1E) } else { rgb(0xF7F7F7) };
+        // quiet-md Theme::bg_body(): the split content plane is the note
+        // itself — pure white in light mode and #1c1c1c in dark mode. The
+        // sidebar keeps the gray window surface, so the two stay distinct.
+        let pane_bg = if dark { rgb(0x1C1C1C) } else { rgb(0xFFFFFF) };
 
         let right_pane = div()
             .relative()

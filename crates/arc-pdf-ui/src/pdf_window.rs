@@ -3552,6 +3552,7 @@ impl PdfWindow {
         for index in 0..page_count {
             let selected = self.page_selection.is_selected(index);
             let thumbnail = navigation.thumbnail_image(index);
+            let border_image = thumbnail.clone();
             let col = index % PAGES_COLUMNS;
             let row = index / PAGES_COLUMNS;
             let left = PAGES_INSET_X.as_f32()
@@ -3593,8 +3594,6 @@ impl PdfWindow {
                             .items_center()
                             .justify_center()
                             .rounded(px(4.))
-                            .border(px(if selected { 3. } else { 0. }))
-                            .border_color(accent)
                             .bg(if dark { rgb(0x2C2C2E) } else { rgb(0xFFFFFF) })
                             .shadow(small_shadow())
                             .child(if let Some(image) = thumbnail {
@@ -3614,6 +3613,26 @@ impl PdfWindow {
                                     .child(format!("{}", index + 1))
                                     .child(tr("pages.title").into_owned())
                                     .into_any_element()
+                            })
+                            .when(selected, {
+                                let image = border_image.clone();
+                                move |d| {
+                                    d.child(
+                                        canvas(
+                                            |_, _, _| {},
+                                            move |bounds, _, window, _| {
+                                                paint_pages_selection(
+                                                    bounds,
+                                                    image.as_ref(),
+                                                    accent,
+                                                    window,
+                                                );
+                                            },
+                                        )
+                                        .absolute()
+                                        .inset(px(0.)),
+                                    )
+                                }
                             }),
                     )
                     .child(
@@ -4008,7 +4027,6 @@ impl PdfWindow {
                         .no_drag()
                         .on_click(cx.listener(Self::toggle_ai_panel)),
                 )
-                .child(div().w(px(1.)).h(px(20.)).mx(px(2.)).bg(border))
             })
             .child(
                 crate::tooltip::tip(toolbar_icon_button("pdf-home", PDF_HOME_SVG, dark, icon_color), crate::tooltip::tip_label("Show Library", None))
@@ -4237,9 +4255,14 @@ impl PdfWindow {
     fn render_chrome(
         &self,
         dark: bool,
-        center_x: Pixels,
+        sidebar_width: Pixels,
+        center_width: Pixels,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let center_x = sidebar_width + center_width / 2.;
+        // quiet-md Theme::bg_body(): the content plane extends through the
+        // top chrome so the PDF canvas and toolbar read as one surface.
+        let content_bg = if dark { rgb(0x1C1C1C) } else { rgb(0xFFFFFF) };
         let border: Rgba = if dark { rgb(0x3B3B3D) } else { rgb(0xD6D6D8) };
         let muted: Hsla = if dark {
             rgb(0x98989D).into()
@@ -4255,6 +4278,15 @@ impl PdfWindow {
             // The whole titlebar row is draggable; its second click zooms the
             // window, like quiet-md. Controls opt out with `no_drag`.
             .title_bar()
+            .child(
+                div()
+                    .absolute()
+                    .top(px(0.))
+                    .bottom(px(0.))
+                    .left(sidebar_width)
+                    .w(center_width)
+                    .bg(content_bg),
+            )
             .when(self.sidebar_width > px(0.), |d| d.child(self.render_sidebar_header(dark, cx)))
             .child(self.render_toolbar(dark, cx))
             // Work-mode buttons are centred on the PDF viewport, not the
@@ -4266,17 +4298,6 @@ impl PdfWindow {
                     .top(px(11.))
                     .child(self.render_workmode_group(dark, border, muted, cx)),
             )
-            .when(self.sidebar_width > px(0.), |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .top(px(0.))
-                        .bottom(px(0.))
-                        .left(self.sidebar_width - px(1.))
-                        .w(px(1.))
-                        .bg(border),
-                )
-            })
     }
 }
 
@@ -4314,8 +4335,15 @@ impl Render for PdfWindow {
             window.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         );
-        self.sidebar_glass
-            .sync(sidebar_width.into(), window, glass_dark);
+        self.sidebar_glass.sync(
+            if self.sidebar_open {
+                f32::from(sidebar_width)
+            } else {
+                0.
+            },
+            window,
+            glass_dark,
+        );
         self.navigation.update(cx, |nav, _| nav.set_sidebar_width(sidebar_width));
         // Keep the AI panel's read-only document context fresh.
         let title = self
@@ -4433,13 +4461,23 @@ impl Render for PdfWindow {
             )
         });
 
+        // LibraryWindow keeps this layer transparent when the native glass
+        // view is available; an opaque fill here would cover the glass that
+        // sits beneath GPUI's surface.
+        let workspace_bg: Hsla = if crate::platform::NativeSidebarGlass::supported() {
+            hsla(0., 0., 0., 0.)
+        } else if dark {
+            rgb(0x1C1C1E).into()
+        } else {
+            rgb(0xF7F7F7).into()
+        };
         div()
             .id("pdf-workspace")
             .key_context("pdf")
             .track_focus(&self.focus)
             .relative()
             .size_full()
-            .bg(if dark { rgb(0x1C1C1E) } else { rgb(0xF7F7F7) })
+            .bg(workspace_bg)
             .on_key_down(cx.listener(Self::on_save_key))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save(window, cx)))
             .capture_action(cx.listener(|this, _: &Undo, _, cx| {
@@ -4479,7 +4517,7 @@ impl Render for PdfWindow {
             }))
             .flex()
             .flex_col()
-            .child(self.render_chrome(dark, sidebar_width + center_width / 2., cx))
+            .child(self.render_chrome(dark, sidebar_width, center_width, cx))
             .child(
                 div()
                     .id("pdf-workspace")
@@ -4495,7 +4533,7 @@ impl Render for PdfWindow {
                             .flex_1()
                             .h_full()
                             .min_w(PDF_CENTER_MIN)
-                            .bg(if dark { rgb(0x1C1C1E) } else { rgb(0xFFFFFF) })
+                            .bg(if dark { rgb(0x1C1C1C) } else { rgb(0xFFFFFF) })
                             .on_mouse_down(
                                 MouseButton::Right,
                                 cx.listener(|this, ev: &MouseDownEvent, _, cx| {
@@ -4591,6 +4629,97 @@ impl Render for PdfWindow {
                         .size_0(),
                 )
             })
+    }
+}
+
+/// Paint the Pages grid selection ring around the PDF page's actual drawn
+/// rect, mirroring macOS `PageThumbnailItem.updateSelectionOverlayFrame`.
+fn paint_pages_selection(
+    bounds: Bounds<Pixels>,
+    image: Option<&Arc<RenderImage>>,
+    color: Hsla,
+    window: &mut Window,
+) {
+    let content = image
+        .and_then(|image| {
+            let image_size = image.size(0);
+            let image_w = image_size.width.0 as f32;
+            let image_h = image_size.height.0 as f32;
+            (image_w > 0.0 && image_h > 0.0).then(|| {
+                let scale = (bounds.size.width.as_f32() / image_w)
+                    .min(bounds.size.height.as_f32() / image_h);
+                let w = image_w * scale;
+                let h = image_h * scale;
+                Bounds::new(
+                    point(
+                        bounds.origin.x + px((bounds.size.width.as_f32() - w) * 0.5),
+                        bounds.origin.y + px((bounds.size.height.as_f32() - h) * 0.5),
+                    ),
+                    size(px(w), px(h)),
+                )
+            })
+        })
+        .unwrap_or(bounds);
+
+    // Expand around the actual page content, then clip to the thumbnail
+    // container exactly like the macOS overlay.
+    let expand = px(4.);
+    let x0 = (content.origin.x - expand).max(bounds.origin.x);
+    let y0 = (content.origin.y - expand).max(bounds.origin.y);
+    let x1 = (content.origin.x + content.size.width + expand)
+        .min(bounds.origin.x + bounds.size.width);
+    let y1 = (content.origin.y + content.size.height + expand)
+        .min(bounds.origin.y + bounds.size.height);
+
+    let border = px(3.);
+    let half = px(border.as_f32() * 0.5);
+    let x0 = x0 + half;
+    let y0 = y0 + half;
+    let x1 = x1 - half;
+    let y1 = y1 - half;
+    let radius = px(
+        4.0f32
+            .min((x1 - x0).as_f32() * 0.5)
+            .min((y1 - y0).as_f32() * 0.5),
+    );
+
+    let mut builder = PathBuilder::stroke(border);
+    builder.move_to(point(x0 + radius, y0));
+    builder.line_to(point(x1 - radius, y0));
+    builder.arc_to(
+        point(radius, radius),
+        px(0.),
+        false,
+        true,
+        point(x1, y0 + radius),
+    );
+    builder.line_to(point(x1, y1 - radius));
+    builder.arc_to(
+        point(radius, radius),
+        px(0.),
+        false,
+        true,
+        point(x1 - radius, y1),
+    );
+    builder.line_to(point(x0 + radius, y1));
+    builder.arc_to(
+        point(radius, radius),
+        px(0.),
+        false,
+        true,
+        point(x0, y1 - radius),
+    );
+    builder.line_to(point(x0, y0 + radius));
+    builder.arc_to(
+        point(radius, radius),
+        px(0.),
+        false,
+        true,
+        point(x0 + radius, y0),
+    );
+    builder.close();
+    if let Ok(path) = builder.build() {
+        window.paint_path(path, color);
     }
 }
 

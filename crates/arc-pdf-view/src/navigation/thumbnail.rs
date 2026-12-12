@@ -5,8 +5,8 @@ use arc_pdf_core::{ContentGeneration, DocumentId, PageId};
 use arc_pdf_render::{Priority, RenderFlags, RenderKey, RenderRole, ScaleBucket, TileCoord};
 use arc_pdf_runtime::{PdfiumActor, RenderGuard, RenderScope};
 use gpui::{
-    div, img, px, AppContext, Context, ImageSource, InteractiveElement, IntoElement, ObjectFit,
-    ParentElement, StatefulInteractiveElement, Styled, StyledImage,
+    div, img, px, AnyElement, AppContext, Context, ImageSource, InteractiveElement, IntoElement,
+    ObjectFit, ParentElement, StatefulInteractiveElement, Styled, StyledImage,
 };
 use std::sync::Arc;
 
@@ -25,6 +25,56 @@ impl super::NavigationPanelState {
         }
         for i in index.saturating_sub(1)..=(index + 1).min(self.thumbnails.len() - 1) {
             self.request_thumbnail(i, cx);
+        }
+    }
+
+    /// Request thumbnails whose rows intersect the sidebar list viewport,
+    /// with one row of padding on each side. The sidebar's own scrolling does
+    /// not change the main PDF view's VisiblePageChanged, so this must be
+    /// driven by the thumbnail scroll handle.
+    pub(crate) fn request_thumbnails_in_view(
+        &mut self,
+        width: f32,
+        viewport_height: f32,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page_count == 0 {
+            return;
+        }
+        // GPUI reports a negative Y offset when scrolled down; convert it to
+        // the positive document-space viewport top used by the row layout.
+        let top = -self.scroll_handle.offset().y.as_f32();
+        let bottom = top + viewport_height;
+        let pad = 10.0f32;
+        let gap = 10.0f32;
+        let mut y = pad;
+        for index in 0..self.page_count {
+            let ratio = self
+                .pdf_view
+                .as_ref()
+                .and_then(|view| {
+                    view.read(cx)
+                        .page_size(index)
+                        .map(|size| (size.height, size.width))
+                })
+                .map(|(h, w)| {
+                    if w > 0.0 {
+                        h / w
+                    } else if h > 0.0 {
+                        1.0
+                    } else {
+                        1.4
+                    }
+                })
+                .unwrap_or(1.4);
+            let row_height = (ratio * width + 20.0 + 1.0).max(24.0);
+            if y + row_height + gap >= top - row_height && y <= bottom + row_height {
+                self.request_thumbnail(index, cx);
+            }
+            y += row_height + gap;
+            if y > bottom + row_height * 2.0 {
+                break;
+            }
         }
     }
 
@@ -67,8 +117,9 @@ impl super::NavigationPanelState {
         let page = PageId(index as u32);
         cx.spawn(async move |this, cx| {
             let result = actor.render_page(page, 2.0, guard.clone()).await;
+            let can_render = guard.can_render(generation);
             let image = match result {
-                Ok(Ok(raster)) if guard.can_render(generation) => {
+                Ok(Ok(raster)) if can_render => {
                     Some(crate::page_view::image_from_raster(&raster))
                 }
                 _ => None,
@@ -117,8 +168,27 @@ impl super::NavigationPanelState {
                 }
             })
             .unwrap_or(1.4);
+        // Mirrors macOS ThumbnailViewController.sizeForItemAt:
+        // item = pageRatio * width + indexLabelHeight(20) + labelMargin(1).
         let height = (ratio * width + 20.0 + 1.0).max(24.0);
-        let page_height = height - 20.0 - 1.0 - 16.0;
+        // BackgroundView occupies everything above the label, with a 1pt gap.
+        let background_height = (height - 20.0 - 1.0).max(0.0);
+        // ThumbnailPageView is inset 8pt on all four sides of BackgroundView.
+        let page_height = (background_height - 16.0).max(0.0);
+        let hover_color = gpui::hsla(colors.accent.h, colors.accent.s, colors.accent.l, 0.3);
+        let accent = colors.accent;
+        let make_image = || -> AnyElement {
+            if let Some(image) = &thumb.image {
+                img(ImageSource::Render(image.clone()))
+                    .w_full()
+                    .h_full()
+                    .object_fit(ObjectFit::Cover)
+                    .rounded(px(6.))
+                    .into_any_element()
+            } else {
+                div().into_any_element()
+            }
+        };
         let row = div()
             .id(("thumbnail", index))
             .w(px(width))
@@ -126,35 +196,62 @@ impl super::NavigationPanelState {
             .flex()
             .flex_col()
             .items_center()
-            .justify_center()
-            .rounded(px(6.))
-            .border(px(if selected { 5. } else { 0. }))
-            .border_color(colors.accent)
-            .bg(if selected { colors.hover } else { colors.surface })
             .on_click(cx.listener(move |_this, _, _, cx| {
                 cx.emit(NavigationEvent::SelectPage(index));
             }))
             .child(
+                // BackgroundView: only this layer paints hover/selected rings.
                 div()
-                    .w(px(width - 16.0))
-                    .h(px(page_height))
+                    .w(px(width))
+                    .h(px(background_height))
+                    .relative()
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded(px(6.))
-                    .bg(colors.surface)
-                    .child(if let Some(image) = &thumb.image {
-                        img(ImageSource::Render(image.clone()))
-                            .w_full()
-                            .h_full()
-                            .object_fit(ObjectFit::Cover)
-                            .into_any_element()
-                    } else {
+                    .child(if selected {
+                        // Accent ring is a padded wrapper behind the image.
+                        // The image stays 8pt inset from BackgroundView, and
+                        // the 5pt padding becomes the visible selection ring.
                         div()
-                            .text_size(px(11.))
-                            .text_color(colors.muted)
-                            .child(format!("Page {}", index + 1))
-                            .into_any_element()
+                            .absolute()
+                            .left(px(3.))
+                            .top(px(3.))
+                            .w(px(width - 6.))
+                            .h(px(page_height + 10.))
+                            .p(px(5.))
+                            .rounded(px(11.))
+                            .bg(accent)
+                            .child(
+                                div()
+                                    .w(px(width - 16.))
+                                    .h(px(page_height))
+                                    .rounded(px(6.))
+                                    .overflow_hidden()
+                                    .bg(colors.surface)
+                                    .child(make_image()),
+                            )
+                    } else {
+                        // Same geometry as the selected ring: 5pt visible
+                        // padding around the image, tinted only on hover.
+                        div()
+                            .absolute()
+                            .left(px(3.))
+                            .top(px(3.))
+                            .w(px(width - 6.))
+                            .h(px(page_height + 10.))
+                            .p(px(5.))
+                            .rounded(px(11.))
+                            .hover(move |d| d.bg(hover_color))
+                            .child(
+                                div()
+                                    .w(px(width - 16.))
+                                    .h(px(page_height))
+                                    .rounded(px(6.))
+                                    .overflow_hidden()
+                                    .bg(colors.surface)
+                                    .child(make_image()),
+                            )
                     }),
             )
             .child(

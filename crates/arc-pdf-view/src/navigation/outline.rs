@@ -6,7 +6,7 @@ use arc_pdf_engine::OutlineNode;
 use arc_pdf_runtime::PdfiumActor;
 use gpui::{
     div, px, AppContext, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, StatefulInteractiveElement, Styled, Window,
+    ParentElement, Pixels, StatefulInteractiveElement, Styled, Window,
 };
 use std::collections::HashSet;
 
@@ -67,6 +67,7 @@ impl OutlinePanel {
         query: &str,
         colors: &NavColors,
         focus: &FocusHandle,
+        height: Pixels,
     ) -> gpui::AnyElement {
         let query_lower = query.to_lowercase();
         let mut rows = Vec::new();
@@ -177,7 +178,8 @@ impl OutlinePanel {
 
         div()
             .id("outline-list")
-            .size_full()
+            .w_full()
+            .h(height)
             .overflow_y_scroll()
             .track_focus(&focus_handle)
             .pt(px(8.))
