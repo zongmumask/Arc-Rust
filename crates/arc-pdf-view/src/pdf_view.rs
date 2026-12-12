@@ -100,6 +100,11 @@ pub struct PageFlightSource {
 #[derive(Clone, Copy, Debug)]
 pub struct AnnotationSelected(pub crate::annotation_layer::AnnotationSelection);
 
+/// Emitted when the reader clears its annotation selection, so the list can
+/// mirror the page-side truth like Swift's `annotationSelectionDidChange`.
+#[derive(Clone, Copy, Debug)]
+pub struct AnnotationSelectionCleared;
+
 /// Request to show or dismiss the annotation editing panel. `None` means the
 /// current click did not hit an annotation, so the panel should be closed.
 #[derive(Clone, Debug)]
@@ -463,7 +468,8 @@ impl PdfView {
     }
 
     /// Clear the visual selection without emitting `AnnotationSelected`.
-    fn clear_annotation_selection(&mut self) {
+    fn clear_annotation_selection(&mut self, cx: &mut Context<Self>) {
+        cx.emit(AnnotationSelectionCleared);
         self.selected_annotation = None;
         self.selected_annotation_rect = None;
     }
@@ -1820,7 +1826,7 @@ impl PdfView {
                                 return;
                             }
                         }
-                        this.clear_annotation_selection();
+                        this.clear_annotation_selection(cx);
                         this.emit_annotation_panel(None, cx);
                     }
                     if this.tool_state.mode() == WorkMode::FillSign {
@@ -2189,6 +2195,7 @@ fn tile_bounds(frame: &PageFrame, tile: &crate::page_view::TileImage, zoom: f32,
 
 impl gpui::EventEmitter<VisiblePageChanged> for PdfView {}
 impl gpui::EventEmitter<AnnotationSelected> for PdfView {}
+impl gpui::EventEmitter<AnnotationSelectionCleared> for PdfView {}
 impl gpui::EventEmitter<AnnotationPanelRequested> for PdfView {}
 impl gpui::EventEmitter<SelectionChanged> for PdfView {}
 impl gpui::EventEmitter<SelectionCommitted> for PdfView {}

@@ -58,6 +58,41 @@ impl<'page> TextPage<'page> {
         Ok(String::from_utf16_lossy(&units[..len]))
     }
 
+    /// Text whose glyphs lie inside a PDF user-space rectangle. Mirrors
+    /// Swift's `FPDFText_GetBoundedText` call used for markup annotations.
+    pub fn bounded_text(&self, left: f64, top: f64, right: f64, bottom: f64) -> String {
+        let terminator = serial::with_pdfium(|| unsafe {
+            sys::FPDFText_GetBoundedText(
+                self.handle.as_ptr(),
+                left.min(right),
+                top.max(bottom),
+                left.max(right),
+                top.min(bottom),
+                std::ptr::null_mut(),
+                0,
+            )
+        });
+        if terminator <= 1 {
+            return String::new();
+        }
+        let mut units = vec![0u16; terminator as usize + 1];
+        let written = serial::with_pdfium(|| unsafe {
+            sys::FPDFText_GetBoundedText(
+                self.handle.as_ptr(),
+                left.min(right),
+                top.max(bottom),
+                left.max(right),
+                top.min(bottom),
+                units.as_mut_ptr(),
+                terminator,
+            )
+        });
+        if written <= 1 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&units[..(written as usize - 1).min(units.len())])
+    }
+
     pub fn char_box(&self, index: usize) -> Option<Rect> {
         let mut left = 0.0f64;
         let mut top = 0.0f64;
