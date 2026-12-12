@@ -20,6 +20,12 @@ const NAV_LAYERS_SVG: &[u8] = include_bytes!("../../../../assets/svg/nav_layers.
 const NAV_ANNOTATIONS_SVG: &[u8] = include_bytes!("../../../../assets/svg/nav_annotations.svg");
 const NAV_SEARCH_SVG: &[u8] = include_bytes!("../../../../assets/svg/nav_search.svg");
 
+/// Segmented tab geometry: the selection pill is inset from the container so
+/// it reads as a distinct tab rather than bleeding into the track edges.
+const NAV_TAB_CONTAINER_H: f32 = 38.0;
+const NAV_TAB_INSET_X: f32 = 4.0;
+const NAV_TAB_INSET_Y: f32 = 5.0;
+
 /// Theme tokens mirrored from Arc-macOS FPDFLightTheme / FPDFDarkTheme.
 pub(crate) struct NavColors {
     pub(crate) segmented_bg: gpui::Hsla,
@@ -280,18 +286,22 @@ impl NavigationPanelState {
         match self.selected {
             NavigationPanel::Thumbnail => {
                 let width = (width.as_f32() - 20.0).max(40.0);
-                let rows = (0..self.page_count)
-                    .map(|i| self.render_thumbnail_row(i, width, cx, colors))
-                    .collect::<Vec<_>>();
                 // Pin the scroll viewport's height so GPUI computes a positive
                 // max_offset from the overflowing rows (same fix as PdfView).
                 let list_height = (viewport_height.as_f32() - 58.0).max(80.0);
+                self.request_thumbnails_in_view(width, list_height, cx);
+                let rows = (0..self.page_count)
+                    .map(|i| self.render_thumbnail_row(i, width, cx, colors))
+                    .collect::<Vec<_>>();
                 div()
                     .id("thumbnail-list")
                     .w_full()
                     .h(px(list_height))
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
+                    .on_scroll(cx.listener(move |this, _, _, cx| {
+                        this.request_thumbnails_in_view(width, list_height, cx);
+                    }))
                     .p(px(10.))
                     .flex()
                     .flex_col()
@@ -299,19 +309,28 @@ impl NavigationPanelState {
                     .children(rows)
                     .into_any_element()
             }
-            NavigationPanel::Outline => div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(self.render_nav_search(
-                    "outline-search",
-                    "Search Outline",
-                    NavSearchKind::Outline,
-                    colors,
-                    cx,
-                ))
-                .child(self.outline.render(cx, self.outline_query.as_str(), colors, &self.focus))
-                .into_any_element(),
+            NavigationPanel::Outline => {
+                let list_height = (viewport_height.as_f32() - 58.0).max(80.0);
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.render_nav_search(
+                        "outline-search",
+                        "Search Outline",
+                        NavSearchKind::Outline,
+                        colors,
+                        cx,
+                    ))
+                    .child(self.outline.render(
+                        cx,
+                        self.outline_query.as_str(),
+                        colors,
+                        &self.focus,
+                        px(list_height),
+                    ))
+                    .into_any_element()
+            }
             NavigationPanel::Bookmark => div()
                 .size_full()
                 .flex()
@@ -478,8 +497,11 @@ impl Render for NavigationPanelState {
             }
             None => (self.selected as usize as f32, false),
         };
-        let tab_width = (width.as_f32() - 16.0) / NavigationPanel::ALL.len() as f32;
-        let indicator_left = px(indicator_pos * tab_width);
+        let tab_count = NavigationPanel::ALL.len() as f32;
+        let track_width = (width.as_f32() - 16.0 - NAV_TAB_INSET_X * 2.0).max(tab_count);
+        let tab_width = track_width / tab_count;
+        let indicator_left = px(NAV_TAB_INSET_X + indicator_pos * tab_width);
+        let tab_h = NAV_TAB_CONTAINER_H - NAV_TAB_INSET_Y * 2.0;
 
         div()
             .size_full()
@@ -491,12 +513,12 @@ impl Render for NavigationPanelState {
             .child(
                 div()
                     .relative()
-                    .h(px(38.))
+                    .h(px(NAV_TAB_CONTAINER_H))
                     .flex_none()
                     .flex()
-                    .items_center()
                     .mx(px(8.))
                     .mt(px(4.))
+                    .px(px(NAV_TAB_INSET_X))
                     .rounded(px(16.))
                     .bg(colors.segmented_bg)
                     // Sliding selection pill, behind the tab icons.
@@ -504,8 +526,8 @@ impl Render for NavigationPanelState {
                         div()
                             .absolute()
                             .left(indicator_left)
-                            .top(px(3.))
-                            .h(px(32.))
+                            .top(px(NAV_TAB_INSET_Y))
+                            .h(px(tab_h))
                             .w(px(tab_width))
                             .rounded(px(14.))
                             .bg(colors.indicator),
@@ -514,8 +536,8 @@ impl Render for NavigationPanelState {
                         div()
                             .id(("nav-tab", panel as usize))
                             .relative()
-                            .h(px(32.))
-                            .mt(px(3.))
+                            .h(px(tab_h))
+                            .mt(px(NAV_TAB_INSET_Y))
                             .flex_1()
                             .flex()
                             .items_center()
