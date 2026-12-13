@@ -134,6 +134,15 @@ pub enum Request {
         state: AnnotationState,
         reply: Reply<bool>,
     },
+    /// Translate an ink annotation by a page-space delta (top-left origin,
+    /// PDF points) and register a symmetric undo pair.
+    MoveInkAnnotation {
+        page: PageId,
+        index: usize,
+        dx: f32,
+        dy: f32,
+        reply: Reply<bool>,
+    },
     /// Insert an image content object (Edit mode).
     CreateImage {
         edit: arc_pdf_engine::ImageEdit,
@@ -196,6 +205,15 @@ pub enum Request {
     Undo(Reply<UndoStatus>),
     Redo(Reply<UndoStatus>),
     EditSnapshot(Reply<EditSnapshot>),
+    /// Query whether the in-memory document has unsaved changes.
+    IsDirty(Reply<bool>),
+    /// Read an annotation's editable snapshot (ink points in page top-left
+    /// coordinates) for live drag previews.
+    AnnotationEditAt {
+        page: PageId,
+        index: usize,
+        reply: Reply<Option<arc_pdf_core::AnnotationEdit>>,
+    },
     /// Render a committed annotation's appearance stream into a send-safe
     /// raster for the L3 annotation layer.
     RenderAnnotation {

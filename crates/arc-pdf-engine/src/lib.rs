@@ -53,7 +53,8 @@ pub use undo::{Command, UndoStack};
 pub use form::{FormFieldInfo, FormHandler};
 pub use layer::{Layer, LayerRegistry};
 pub use annotation_edit::{
-    annotation_edit_at, annotation_state_at, create_annotation, remove_annotation, update_annotation,
+    annotation_edit_at, annotation_state_at, create_annotation, move_ink_annotation,
+    remove_annotation, update_annotation,
 };
 pub use markup::{create_text_markup, remove_text_markup};
 pub use object_edit::{

@@ -302,6 +302,28 @@ impl PdfiumActor {
         receiver
     }
 
+    /// Translate an ink annotation by a page-space delta (top-left origin,
+    /// PDF points). Registers a symmetric undo pair on the worker.
+    pub fn move_ink_annotation(
+        &self,
+        page: PageId,
+        index: usize,
+        dx: f32,
+        dy: f32,
+    ) -> oneshot::Receiver<Result<bool, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self
+            .sender
+            .unbounded_send(Request::MoveInkAnnotation {
+                page,
+                index,
+                dx,
+                dy,
+                reply,
+            });
+        receiver
+    }
+
     pub fn create_image(
         &self,
         edit: arc_pdf_engine::ImageEdit,
@@ -482,11 +504,33 @@ impl PdfiumActor {
         receiver
     }
 
+    /// Read an annotation's editable snapshot for a live drag preview.
+    pub fn annotation_edit_at(
+        &self,
+        page: PageId,
+        index: usize,
+    ) -> oneshot::Receiver<Result<Option<arc_pdf_core::AnnotationEdit>, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::AnnotationEditAt {
+            page,
+            index,
+            reply,
+        });
+        receiver
+    }
+
     pub fn edit_snapshot(
         &self,
     ) -> oneshot::Receiver<Result<edit::EditSnapshot, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self.sender.unbounded_send(Request::EditSnapshot(reply));
+        receiver
+    }
+
+    /// Query whether the in-memory document has unsaved changes.
+    pub fn is_dirty(&self) -> oneshot::Receiver<Result<bool, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::IsDirty(reply));
         receiver
     }
 }

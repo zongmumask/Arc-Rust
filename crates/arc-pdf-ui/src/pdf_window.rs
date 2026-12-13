@@ -68,6 +68,31 @@ const ANNOT_BORDER_SVG: &[u8] = include_bytes!("../../../assets/svg/panel_border
 const ANNOT_FILL_SVG: &[u8] = include_bytes!("../../../assets/svg/panel_fill.svg");
 const ANNOT_THICKNESS_SVG: &[u8] = include_bytes!("../../../assets/svg/shape_thickness.svg");
 const ANNOT_DELETE_SVG: &[u8] = include_bytes!("../../../assets/svg/markup_delete.svg");
+
+/// Desktop 1–15 SVGs, renamed to semantic names but kept in the exact visual
+/// order of macOS `TextFormatPanelController` (align×4, B/I/Sup/Sub,
+/// line/paragraph/character spacing, then the four z-order buttons).
+const TF_ICON_SVGS: [&[u8]; 15] = [
+    include_bytes!("../../../assets/svg/tf_align_left.svg"),      // 1
+    include_bytes!("../../../assets/svg/tf_align_center.svg"),    // 2
+    include_bytes!("../../../assets/svg/tf_align_right.svg"),     // 3
+    include_bytes!("../../../assets/svg/tf_align_justify.svg"),   // 4
+    include_bytes!("../../../assets/svg/tf_bold.svg"),            // 5
+    include_bytes!("../../../assets/svg/tf_italic.svg"),          // 6
+    include_bytes!("../../../assets/svg/tf_superscript.svg"),     // 7
+    include_bytes!("../../../assets/svg/tf_subscript.svg"),       // 8
+    include_bytes!("../../../assets/svg/tf_line_spacing.svg"),    // 9
+    include_bytes!("../../../assets/svg/tf_paragraph_after.svg"), // 10
+    include_bytes!("../../../assets/svg/tf_character_spacing.svg"), // 11
+    include_bytes!("../../../assets/svg/tf_bring_to_front.svg"),  // 12
+    include_bytes!("../../../assets/svg/tf_bring_forward.svg"),   // 13
+    include_bytes!("../../../assets/svg/tf_send_backward.svg"),   // 14
+    include_bytes!("../../../assets/svg/tf_send_to_back.svg"),    // 15
+];
+
+/// macOS `Constants.hoverBackgroundColor`: lightGray at 20% alpha.
+const TF_HOVER_BG: Hsla = hsla(0., 0., 0.667, 0.2);
+
 const PAGES_ASPECT: f32 = 1.414;
 const PAGES_FLIGHT_DURATION: Duration = Duration::from_millis(300);
 const PAGES_CROSSFADE_DURATION: Duration = Duration::from_millis(80);
@@ -82,8 +107,8 @@ use crate::text_markup_panel::{LookupRequested, MarkupRequested, TextMarkupPanel
 use crate::window_state;
 use arc_pdf_view::{
     AnnotationEdited, AnnotationPanelRequested, AnnotationSelected, EditActionRequested, EditPhase,
-    FillSignActionRequested, NavigationPanelState, PageFlightSource, PdfView, SelectionChanged,
-    SelectionCommitted, ToolKind, WorkMode,
+    FillSignActionRequested, InkDragCommitted, NavigationPanelState, PageFlightSource,
+    PageResourcesReleased, PdfView, SelectionChanged, SelectionCommitted, ToolKind, WorkMode,
 };
 use crate::i18n::tr;
 use arc_pdf_runtime::PdfiumActor;
@@ -127,10 +152,34 @@ struct TextFormatState {
     subscript: bool,
     line_spacing: f32,
     paragraph_after: f32,
+    character_spacing: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TextAlignment { Left, Center, Right, Justify }
+
+/// Actions behind the 12 icon buttons of the text-format panel.
+#[derive(Clone, Copy)]
+enum TfAction {
+    Align(TextAlignment),
+    Bold,
+    Italic,
+    Superscript,
+    Subscript,
+    BringToFront,
+    BringForward,
+    SendBackward,
+    SendToBack,
+}
+
+/// One click of a `StepperInputView`, mirroring the macOS min/max/increment.
+#[derive(Clone, Copy)]
+enum TfStep {
+    FontSize(f32),
+    LineSpacing(f32),
+    ParagraphAfter(f32),
+    CharacterSpacing(f32),
+}
 
 impl Default for TextFormatState {
     fn default() -> Self {
@@ -142,6 +191,7 @@ impl Default for TextFormatState {
             subscript: false,
             line_spacing: 1.0,
             paragraph_after: 0.0,
+            character_spacing: 0.0,
         }
     }
 }
@@ -328,23 +378,28 @@ impl Render for PagesToolbarTooltip {
     }
 }
 
-/// Sidebar width animation, mirroring a short ease-out slide.
+/// Pane width animation, mirroring a short ease-out slide.
 #[derive(Clone, Copy)]
-struct SidebarAnimation {
+struct PaneAnimation {
     from: Pixels,
     to: Pixels,
     started: Instant,
 }
-const SIDEBAR_ANIM_DURATION: Duration = Duration::from_millis(180);
+const PANE_ANIM_DURATION: Duration = Duration::from_millis(180);
 
 pub struct PdfWindow {
     path: PathBuf,
     sidebar_open: bool,
     /// Native glass behind the sidebar, matching the Library window.
     sidebar_glass: crate::platform::NativeSidebarGlass,
-    sidebar_anim: Option<SidebarAnimation>,
+    sidebar_anim: Option<PaneAnimation>,
     /// Width remembered so collapsing then expanding restores the same size.
     sidebar_restored_width: Pixels,
+    /// Native glass behind the right inspector, same material as the sidebar.
+    inspector_glass: crate::platform::NativeSidebarGlass,
+    inspector_anim: Option<PaneAnimation>,
+    /// Animated width; 0 while collapsed, `inspector_width` while expanded.
+    inspector_visible_width: Pixels,
     inspector_open: bool,
     /// Mirrors ArcPDFKit `Document.isPagesViewActive`: page organizer owns the
     /// document surface while open. It is a panel, not a `WorkMode` case.
@@ -373,6 +428,11 @@ pub struct PdfWindow {
     ai_page_texts: std::sync::Arc<std::sync::RwLock<Vec<String>>>,
     focus: FocusHandle,
     save_status: SaveStatus,
+    /// Set when a close request was deferred until an in-flight save finishes.
+    close_after_save: bool,
+    /// Set by page-resource-release events; consumed in `render` where a
+    /// `Window` is available to run the save action.
+    pending_page_release_save: bool,
     title_menu_open: bool,
     /// Right-click context menu: `None` means closed, `Some` stores its
     /// window position and the text under the selection at open time.
@@ -431,6 +491,52 @@ impl PdfWindow {
             window_state::remember_pdf(window);
         })
         .detach();
+
+        // macOS `windowShouldClose` → DocumentSaveManager: flush pending work
+        // before letting the window (and its actor) go away. The callback is
+        // synchronous, so we defer the async dirty check + save and close the
+        // window from the save completion instead.
+        let weak = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, app| {
+            let Some(this) = weak.upgrade() else {
+                return true;
+            };
+            if this.read(app).close_after_save {
+                // Save completion already requested this close.
+                return true;
+            }
+            if this.read(app).save_status == SaveStatus::Saving {
+                // A save is in flight; its completion will close the window.
+                return false;
+            }
+            let handle = window.window_handle();
+            let weak = weak.clone();
+            app.spawn(async move |app| {
+                let Some(this) = weak.upgrade() else { return; };
+                let actor = this.read_with(app, |this, _| this.actor.clone());
+                let Ok(Ok(dirty)) = actor.is_dirty().await else {
+                    // Actor unavailable — nothing left to save; let it close.
+                    this.update(app, |this, _| this.close_after_save = true);
+                    let _ = app.update_window(handle, |_, window, _| window.remove_window());
+                    return;
+                };
+                if !dirty {
+                    this.update(app, |this, _| this.close_after_save = true);
+                    let _ = app.update_window(handle, |_, window, _| window.remove_window());
+                    return;
+                }
+                this.update(app, |this, _| this.close_after_save = true);
+                let _ = app.update_window(handle, |_, window, cx| {
+                    if let Some(this) = weak.upgrade() {
+                        this.update(cx, |this, cx| this.save(window, cx));
+                    }
+                });
+            })
+            .detach();
+            // Always veto the first request; the async path re-opens the
+            // question after saving (or closes directly when clean).
+            false
+        });
     }
 
     fn open_annotation_panel(
@@ -635,6 +741,46 @@ impl PdfWindow {
             this.refresh_history_status(cx);
         })
         .detach();
+        // macOS `PageView.deinit`: when a page's render resources are released
+        // after scrolling away, flush pending work to disk if the document is
+        // dirty. Explicit save and close-save remain in place; this is an
+        // additional safety net, not a replacement.
+        // Read-mode ink drag: commit the translation on the actor, then
+        // reload annotation layers (ink edits don't advance content generation).
+        cx.subscribe(&reader, |this, _, event: &InkDragCommitted, cx| {
+            log::info!("[InkDrag] window got InkDragCommitted page={:?} index={} dx={:.2} dy={:.2}", event.page, event.index, event.dx, event.dy);
+            let actor = this.actor.clone();
+            let weak = cx.entity().downgrade();
+            let reader = this.reader.downgrade();
+            let page = event.page;
+            let index = event.index;
+            let dx = event.dx;
+            let dy = event.dy;
+            cx.spawn(async move |_, cx| {
+                let moved = actor.move_ink_annotation(page, index, dx, dy).await;
+                log::info!("[InkDrag] window actor.move result={:?}", moved.as_ref().map(|r| r.as_ref().map(|b| *b)));
+                if matches!(moved, Ok(Ok(true))) {
+                    if let (Some(this), Some(reader)) = (weak.upgrade(), reader.upgrade()) {
+                        cx.update_entity(&reader, |reader, cx| reader.reload_annotations(cx));
+                        cx.update_entity(&this, |this, cx| {
+                            this.refresh_history_status(cx);
+                            cx.notify();
+                        });
+                    }
+                }
+            })
+            .detach();
+        })
+        .detach();
+        cx.subscribe(&reader, |this, _, _: &PageResourcesReleased, _cx| {
+            if this.save_status == SaveStatus::Saving {
+                return;
+            }
+            // Defer the dirty check + save to `render`, where a `Window` is
+            // available to run the save action.
+            this.pending_page_release_save = true;
+        })
+        .detach();
         cx.subscribe(&reader, |this, _, event: &EditActionRequested, cx| {
             if event.phase == EditPhase::Up {
                 this.image_drag = None;
@@ -810,6 +956,9 @@ impl PdfWindow {
             sidebar_glass: Default::default(),
             sidebar_anim: None,
             sidebar_restored_width: px(sidebar_width_pt),
+            inspector_glass: crate::platform::NativeSidebarGlass::right(),
+            inspector_anim: None,
+            inspector_visible_width: px(0.),
             inspector_open: false,
             pages_view_active: false,
             pages_closing: false,
@@ -833,6 +982,8 @@ impl PdfWindow {
             ai_page_texts: std::sync::Arc::new(std::sync::RwLock::new(Vec::new())),
             focus: cx.focus_handle(),
             save_status: SaveStatus::Idle,
+            close_after_save: false,
+            pending_page_release_save: false,
             title_menu_open: false,
             context_menu: None,
             scrollbar: None,
@@ -862,6 +1013,17 @@ impl PdfWindow {
         }
     }
 
+    /// Flush all transient drafts through the single commit boundary:
+    /// hand-drawn annotation drafts go to the actor queue, and a committed
+    /// text selection is dropped. Called by `save` and `switch_tool` so the
+    /// two paths cannot drift (macOS `switchToTool` / `Document.save` both
+    /// perform this boundary). ESC deliberately does NOT call it: cancelling
+    /// must discard drafts instead of persisting them.
+    fn flush_boundary(&mut self, cx: &mut Context<Self>) {
+        self.reader
+            .update(cx, |reader, cx| reader.commit_pending_annotations(cx));
+    }
+
     /// Single save action: capture the visible-page sessions on the UI side,
     /// then commit and write once on the PDFium actor. The returned snapshot
     /// carries the new content generation back into the view.
@@ -873,8 +1035,7 @@ impl PdfWindow {
         let path = self.path.clone();
         // Save is another Swift commit boundary; pending ink is written to
         // the actor queue before the save request on the same serial worker.
-        self.reader
-            .update(cx, |reader, cx| reader.commit_pending_annotations(cx));
+        self.flush_boundary(cx);
         let sessions = self.reader.read(cx).commit_data();
         let reader = self.reader.downgrade();
         self.save_status = SaveStatus::Saving;
@@ -903,6 +1064,15 @@ impl PdfWindow {
                     };
                     cx.notify();
                 });
+                // A close request was deferred until this save completed.
+                // Only close on success; a failed save keeps the window open
+                // so the user can retry or copy their work.
+                let close = matches!(result, Ok(Ok(_)))
+                    && cx.update_entity(&this, |window, _| window.close_after_save);
+                if close {
+                    let handle = cx.window_handle();
+                    let _ = cx.update_window(handle, |_, window, _| window.remove_window());
+                }
             }
         })
         .detach();
@@ -1159,8 +1329,7 @@ impl PdfWindow {
                     window.text_session_id = Some(id);
                     // macOS TextEditSession.showFormatPanelOnStart: open the
                     // inspector only once a text session actually exists.
-                    window.inspector_open = true;
-                    cx.notify();
+                    window.set_inspector_open(true, cx);
                 });
             }
         })
@@ -1645,8 +1814,7 @@ impl PdfWindow {
         if had_session {
             // macOS TextEditSession.hideFormatPanel: close the inspector when
             // the session ends (Enter/Esc/click outside).
-            self.inspector_open = false;
-            cx.notify();
+            self.set_inspector_open(false, cx);
         }
     }
 
@@ -1657,12 +1825,12 @@ impl PdfWindow {
         self.close_annotation_panel(cx);
         // macOS EditController.deactivate(): leaving Edit hides the format panel.
         if mode != WorkMode::Edit {
-            self.inspector_open = false;
+            self.set_inspector_open(false, cx);
         }
         let reader = self.reader.clone();
         // Swift `switchToTool` calls `commitAllActiveSessions()` first: pen
         // strokes stay as draft layers until this boundary.
-        reader.update(cx, |reader, cx| reader.commit_pending_annotations(cx));
+        self.flush_boundary(cx);
         if !matches!(tool, ToolKind::Image) {
             self.selected_image = None;
             self.image_drag = None;
@@ -2727,6 +2895,27 @@ impl PdfWindow {
         cx.notify();
     }
 
+    /// Open or close the right inspector with the same ease-out slide used by
+    /// the left sidebar (macOS `showInspectorPanel` / `hideInspectorPanel`).
+    fn set_inspector_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.inspector_open == open {
+            return;
+        }
+        self.inspector_open = open;
+        let target = if open { self.inspector_width } else { px(0.) };
+        if cx.reduce_motion() {
+            self.inspector_visible_width = target;
+            self.inspector_anim = None;
+        } else {
+            self.inspector_anim = Some(PaneAnimation {
+                from: self.inspector_visible_width,
+                to: target,
+                started: Instant::now(),
+            });
+        }
+        cx.notify();
+    }
+
     fn toggle_sidebar(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
         self.close_tools_popover(cx);
         self.close_context_menu(cx);
@@ -2744,7 +2933,7 @@ impl PdfWindow {
             self.sidebar_width = target;
             self.sidebar_anim = None;
         } else {
-            self.sidebar_anim = Some(SidebarAnimation {
+            self.sidebar_anim = Some(PaneAnimation {
                 from: self.sidebar_width,
                 to: target,
                 started: Instant::now(),
@@ -2791,7 +2980,7 @@ impl PdfWindow {
             self.sidebar_restored_width = self.sidebar_width.max(px(1.));
             let target = px(0.);
             crate::settings::set_pdf_sidebar(false, self.sidebar_restored_width.into());
-            self.sidebar_anim = Some(SidebarAnimation {
+            self.sidebar_anim = Some(PaneAnimation {
                 from: self.sidebar_width,
                 to: target,
                 started: Instant::now(),
@@ -2823,7 +3012,13 @@ impl PdfWindow {
             .h_full()
             .w(width)
             .flex_shrink_0()
-            .bg(if drag == PaneDrag::Inspector {
+            // Let the native glass show through, like the navigation sidebar;
+            // a painted fill here would hide the material beneath GPUI.
+            .bg(if drag == PaneDrag::Inspector
+                && crate::platform::NativeSidebarGlass::supported()
+            {
+                hsla(0.0, 0.0, 0.0, 0.0)
+            } else if drag == PaneDrag::Inspector {
                 hsla(0.0, 0.0, 0.11, 0.96)
             } else {
                 hsla(0.0, 0.0, 0.13, 0.96)
@@ -2891,15 +3086,216 @@ impl PdfWindow {
 
     /// Right-inspector content in Edit mode, mirroring macOS
     /// `TextFormatPanelController` (7 control groups, 16pt content inset).
+    /// Desktop 1–15 icon, tinted the way `createIconButton` tints its NSImage.
+    fn tf_icon(index: usize, color: Hsla, size: Pixels) -> Svg {
+        svg().data(TF_ICON_SVGS[index - 1]).size(size).text_color(color)
+    }
+
+    /// Apply one `StepperInputView` increment with the Swift min/max values.
+    fn tf_apply_step(&mut self, step: TfStep, cx: &mut Context<Self>) {
+        match step {
+            TfStep::FontSize(delta) => {
+                let size = (self.text_size_of_caret() + delta).clamp(6.0, 200.0);
+                self.set_text_font_size(size, cx);
+            }
+            TfStep::LineSpacing(delta) => {
+                self.text_format.line_spacing =
+                    (self.text_format.line_spacing + delta).clamp(0.5, 10.0);
+            }
+            TfStep::ParagraphAfter(delta) => {
+                self.text_format.paragraph_after =
+                    (self.text_format.paragraph_after + delta).clamp(0.0, 200.0);
+            }
+            TfStep::CharacterSpacing(delta) => {
+                self.text_format.character_spacing =
+                    (self.text_format.character_spacing + delta).clamp(-100.0, 200.0);
+            }
+        }
+        cx.notify();
+    }
+
+    /// 56×28 `StatefulIconButton`, matching the Swift equal-spacer icon rows.
+    fn tf_icon_button(
+        id: &'static str,
+        icon: usize,
+        active: bool,
+        action: TfAction,
+        fg: Hsla,
+        accent: Hsla,
+        surface: Hsla,
+        border: Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .id(SharedString::from(id))
+            .w(px(56.))
+            .h(px(28.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .bg(if active { accent } else { surface })
+            .border_1()
+            .border_color(border)
+            .cursor_pointer()
+            // StatefulIconButton paints a 20% light-gray rounded wash on hover
+            // (and when selected); keep the accent visible for active toggles.
+            .hover(move |style| style.bg(if active { accent } else { TF_HOVER_BG }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                match action {
+                    TfAction::Align(alignment) => this.text_format.alignment = alignment,
+                    TfAction::Bold => this.text_format.bold = !this.text_format.bold,
+                    TfAction::Italic => this.text_format.italic = !this.text_format.italic,
+                    TfAction::Superscript => {
+                        this.text_format.superscript = !this.text_format.superscript;
+                        if this.text_format.superscript {
+                            this.text_format.subscript = false;
+                        }
+                    }
+                    TfAction::Subscript => {
+                        this.text_format.subscript = !this.text_format.subscript;
+                        if this.text_format.subscript {
+                            this.text_format.superscript = false;
+                        }
+                    }
+                    // Z-order has no PDF-engine command yet; the macOS panel
+                    // exposes the four controls, so keep them present.
+                    TfAction::BringToFront
+                    | TfAction::BringForward
+                    | TfAction::SendBackward
+                    | TfAction::SendToBack => {}
+                }
+                cx.notify();
+            }))
+            .child(Self::tf_icon(
+                icon,
+                if active { hsla(0., 0., 1., 1.) } else { fg },
+                px(20.),
+            ))
+            .into_any_element()
+    }
+
+    /// `StepperInputView`: 80×28/30 field with a paired up/down stepper.
+    fn tf_stepper(
+        id: &'static str,
+        value: String,
+        height: Pixels,
+        up: TfStep,
+        down: TfStep,
+        fg: Hsla,
+        surface: Hsla,
+        border: Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let up_id: SharedString = format!("{id}-up").into();
+        let down_id: SharedString = format!("{id}-down").into();
+        div()
+            .w(px(80.))
+            .h(height)
+            .flex()
+            .items_center()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(border)
+            .bg(surface)
+            .child(
+                div()
+                    .flex_1()
+                    .pl(px(8.))
+                    .text_size(px(13.))
+                    .text_color(fg)
+                    .child(SharedString::from(value)),
+            )
+            .child(
+                div()
+                    .w(px(16.))
+                    .h_full()
+                    .mr(px(4.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .id(up_id)
+                            .h(px(10.))
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(8.))
+                            .text_color(fg)
+                            .rounded(px(2.))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(TF_HOVER_BG))
+                            .on_click(cx.listener(move |this, _, _, cx| this.tf_apply_step(up, cx)))
+                            .child("▲"),
+                    )
+                    .child(
+                        div()
+                            .id(down_id)
+                            .h(px(10.))
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(8.))
+                            .text_color(fg)
+                            .rounded(px(2.))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(TF_HOVER_BG))
+                            .on_click(cx.listener(move |this, _, _, cx| this.tf_apply_step(down, cx)))
+                            .child("▼"),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// One 32pt spacing row: 16pt icon, 6pt gap, 13pt label, 80×28 stepper.
+    fn tf_spacing_row(
+        &self,
+        id: &'static str,
+        icon: usize,
+        label: &'static str,
+        value: String,
+        up: TfStep,
+        down: TfStep,
+        fg: Hsla,
+        muted: Hsla,
+        surface: Hsla,
+        border: Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .h(px(32.))
+            .w_full()
+            .flex()
+            .items_center()
+            .child(Self::tf_icon(icon, muted, px(16.)))
+            .gap(px(6.))
+            .child(div().text_size(px(13.)).text_color(fg).child(label))
+            .child(
+                div().flex_1().child(Self::tf_stepper(
+                    id, value, px(28.), up, down, fg, surface, border, cx,
+                )),
+            )
+            .into_any_element()
+    }
+
+    /// Strict transcription of macOS `TextFormatPanelController.setupLayout`:
+    /// 16pt outer inset, 12pt between ordinary sections, 16pt around dividers,
+    /// and the same control sizes / icon order.
     fn render_text_format_panel(&self, dark: bool, cx: &mut Context<Self>) -> AnyElement {
         let fg: Hsla = if dark { rgb(0xE7E7E7).into() } else { rgb(0x1D1D1F).into() };
-        let muted: Hsla = if dark { rgb(0x98989D).into() } else { rgb(0x6E6E73).into() };
+        let muted: Hsla = if dark { rgb(0x98989D).into() } else { rgb(0x6B7380).into() };
         let border: Hsla = if dark { rgb(0x434343).into() } else { rgb(0xC9CDD4).into() };
         let accent: Hsla = if dark { rgb(0x0A84FF).into() } else { rgb(0x007AFF).into() };
         let surface: Hsla = if dark { rgb(0x2E2E2E).into() } else { rgb(0xFFFFFF).into() };
+        let separator: Hsla = if dark { rgb(0x3B3B3D).into() } else { rgb(0xD6D6D8).into() };
 
-        // Read the live font name/size from the caret's object, like
-        // TextFormatPanelController.updatePanelState() (lines 740-831).
+        // TextFormatPanelController.updatePanelState(): font comes from the
+        // character at the caret, falling back to a placeholder.
         let (font_name, font_size) = self
             .text_session
             .as_ref()
@@ -2908,157 +3304,232 @@ impl PdfWindow {
                 Some((character.font_name.clone(), character.font_size))
             })
             .unwrap_or_else(|| ("—".into(), 12.0));
+        let fmt = self.text_format.clone();
 
-        let format = self.text_format.clone();
-        let fmt = format.clone();
-
-        let section = |title: &'static str| {
-            div().text_xs().text_color(muted).mb(px(6.)).child(title)
-        };
-        let icon_toggle = |id: String, label: &'static str, active: bool, cx: &mut Context<Self>| {
+        let heading = |title: &'static str, height: Pixels| {
             div()
-                .id(SharedString::from(id))
-                .w(px(32.)).h(px(28.))
-                .flex().items_center().justify_center()
-                .rounded(px(6.))
-                .bg(if active { accent } else { surface })
-                .border_1().border_color(border)
-                .text_color(if active { hsla(0.,0.,1.,1.) } else { fg })
+                .h(height)
+                .flex()
+                .items_center()
                 .text_size(px(12.))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    match label {
-                        "B" => this.text_format.bold = !this.text_format.bold,
-                        "I" => this.text_format.italic = !this.text_format.italic,
-                        "S^" => { this.text_format.superscript = !this.text_format.superscript; if this.text_format.superscript { this.text_format.subscript = false; } }
-                        "S_" => { this.text_format.subscript = !this.text_format.subscript; if this.text_format.subscript { this.text_format.superscript = false; } }
-                        _ => {}
-                    }
-                    cx.notify();
-                }))
-                .child(label)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(muted)
+                .child(title)
         };
-
+        // 9pt wrapper + global 12pt gap gives the Swift 16pt around a divider.
+        let divider = || {
+            div()
+                .h(px(9.))
+                .w_full()
+                .flex()
+                .items_center()
+                .child(div().h(px(1.)).w_full().bg(separator))
+        };
         div()
             .size_full()
             .flex()
             .flex_col()
+            .px(px(16.))
+            .pt(px(16.))
+            .pb(px(36.))
             .gap(px(12.))
-            .p(px(16.))
-            // Format heading
-            .child(div().text_sm().font_weight(FontWeight::BOLD).text_color(fg).child("Format"))
-            // Font family + size row
+            // Section 2: Format heading (20pt, 12pt medium, hardcoded gray).
+            .child(heading("Format", px(20.)))
+            // Section 3: font dropdown + 80×30 stepper, 8pt gap.
             .child(
-                div().flex().flex_col().gap(px(6.))
-                    .child(section("Font"))
+                div()
+                    .h(px(30.))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
                     .child(
-                        div().flex().items_center().gap(px(8.))
-                            .child(
-                                div().flex_1().h(px(28.)).px(px(8.))
-                                    .flex().items_center().rounded(px(6.))
-                                    .border_1().border_color(border).bg(surface)
-                                    .text_size(px(12.)).text_color(fg)
-                                    .child(SharedString::from(font_name)),
-                            )
-                            .child(
-                                div().w(px(56.)).h(px(28.))
-                                    .flex().items_center().justify_center()
-                                    .rounded(px(6.)).border_1().border_color(border).bg(surface)
-                                    .text_size(px(12.)).text_color(fg)
-                                    .child(SharedString::from(format!("{}", font_size as i32))),
-                            )
-                            .child(
-                                div().id("tf-size-down").w(px(28.)).h(px(28.)).flex().items_center().justify_center()
-                                    .rounded(px(6.)).bg(surface).border_1().border_color(border)
-                                    .text_color(fg).cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| { let s = (this.text_size_of_caret() - 1.0).max(4.0); this.set_text_font_size(s, cx); }))
-                                    .child("−"),
-                            )
-                            .child(
-                                div().id("tf-size-up").w(px(28.)).h(px(28.)).flex().items_center().justify_center()
-                                    .rounded(px(6.)).bg(surface).border_1().border_color(border)
-                                    .text_color(fg).cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| { let s = this.text_size_of_caret() + 1.0; this.set_text_font_size(s, cx); }))
-                                    .child("+"),
-                            ),
+                        div()
+                            .id("tf-font-select")
+                            .flex_1()
+                            .h(px(30.))
+                            .px(px(8.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(border)
+                            .bg(surface)
+                            .text_size(px(13.))
+                            .text_color(fg)
+                            .hover(|style| style.bg(TF_HOVER_BG))
+                            .child(SharedString::from(font_name))
+                            .child(svg().data(PDF_CHEVRON_SVG).size(px(12.)).text_color(muted)),
+                    )
+                    .child(Self::tf_stepper(
+                        "tf-font-size",
+                        format!("{:.0}", font_size),
+                        px(30.),
+                        TfStep::FontSize(1.),
+                        TfStep::FontSize(-1.),
+                        fg,
+                        surface,
+                        border,
+                        cx,
+                    )),
+            )
+            // Section 4: ColorSwatchRowView.defaultFormatPanel (24pt circles).
+            .child(
+                div()
+                    .h(px(40.))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .children(
+                        [
+                            hsla(0.07, 0., 0., 1.),
+                            hsla(0.60, 0., 0., 1.),
+                            hsla(0.92, 0.27, 0.27, 1.),
+                            hsla(0.20, 0.60, 0.95, 1.),
+                            hsla(0.18, 0.75, 0.45, 1.),
+                            hsla(0.98, 0.75, 0.15, 1.),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, color)| {
+                            div()
+                                .id(SharedString::from(format!("tf-color-{i}")))
+                                .w(px(24.))
+                                .h(px(24.))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(border)
+                                .bg(color)
+                                .cursor_pointer()
+                                .hover(move |style| style.border_color(accent))
+                        })
+                        .chain(std::iter::once(
+                            div()
+                                .id("tf-color-custom")
+                                .w(px(24.))
+                                .h(px(24.))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(border)
+                                .bg(hsla(0.55, 0.35, 0.95, 1.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(8.))
+                                .text_color(rgb(0xFFFFFF))
+                                .cursor_pointer()
+                                .hover(|style| style.border_color(accent))
+                                .child("⌄"),
+                        )),
                     ),
             )
-            // Color swatches (visual; engine color not yet modelled)
+            // Section 5: alignment icons 1–4, 56×28 with equal spacers.
             .child(
-                div().flex().flex_col().gap(px(6.))
-                    .child(section("Color"))
-                    .child(
-                        div().flex().items_center().gap(px(6.))
-                            .children([0x000000u32, 0xFF3B30, 0xFF9500, 0xFFCC00, 0x34C759, 0x007AFF, 0x5856D6, 0xFFFFFF].into_iter().enumerate().map(|(i, color)| {
-                                div().id(SharedString::from(format!("tf-color-{i}")))
-                                    .w(px(20.)).h(px(20.)).rounded(px(4.))
-                                    .border_1().border_color(border)
-                                    .bg(Hsla::from(gpui::rgb(color)))
-                                    .cursor_pointer()
-                            })),
-                    ),
+                div()
+                    .h(px(32.))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .children([
+                        Self::tf_icon_button(
+                            "tf-align-left", 1, fmt.alignment == TextAlignment::Left,
+                            TfAction::Align(TextAlignment::Left), fg, accent, surface, border, cx,
+                        ),
+                        Self::tf_icon_button(
+                            "tf-align-center", 2, fmt.alignment == TextAlignment::Center,
+                            TfAction::Align(TextAlignment::Center), fg, accent, surface, border, cx,
+                        ),
+                        Self::tf_icon_button(
+                            "tf-align-right", 3, fmt.alignment == TextAlignment::Right,
+                            TfAction::Align(TextAlignment::Right), fg, accent, surface, border, cx,
+                        ),
+                        Self::tf_icon_button(
+                            "tf-align-justify", 4, fmt.alignment == TextAlignment::Justify,
+                            TfAction::Align(TextAlignment::Justify), fg, accent, surface, border, cx,
+                        ),
+                    ]),
             )
-            // Text alignment
+            // Section 6: B / I / superscript / subscript, icons 5–8.
             .child(
-                div().flex().flex_col().gap(px(6.))
-                    .child(section("Alignment"))
+                div()
+                    .h(px(32.))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .children([
+                        Self::tf_icon_button(
+                            "tf-bold", 5, fmt.bold, TfAction::Bold,
+                            fg, accent, surface, border, cx,
+                        ),
+                        Self::tf_icon_button(
+                            "tf-italic", 6, fmt.italic, TfAction::Italic,
+                            fg, accent, surface, border, cx,
+                        ),
+                        Self::tf_icon_button(
+                            "tf-superscript", 7, fmt.superscript, TfAction::Superscript,
+                            fg, accent, surface, border, cx,
+                        ),
+                        Self::tf_icon_button(
+                            "tf-subscript", 8, fmt.subscript, TfAction::Subscript,
+                            fg, accent, surface, border, cx,
+                        ),
+                    ]),
+            )
+            .child(divider())
+            // Sections 7–9: spacing rows, icons 9–11.
+            .child(self.tf_spacing_row(
+                "tf-line-spacing", 9, "Line Spacing",
+                format!("{:.1}", fmt.line_spacing),
+                TfStep::LineSpacing(0.1), TfStep::LineSpacing(-0.1),
+                fg, muted, surface, border, cx,
+            ))
+            .child(self.tf_spacing_row(
+                "tf-paragraph-spacing", 10, "Paragraph After Spacing",
+                format!("{:.0}", fmt.paragraph_after),
+                TfStep::ParagraphAfter(1.), TfStep::ParagraphAfter(-1.),
+                fg, muted, surface, border, cx,
+            ))
+            .child(self.tf_spacing_row(
+                "tf-character-spacing", 11, "Character Spacing",
+                format!("{:.1}", fmt.character_spacing),
+                TfStep::CharacterSpacing(0.1), TfStep::CharacterSpacing(-0.1),
+                fg, muted, surface, border, cx,
+            ))
+            .child(divider())
+            // Arrange Objects: 17pt heading, 10pt gap, icons 12–15.
+            .child(
+                div().w_full()
+                    .child(heading("Arrange Objects", px(17.)))
                     .child(
-                        div().flex().items_center().gap(px(4.))
+                        div()
+                            .mt(px(10.))
+                            .h(px(28.))
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
                             .children([
-                                ("tf-align-left", "Left", TextAlignment::Left),
-                                ("tf-align-center", "Center", TextAlignment::Center),
-                                ("tf-align-right", "Right", TextAlignment::Right),
-                                ("tf-align-justify", "Justify", TextAlignment::Justify),
-                            ].into_iter().map(|(id, label, align)| {
-                                let active = fmt.alignment == align;
-                                div().id(SharedString::from(id))
-                                    .w(px(56.)).h(px(28.))
-                                    .flex().items_center().justify_center()
-                                    .rounded(px(6.)).bg(if active { accent } else { surface })
-                                    .border_1().border_color(border)
-                                    .text_color(if active { hsla(0.,0.,1.,1.) } else { fg })
-                                    .text_size(px(10.)).cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| { this.text_format.alignment = align; cx.notify(); }))
-                                    .child(label)
-                            })),
-                    ),
-            )
-            // Bold / Italic / Superscript / Subscript
-            .child(
-                div().flex().flex_col().gap(px(6.))
-                    .child(section("Style"))
-                    .child(
-                        div().flex().items_center().gap(px(4.))
-                            .child(icon_toggle("tf-bold".into(), "B", fmt.bold, cx))
-                            .child(icon_toggle("tf-italic".into(), "I", fmt.italic, cx))
-                            .child(icon_toggle("tf-sup".into(), "S^", fmt.superscript, cx))
-                            .child(icon_toggle("tf-sub".into(), "S_", fmt.subscript, cx)),
-                    ),
-            )
-            // Spacing controls
-            .child(
-                div().flex().flex_col().gap(px(6.))
-                    .child(section("Spacing"))
-                    .child(div().flex().items_center().justify_between().text_size(px(11.)).text_color(fg)
-                        .child("Line spacing").child(SharedString::from(format!("{:.1}", fmt.line_spacing))))
-                    .child(div().flex().items_center().justify_between().text_size(px(11.)).text_color(fg)
-                        .child("Paragraph after").child(SharedString::from(format!("{:.0}", fmt.paragraph_after))))
-                    .child(div().flex().items_center().justify_between().text_size(px(11.)).text_color(fg)
-                        .child("Character spacing").child("0.0")),
-            )
-            // Arrange
-            .child(
-                div().flex().flex_col().gap(px(6.))
-                    .child(section("Arrange"))
-                    .child(
-                        div().flex().items_center().gap(px(4.))
-                            .children(["Front", "Forward", "Backward", "Back"].into_iter().enumerate().map(|(i, label)| {
-                                div().id(SharedString::from(format!("tf-arrange-{i}")))
-                                    .flex_1().h(px(26.)).flex().items_center().justify_center()
-                                    .rounded(px(6.)).bg(surface).border_1().border_color(border)
-                                    .text_color(fg).text_size(px(9.)).cursor_pointer()
-                                    .child(label)
-                            })),
+                                Self::tf_icon_button(
+                                    "tf-bring-front", 12, false, TfAction::BringToFront,
+                                    fg, accent, surface, border, cx,
+                                ),
+                                Self::tf_icon_button(
+                                    "tf-bring-forward", 13, false, TfAction::BringForward,
+                                    fg, accent, surface, border, cx,
+                                ),
+                                Self::tf_icon_button(
+                                    "tf-send-backward", 14, false, TfAction::SendBackward,
+                                    fg, accent, surface, border, cx,
+                                ),
+                                Self::tf_icon_button(
+                                    "tf-send-back", 15, false, TfAction::SendToBack,
+                                    fg, accent, surface, border, cx,
+                                ),
+                            ]),
                     ),
             )
             .into_any_element()
@@ -4309,22 +4780,68 @@ impl Focusable for PdfWindow {
 
 impl Render for PdfWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Advance the sidebar slide. `request_animation_frame` below keeps
-        // requesting frames while this is in progress.
-        let mut sidebar_animating = false;
+        // macOS `PageView.deinit`: a page whose render resources were released
+        // may still hold unsaved edits. The dirty check is async, so it is
+        // kicked off from the page-release subscription and consumed here
+        // where a `Window` is available to run `save`.
+        if self.pending_page_release_save {
+            self.pending_page_release_save = false;
+            if self.save_status != SaveStatus::Saving {
+                let actor = self.actor.clone();
+                let weak = cx.entity().downgrade();
+                let handle = window.window_handle();
+                cx.spawn(async move |_, app| {
+                    let Ok(Ok(dirty)) = actor.is_dirty().await else { return; };
+                    if !dirty {
+                        return;
+                    }
+                    let _ = app.update_window(handle, |_, window, app| {
+                        if let Some(this) = weak.upgrade() {
+                            this.update(app, |this, cx| {
+                                if this.save_status != SaveStatus::Saving {
+                                    this.save(window, cx);
+                                }
+                            });
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
+        // Advance both pane slides. `request_animation_frame` below keeps
+        // requesting frames while either is in progress.
+        let mut pane_animating = false;
         if let Some(anim) = self.sidebar_anim {
             let elapsed = anim.started.elapsed();
-            if elapsed >= SIDEBAR_ANIM_DURATION {
+            if elapsed >= PANE_ANIM_DURATION {
                 self.sidebar_width = anim.to;
                 self.sidebar_anim = None;
             } else {
-                let t = elapsed.as_secs_f32() / SIDEBAR_ANIM_DURATION.as_secs_f32();
+                let t = elapsed.as_secs_f32() / PANE_ANIM_DURATION.as_secs_f32();
                 let eased = 1.0 - (1.0 - t).powi(3);
                 let from: f32 = anim.from.into();
                 let to: f32 = anim.to.into();
                 self.sidebar_width = px(from + (to - from) * eased);
-                sidebar_animating = true;
+                pane_animating = true;
             }
+        }
+        if let Some(anim) = self.inspector_anim {
+            let elapsed = anim.started.elapsed();
+            if elapsed >= PANE_ANIM_DURATION {
+                self.inspector_visible_width = anim.to;
+                self.inspector_anim = None;
+            } else {
+                let t = elapsed.as_secs_f32() / PANE_ANIM_DURATION.as_secs_f32();
+                let eased = 1.0 - (1.0 - t).powi(3);
+                let from: f32 = anim.from.into();
+                let to: f32 = anim.to.into();
+                self.inspector_visible_width = px(from + (to - from) * eased);
+                pane_animating = true;
+            }
+        }
+        if self.inspector_open && self.inspector_anim.is_none() {
+            // Follow divider drags even while the inspector is already open.
+            self.inspector_visible_width = self.inspector_width;
         }
         if self.scrollbar.is_none() {
             let handle = self.reader.read(cx).scroll_handle().clone();
@@ -4344,6 +4861,9 @@ impl Render for PdfWindow {
             window,
             glass_dark,
         );
+        let inspector_width = self.inspector_visible_width;
+        self.inspector_glass
+            .sync(f32::from(inspector_width), window, glass_dark);
         self.navigation.update(cx, |nav, _| nav.set_sidebar_width(sidebar_width));
         // Keep the AI panel's read-only document context fresh.
         let title = self
@@ -4383,19 +4903,13 @@ impl Render for PdfWindow {
         let right = self.pane(
             PaneDrag::Inspector,
             "Inspector",
-            self.inspector_width,
-            self.inspector_open,
+            inspector_width,
+            inspector_width > px(0.),
             matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark),
             cx,
         );
         let reader = self.reader.clone();
-        let center_width = window.viewport_size().width
-            - sidebar_width
-            - if self.inspector_open {
-                self.inspector_width
-            } else {
-                px(0.)
-            };
+        let center_width = window.viewport_size().width - sidebar_width - inspector_width;
         self.pages_overlay_width = window.viewport_size().width;
         self.pages_viewport_height = window.viewport_size().height - TOOLBAR_HEIGHT;
         self.reader
@@ -4622,7 +5136,7 @@ impl Render for PdfWindow {
                     |this, id, window, cx| this.handle_context_menu_action(id, window, cx),
                 ))
             })
-            .when(sidebar_animating, |d| {
+            .when(pane_animating, |d| {
                 d.child(
                     canvas(|_, _, _| {}, |_, _, window, _| window.request_animation_frame())
                         .absolute()

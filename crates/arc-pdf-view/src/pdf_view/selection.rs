@@ -3,6 +3,7 @@
 //! reversible document command.
 
 use super::PdfView;
+use crate::tool_state::ToolKind;
 use arc_pdf_core::{MarkupStyle, PageId, TextSelection, Vec2};
 use gpui::prelude::*;
 use gpui::{Bounds, Context, Point, Pixels, point, px, size};
@@ -137,12 +138,18 @@ impl PdfView {
                 self.hover_text = false;
                 cx.notify();
             }
+            if self.read_hover.take().is_some() {
+                cx.notify();
+            }
             return;
         }
         let Some(point) = self.page_point_from_window(at) else {
             self.last_hover_point = None;
             if self.hover_text {
                 self.hover_text = false;
+                cx.notify();
+            }
+            if self.read_hover.take().is_some() {
                 cx.notify();
             }
             return;
@@ -152,6 +159,22 @@ impl PdfView {
             return;
         }
         self.last_hover_point = Some(cell);
+
+        // Read mode: hit-test annotations synchronously from the cached
+        // snapshots so both the cursor and the dashed outline react on the
+        // first move (mirrors `ReadToolController.handleMouseMoved`).
+        let in_read_mode = self.tool_state.tool() == ToolKind::Read;
+        if in_read_mode {
+            let page_id = PageId(point.page as u32);
+            let hover = self.read_annotation_at(page_id, Vec2::new(point.x, point.y));
+            if self.read_hover != hover {
+                self.read_hover = hover;
+                cx.notify();
+            }
+        } else if self.read_hover.take().is_some() {
+            cx.notify();
+        }
+
         let token = self.hover_token.wrapping_add(1);
         self.hover_token = token;
         let actor = self.actor.clone();

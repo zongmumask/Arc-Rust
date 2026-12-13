@@ -10,17 +10,17 @@ use super::message::{LayerSnapshot, Request};
 use super::session::{
     annotation_commands, annotation_removal_commands, commands_for, delete_page_commands,
     fillsign_commands, image_commands, markup_commands, move_page_commands,
-    object_matrix_commands, reorder_commands, rotate_page_commands, UpdateAnnotationCommand,
-    WatermarkSession,
+    object_matrix_commands, reorder_commands, rotate_page_commands, MoveInkCommand,
+    UpdateAnnotationCommand, WatermarkSession,
 };
 use super::types::{ActorError, DocumentInfo, SaveReport, UndoStatus};
 use crate::pdfium_gate::PdfiumGate;
 use arc_pdf_core::{PageId, TextSelection};
 use arc_pdf_engine::{
     annotation_edit_at, annotation_state_at, create_annotation, create_fill_sign, create_image,
-    create_text_markup, delete_page, move_page, object_matrix, paragraph_at, remove_annotation,
-    remove_object, reorder_object, rotate_page, transform_object, update_annotation, Document,
-    DocumentEditor, PendingSession,
+    create_text_markup, delete_page, move_ink_annotation, move_page, object_matrix, paragraph_at,
+    remove_annotation, remove_object, reorder_object, rotate_page, transform_object,
+    update_annotation, Document, DocumentEditor, PendingSession,
 };
 use futures::StreamExt;
 use std::path::PathBuf;
@@ -529,6 +529,38 @@ fn handle(
                 });
             let _ = reply.send(result);
         }
+        Request::MoveInkAnnotation {
+            page,
+            index,
+            dx,
+            dy,
+            reply,
+        } => {
+            log::info!("[InkDrag] actor MoveInkAnnotation recv page={:?} index={} dx={:.2} dy={:.2}", page, index, dx, dy);
+            let result: std::result::Result<bool, ActorError> = editor
+                .as_mut()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    {
+                        let document = editor.document();
+                        let page_handle = document
+                            .page(page)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?;
+                        move_ink_annotation(&page_handle, index, dx, dy)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?;
+                    }
+                    editor.register_undo(
+                        Box::new(MoveInkCommand::new(page, index, -dx, -dy)),
+                        Box::new(MoveInkCommand::new(page, index, dx, dy)),
+                    );
+                    // Annotation edits stay on the cheap path: no generation bump.
+                    editor.mark_annotation_dirty(page.0);
+                    log::info!("[InkDrag] actor MoveInkAnnotation committed + undo registered");
+                    Ok(true)
+                });
+            log::info!("[InkDrag] actor MoveInkAnnotation result={:?}", result.as_ref().map(|b| *b));
+            let _ = reply.send(result);
+        }
         Request::CreateImage { edit, reply } => {
             let result: std::result::Result<Option<usize>, ActorError> = editor
                 .as_mut()
@@ -729,6 +761,23 @@ fn handle(
                 });
             let _ = reply.send(result);
         }
+        Request::AnnotationEditAt {
+            page,
+            index,
+            reply,
+        } => {
+            let result = editor
+                .as_ref()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    let document = editor.document();
+                    let page_handle = document
+                        .page(page)
+                        .map_err(|error| ActorError::Engine(error.to_string()))?;
+                    Ok(annotation_edit_at(&page_handle, index))
+                });
+            let _ = reply.send(result);
+        }
         Request::BeginSession { command, reply } => {
             let result = editor
                 .as_mut()
@@ -823,6 +872,13 @@ fn handle(
                 .as_ref()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
                 .map(snapshot_of);
+            let _ = reply.send(result);
+        }
+        Request::IsDirty(reply) => {
+            let result = editor
+                .as_ref()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .map(|editor| editor.dirty().any());
             let _ = reply.send(result);
         }
     }
