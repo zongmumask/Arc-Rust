@@ -2095,6 +2095,19 @@ impl X11ClientState {
             return *cursor;
         }
 
+        // A custom cursor, made with RENDER; else its
+        // fallback, by name, below.
+        if let CursorStyle::Custom(custom) = style
+            && let Some(made) = self
+                .custom_cursor(custom)
+                .context("X11: making a custom cursor")
+                .log_err()
+                .flatten()
+        {
+            self.cursor_cache.insert(style, Some(made));
+            return Some(made);
+        }
+
         let result = 'outer: {
             let mut errors = String::new();
             let cursor_icon_names = cursor_style_to_icon_names(style);
@@ -2152,6 +2165,81 @@ impl X11ClientState {
 
         self.cursor_cache.insert(style, cursor);
         cursor
+    }
+
+    /// A custom cursor, at the screen's scale, as x11rb
+    /// makes a theme's: its pixels in a 32-bit pixmap, a RENDER picture of
+    /// that, and a cursor from the picture. `None` with no RENDER.
+    fn custom_cursor(&self, custom: gpui::CustomCursor) -> anyhow::Result<Option<xproto::Cursor>> {
+        let Some((image, hotspot)) = custom.spec().and_then(|s| s.at_scale(self.scale_factor))
+        else {
+            return Ok(None);
+        };
+        let conn = &*self.xcb_connection;
+        if conn
+            .extension_information(render::X11_EXTENSION_NAME)?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let formats = render::query_pict_formats(conn)?.reply()?;
+        let Some(format) = formats
+            .formats
+            .iter()
+            .find(|f| {
+                f.type_ == render::PictType::DIRECT
+                    && f.depth == 32
+                    && (
+                        f.direct.alpha_shift,
+                        f.direct.red_shift,
+                        f.direct.green_shift,
+                        f.direct.blue_shift,
+                    ) == (24, 16, 8, 0)
+                    && (
+                        f.direct.alpha_mask,
+                        f.direct.red_mask,
+                        f.direct.green_mask,
+                        f.direct.blue_mask,
+                    ) == (0xff, 0xff, 0xff, 0xff)
+            })
+            .map(|f| f.id)
+        else {
+            return Ok(None);
+        };
+        let setup = conn.setup();
+        let root = setup.roots[self.x_root_index].root;
+        let mut pixels = image.premultiplied_bgra();
+        if setup.image_byte_order == xproto::ImageOrder::MSB_FIRST {
+            for pixel in pixels.chunks_exact_mut(4) {
+                pixel.reverse();
+            }
+        }
+        let (w, h) = (image.width as u16, image.height as u16);
+        let pixmap = conn.generate_id()?;
+        xproto::create_pixmap(conn, 32, pixmap, root, w, h)?;
+        let gc = conn.generate_id()?;
+        xproto::create_gc(conn, gc, pixmap, &Default::default())?;
+        xproto::put_image(
+            conn,
+            xproto::ImageFormat::Z_PIXMAP,
+            pixmap,
+            gc,
+            w,
+            h,
+            0,
+            0,
+            0,
+            32,
+            &pixels,
+        )?;
+        let picture = conn.generate_id()?;
+        render::create_picture(conn, picture, pixmap, format, &Default::default())?;
+        let cursor = conn.generate_id()?;
+        render::create_cursor(conn, cursor, picture, hotspot.x as u16, hotspot.y as u16)?;
+        render::free_picture(conn, picture)?;
+        xproto::free_gc(conn, gc)?;
+        xproto::free_pixmap(conn, pixmap)?;
+        Ok(Some(cursor))
     }
 
     fn get_or_create_invisible_cursor(&mut self) -> Option<xproto::Cursor> {

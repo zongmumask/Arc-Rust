@@ -46,7 +46,7 @@ use selection::SelectionState;
 use crate::page_view::PageView;
 use crate::tool_state::{ToolKind, ToolState, WorkMode};
 use arc_pdf_core::{
-    ContentGeneration, DocumentId, MarkupStyle, PageId, Rect, Size as PdfSize, Vec2,
+    ContentGeneration, DocumentId, MarkupStyle, MarkupSubtype, PageId, Rect, Size as PdfSize, Vec2,
 };
 use arc_pdf_render::{Priority, RenderFlags, RenderKey, RenderRole, ScaleBucket, TileCoord, Viewport};
 use arc_pdf_runtime::{
@@ -56,7 +56,8 @@ use arc_pdf_runtime::{
 };
 use gpui::{
     canvas, div, fill, hsla, point, px, size, App, AppContext, BlendMode, Bounds, BoxShadow,
-    ClickEvent, Context, Corners, CursorStyle, Entity, FocusHandle, Focusable, InteractiveElement,
+    ClickEvent, Context, Corners, CursorImage, CursorStyle, CustomCursor, CustomCursorSpec, Entity,
+    FocusHandle, Focusable, InteractiveElement,
     IntoElement, MouseButton, MouseMoveEvent, ParentElement, PathBuilder, Pixels, PinchEvent,
     Render, ScrollDelta, ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled, Task,
     Window,
@@ -81,6 +82,12 @@ const REMOVE_DELAY: Duration = Duration::from_millis(150);
 /// this long; previews still render so the page is never blank.
 const SCROLL_IDLE_DELAY: Duration = Duration::from_millis(140);
 static NEXT_DOCUMENT_ID: AtomicU64 = AtomicU64::new(1);
+
+const HIGHLIGHT_CURSOR_SVG: &[u8] = include_bytes!("../../../assets/svg/highlight_cursor.svg");
+const UNDERLINE_CURSOR_SVG: &[u8] = include_bytes!("../../../assets/svg/underline_cursor.svg");
+const SQUIGGLY_CURSOR_SVG: &[u8] = include_bytes!("../../../assets/svg/squiggly_cursor.svg");
+const STRIKE_CURSOR_SVG: &[u8] = include_bytes!("../../../assets/svg/strike_cursor.svg");
+const NOTE_CURSOR_SVG: &[u8] = include_bytes!("../../../assets/svg/markup_note.svg");
 
 /// Emitted when the strictly-visible page changes, used by the thumbnail panel.
 pub struct VisiblePageChanged(pub usize);
@@ -128,6 +135,17 @@ pub struct AnnotationSelectionCleared;
 pub struct AnnotationPanelRequested {
     pub annotation: Option<arc_pdf_engine::AnnotationSnapshot>,
     pub bounds: Option<Bounds<Pixels>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum CursorCacheKey {
+    Markup { subtype: i32, color: u32 },
+    Note { color: u32 },
+    Brush {
+        color: u32,
+        alpha: u32,
+        diameter_quarters: u32,
+    },
 }
 
 pub struct PdfView {
@@ -210,6 +228,12 @@ pub struct PdfView {
     draw_color: (f32, f32, f32),
     draw_opacity: f32,
     draw_line_width: f32,
+    /// Active text-markup subtype and colour for the custom icon cursor.
+    markup_cursor: Option<MarkupSubtype>,
+    markup_cursor_color: (f32, f32, f32),
+    /// Registered custom cursor handles, keyed by visual parameters so a given
+    /// tool appearance is registered only once.
+    cursor_styles: HashMap<CursorCacheKey, CursorStyle>,
     /// Glyph placed by the sticker tool.
     stamp_text: String,
     /// In-flight gesture for drawing tools, erased during pan/ink/shape/eraser.
@@ -277,6 +301,9 @@ impl PdfView {
             draw_color: (0.0, 0.0, 0.0),
             draw_opacity: 1.0,
             draw_line_width: 2.0,
+            markup_cursor: None,
+            markup_cursor_color: (1.0, 0.84, 0.0),
+            cursor_styles: HashMap::new(),
             stamp_text: "⭐".to_string(),
             drawing: DrawingDraft::None,
             edit_hover: None,
@@ -820,6 +847,63 @@ impl PdfView {
     /// annotation set. Page previews/tiles are untouched: Swift's
     /// `refreshAnnotsList` / `annotationRestored` / `annotationRemoved` only
     /// rebuild annotation layers, never page content.
+    /// Refresh a single annotation after an incremental edit (e.g. moving an
+    /// ink stroke). Only this annotation's caches are dropped and re-requested,
+    /// so the other annotations never flicker out during the async reload.
+    /// After an ink move is committed, sync only the annotation's metadata
+    /// (rect for hit-testing / panel anchoring). The vector layer was already
+    /// translated in place during the drag, so it stays exactly where the user
+    /// dropped it — no layer rebuild, hence no flash.
+    pub fn sync_annotation_rect_after_move(
+        &mut self,
+        page: PageId,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::annotation_layer::AnnotationSelection;
+        let actor = self.actor.clone();
+        let view = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let result = actor.annotation_snapshot_at(page, index).await;
+            if let Some(view) = view.upgrade() {
+                cx.update_entity(&view, |view: &mut Self, cx| {
+                    if let Ok(Ok(Some(snapshot))) = result {
+                        let height = view
+                            .page_sizes
+                            .get(page.0 as usize)
+                            .map(|s| s.height)
+                            .unwrap_or(0.0);
+                        let view_rect = annotation_view_rect(snapshot.rect, height);
+                        let selection = AnnotationSelection { page, index };
+                        // Update every cached rect (one per scale bucket) to the
+                        // committed position; keep vector geometry untouched.
+                        let rect_keys: Vec<_> = view
+                            .annotation_rects
+                            .keys()
+                            .filter(|key| key.selection == selection)
+                            .copied()
+                            .collect();
+                        for key in rect_keys {
+                            view.annotation_rects.insert(key, view_rect);
+                        }
+                        if view.selected_annotation == Some(selection) {
+                            view.selected_annotation_rect = Some(view_rect);
+                        }
+                        if let Some(existing) = view
+                            .annotation_snapshots
+                            .iter_mut()
+                            .find(|item| item.page == page && item.index == index)
+                        {
+                            *existing = snapshot;
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     pub fn reload_annotations(&mut self, cx: &mut Context<Self>) {
         self.annotation_layers.clear();
         self.selected_annotation_rect = None;
@@ -993,6 +1077,98 @@ impl PdfView {
         self.tool_state.tool()
     }
 
+    /// Resolve the active tool into a registered custom cursor style.
+    /// Falling back to `None` keeps GPUI's ordinary `CursorStyle` behaviour.
+    fn custom_cursor_style(&mut self) -> Option<CursorStyle> {
+        if self.pages_view_active || self.ink_drag.is_some() {
+            return None;
+        }
+        let key = match self.tool_state.tool() {
+            ToolKind::InkPen | ToolKind::InkHighlighter => {
+                let diameter = (self.draw_line_width * self.zoom).clamp(1.0, 96.0);
+                CursorCacheKey::Brush {
+                    color: color_bits(self.draw_color),
+                    alpha: (self.draw_opacity.clamp(0.0, 1.0) * 255.0).round() as u32,
+                    diameter_quarters: (diameter * 4.0).round() as u32,
+                }
+            }
+            ToolKind::StickyNote => CursorCacheKey::Note {
+                color: color_bits(self.markup_cursor_color),
+            },
+            ToolKind::TextSelect => self.markup_cursor.map(|subtype| CursorCacheKey::Markup {
+                subtype: subtype.as_raw(),
+                color: color_bits(self.markup_cursor_color),
+            })?,
+            _ => return None,
+        };
+        self.cursor_style(key)
+    }
+
+    fn cursor_style(&mut self, key: CursorCacheKey) -> Option<CursorStyle> {
+        if let Some(style) = self.cursor_styles.get(&key) {
+            return Some(*style);
+        }
+        let spec = match key {
+            CursorCacheKey::Markup { subtype, color } => {
+                let svg = match subtype {
+                    raw if raw == MarkupSubtype::Highlight.as_raw() => HIGHLIGHT_CURSOR_SVG,
+                    raw if raw == MarkupSubtype::Underline.as_raw() => UNDERLINE_CURSOR_SVG,
+                    raw if raw == MarkupSubtype::Squiggly.as_raw() => SQUIGGLY_CURSOR_SVG,
+                    raw if raw == MarkupSubtype::Strikeout.as_raw() => STRIKE_CURSOR_SVG,
+                    _ => return None,
+                };
+                let tinted = String::from_utf8_lossy(svg)
+                    .replace("#FF9A2E", &hex_color(color_from_bits(color)));
+                cursor_spec(tinted.as_bytes(), 20.0)?
+            }
+            CursorCacheKey::Note { color } => {
+                let tinted = String::from_utf8_lossy(NOTE_CURSOR_SVG).replace(
+                    "fill=\"none\"",
+                    &format!("fill=\"{}\"", hex_color(color_from_bits(color))),
+                );
+                cursor_spec(tinted.as_bytes(), 20.0)?
+            }
+            CursorCacheKey::Brush {
+                color,
+                alpha,
+                diameter_quarters,
+            } => {
+                let diameter = diameter_quarters as f32 / 4.0;
+                let display = (diameter + 4.0).clamp(16.0, 128.0);
+                let center = display / 2.0;
+                let radius = diameter / 2.0;
+                let (r, g, b) = color_from_bits(color);
+                let a = alpha as f32 / 255.0;
+                let svg = format!(
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{display}\" height=\"{display}\" viewBox=\"0 0 {display} {display}\">\
+                     <circle cx=\"{center}\" cy=\"{center}\" r=\"{radius}\" fill=\"rgba({r255},{g255},{b255},{a})\" stroke=\"white\" stroke-width=\"4\"/>\
+                     <circle cx=\"{center}\" cy=\"{center}\" r=\"{radius}\" fill=\"none\" stroke=\"black\" stroke-width=\"1.25\"/>\
+                     </svg>",
+                    r255 = (r * 255.0).round() as u32,
+                    g255 = (g * 255.0).round() as u32,
+                    b255 = (b * 255.0).round() as u32,
+                );
+                cursor_spec(svg.as_bytes(), display)?
+            }
+        };
+        let style = CursorStyle::Custom(CustomCursor::register(spec));
+        self.cursor_styles.insert(key, style);
+        Some(style)
+    }
+
+    /// Set the active text-markup cursor. `None` restores the ordinary tool
+    /// cursor while keeping the last colour for the sticky-note cursor.
+    pub fn set_markup_cursor(
+        &mut self,
+        subtype: Option<MarkupSubtype>,
+        color: (f32, f32, f32),
+        cx: &mut Context<Self>,
+    ) {
+        self.markup_cursor = subtype;
+        self.markup_cursor_color = color;
+        cx.notify();
+    }
+
     /// Begin a tool session, replacing the previous one. The session id must
     /// come from `PdfiumActor::begin_session` before calling this.
     pub fn begin_tool_session(&mut self, page: usize, id: u64, command: EditCommand) {
@@ -1023,6 +1199,9 @@ impl PdfView {
         tool: ToolKind,
     ) -> (crate::tool_state::SwitchReceipt, Vec<(u64, EditCommand)>) {
         let (receipt, commit) = self.tool_state.switch_tool(mode, tool);
+        if tool != ToolKind::TextSelect {
+            self.markup_cursor = None;
+        }
         let sessions = commit
             .into_iter()
             .map(|session| (session.id, session.command))
@@ -1711,6 +1890,9 @@ impl PdfView {
             }
         }
         let mut annotation_outline = Vec::new();
+        // macOS hides the selection chrome while an ink drag is active.
+        let ink_dragging = self.ink_drag.is_some();
+        if !ink_dragging {
         if let (Some(selection), Some(view_rect)) =
             (self.selected_annotation, self.selected_annotation_rect)
         {
@@ -1738,6 +1920,7 @@ impl PdfView {
                     });
                 }
             }
+        }
         }
 
         let mut vectors = Vec::new();
@@ -1842,7 +2025,6 @@ impl PdfView {
         if let Some(hover) = self.read_hover_path() {
             draft.push(hover);
         }
-        draft.extend(self.ink_drag_preview_paths());
         draft.extend(self.text_edit_paint_paths());
         log::debug!(
             "[Render][Paint] state annotations={} vectors={} vectors_multiply={} draft={} outline={} scroll={:?}",
@@ -1884,8 +2066,11 @@ impl PdfView {
         let content_size = self.content_size();
         let current_bucket = ScaleBucket::from_scale(self.zoom * window.scale_factor());
         let state = self.paint_state(cx, current_bucket, self.content_generation);
+        let custom_cursor = self.custom_cursor_style();
         let cursor = if self.pages_view_active {
             CursorStyle::Arrow
+        } else if let Some(cursor) = custom_cursor {
+            cursor
         } else {
             match self.tool_state.tool() {
                 ToolKind::Read if self.ink_drag.is_some() => CursorStyle::ClosedHand,
@@ -1924,7 +2109,9 @@ impl PdfView {
             // the height keeps ScrollHandle.max_offset positive.
             .h(px(window_height))
             .cursor(cursor)
-            .overflow_y_scroll()
+            // Enable both axes: zooming past the viewport width must allow
+            // horizontal scrolling, not just vertical (macOS NSScrollView).
+            .overflow_scroll()
             .track_scroll(&self.scroll_handle)
             .capture_scroll(cx.listener(|this: &mut Self, event: &ScrollEvent, window, cx| {
                 // macOS-style wheel zoom keeps the document point under the
@@ -1987,9 +2174,39 @@ impl PdfView {
                         && this.tool_state.tool() == ToolKind::Read
                     {
                         // Double-click belongs to text selection; only a
-                        // single click activates the annotation panel.
+                        // single click activates the annotation panel / drag.
                         if event.click_count == 1 {
                             if let Some(hit) = this.hit_test_annotation(event.position) {
+                                log::info!(
+                                    "[InkDrag] DOWN hit page={} index={} subtype={:?}",
+                                    hit.page.0, hit.index, hit.subtype,
+                                );
+                                if hit.subtype == arc_pdf_engine::AnnotationSubtype::Ink {
+                                    // macOS `InkAnnotationSession`: one click on
+                                    // ink starts a move drag immediately.
+                                    if let Some(point) = this.page_point_from_window(event.position) {
+                                        let height = this
+                                            .page_size(point.page)
+                                            .map(|size| size.height)
+                                            .unwrap_or(0.0);
+                                        let rect = annotation_view_rect(hit.rect, height);
+                                        this.select_annotation(
+                                            hit.page.0 as usize, hit.index, false, cx,
+                                        );
+                                        this.begin_ink_drag(
+                                            hit.page,
+                                            hit.index,
+                                            rect,
+                                            Vec2::new(point.x, point.y),
+                                            hit.border_width,
+                                            hit.color,
+                                            hit.alpha,
+                                            cx,
+                                        );
+                                        cx.stop_propagation();
+                                        return;
+                                    }
+                                }
                                 this.select_annotation(
                                     hit.page.0 as usize,
                                     hit.index,
@@ -2044,55 +2261,7 @@ impl PdfView {
                     if this.handle_drawing_mouse_down(event.position, window, cx) {
                         return;
                     }
-                    // macOS `ReadToolController`: a single click on an
-                    // annotation selects it (opens its panel) instead of
-                    // starting a text selection. Double-click and drags still
-                    // fall through to text selection to pick words.
-                    let mut handled = false;
-                    if this.tool_state.tool() == ToolKind::Read && event.click_count == 1 {
-                        if let Some(point) = this.page_point_from_window(event.position) {
-                            let snapshot = this
-                                .read_annotation_snapshot_at(PageId(point.page as u32), Vec2::new(point.x, point.y));
-                            log::info!(
-                                "[InkDrag] DOWN pos={:?} page_point=({:.1},{:.1}) click_count={} hit={:?} total_annots={}",
-                                event.position, point.x, point.y, event.click_count,
-                                snapshot.as_ref().map(|s| (s.page.0, s.index, format!("{:?}", s.subtype))),
-                                this.annotation_snapshots.len(),
-                            );
-                            if let Some(snapshot) = snapshot {
-                                if snapshot.subtype == arc_pdf_engine::AnnotationSubtype::Ink {
-                                    // macOS `InkAnnotationSession`: one click
-                                    // starts a move drag immediately.
-                                    let height = this
-                                        .page_size(point.page)
-                                        .map(|size| size.height)
-                                        .unwrap_or(0.0);
-                                    let rect = annotation_view_rect(snapshot.rect, height);
-                                    log::info!(
-                                        "[InkDrag] INK HIT -> begin_ink_drag page={} index={} rect={:?} height={:.1}",
-                                        point.page, snapshot.index, rect, height,
-                                    );
-                                    this.begin_ink_drag(
-                                        PageId(point.page as u32),
-                                        snapshot.index,
-                                        rect,
-                                        Vec2::new(point.x, point.y),
-                                        snapshot.border_width,
-                                        cx,
-                                    );
-                                    handled = true;
-                                } else if snapshot.subtype != arc_pdf_engine::AnnotationSubtype::Link {
-                                    this.emit_annotation_panel(Some(snapshot), cx);
-                                    handled = true;
-                                }
-                            } else {
-                                this.emit_annotation_panel(None, cx);
-                            }
-                        }
-                    }
-                    if !handled {
-                        this.handle_selection_mouse_down(event.position, event.click_count, cx);
-                    }
+                    this.handle_selection_mouse_down(event.position, event.click_count, cx);
                 }),
             )
             .on_mouse_move(cx.listener(|this: &mut Self, event: &MouseMoveEvent, window, cx| {
@@ -2102,14 +2271,18 @@ impl PdfView {
                     if let Some(point) = this.page_point_from_window(event.position) {
                         if let Some(drag) = this.ink_drag.as_mut() {
                             drag.current = Vec2::new(point.x, point.y);
-                            log::info!(
-                                "[InkDrag] MOVE page_point=({:.1},{:.1}) delta=({:.1},{:.1}) points={}",
-                                point.x, point.y, drag.delta().x, drag.delta().y, drag.points.len(),
-                            );
+                        }
+                        // Translate the persistent vector layer in place, so
+                        // the real annotation follows the pointer (no preview).
+                        let dpdf = this.ink_drag.as_ref().map(|d| d.delta_pdf());
+                        if let (Some(drag_clone), Some(dpdf)) =
+                            (this.ink_drag.clone(), dpdf)
+                        {
+                            this.translate_ink_layer(&drag_clone, dpdf);
                         }
                         cx.notify();
                     } else {
-                        log::info!("[InkDrag] MOVE off-page pos={:?} pressed={:?}", event.position, event.pressed_button);
+                        log::info!("[InkDrag] MOVE off-page pos={:?}", event.position);
                     }
                     return;
                 }
@@ -2544,9 +2717,102 @@ impl Render for PdfView {
     }
 }
 
+fn color_bits(color: (f32, f32, f32)) -> u32 {
+    let r = (color.0.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let g = (color.1.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let b = (color.2.clamp(0.0, 1.0) * 255.0).round() as u32;
+    (r << 16) | (g << 8) | b
+}
+
+fn color_from_bits(bits: u32) -> (f32, f32, f32) {
+    (
+        ((bits >> 16) & 0xff) as f32 / 255.0,
+        ((bits >> 8) & 0xff) as f32 / 255.0,
+        (bits & 0xff) as f32 / 255.0,
+    )
+}
+
+fn hex_color(color: (f32, f32, f32)) -> String {
+    let bits = color_bits(color);
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        (bits >> 16) & 0xff,
+        (bits >> 8) & 0xff,
+        bits & 0xff
+    )
+}
+
+fn cursor_spec(svg: &[u8], display_size: f32) -> Option<CustomCursorSpec> {
+    let one_x = display_size.round().max(1.0) as u32;
+    let two_x = (display_size * 2.0).round().max(2.0) as u32;
+    Some(CustomCursorSpec {
+        size: size(display_size, display_size),
+        hotspot: point(display_size / 2.0, display_size / 2.0),
+        images: vec![
+            render_cursor_rgba(svg, one_x)?,
+            render_cursor_rgba(svg, two_x)?,
+        ],
+        fallback: CursorStyle::Crosshair,
+    })
+}
+
+fn render_cursor_rgba(svg: &[u8], pixel_size: u32) -> Option<CursorImage> {
+    use resvg::tiny_skia::{Pixmap, Transform};
+    use resvg::usvg;
+
+    let options = usvg::Options::default();
+    let tree = usvg::Tree::from_data(svg, &options).ok()?;
+    let tree_size = tree.size();
+    if tree_size.width() <= 0.0 || tree_size.height() <= 0.0 {
+        return None;
+    }
+    let transform = Transform::from_scale(
+        pixel_size as f32 / tree_size.width(),
+        pixel_size as f32 / tree_size.height(),
+    );
+    let mut pixmap = Pixmap::new(pixel_size, pixel_size)?;
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+
+    // tiny-skia stores premultiplied RGBA; GPui custom cursors take straight RGBA.
+    let mut rgba = Vec::with_capacity((pixel_size * pixel_size * 4) as usize);
+    for pixel in pixmap.data().chunks_exact(4) {
+        let alpha = pixel[3] as u32;
+        if alpha == 0 {
+            rgba.extend_from_slice(&[0, 0, 0, 0]);
+        } else {
+            let straight = |value: &u8| ((*value as u32 * 255 + alpha / 2) / alpha).min(255) as u8;
+            rgba.extend_from_slice(&[
+                straight(&pixel[0]),
+                straight(&pixel[1]),
+                straight(&pixel[2]),
+                pixel[3],
+            ]);
+        }
+    }
+    Some(CursorImage {
+        width: pixel_size,
+        height: pixel_size,
+        rgba,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_cursor_svg_renders_straight_rgba() {
+        let markup = render_cursor_rgba(HIGHLIGHT_CURSOR_SVG, 40).unwrap();
+        assert_eq!(markup.width, 40);
+        assert_eq!(markup.height, 40);
+        assert_eq!(markup.rgba.len(), 40 * 40 * 4);
+        assert!(markup.rgba.iter().any(|value| *value != 0));
+
+        let brush = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"48\" height=\"48\" viewBox=\"0 0 24 24\">\
+                     <circle cx=\"12\" cy=\"12\" r=\"10\" fill=\"rgba(255,214,0,0.5)\" stroke=\"white\" stroke-width=\"4\"/>\
+                     </svg>";
+        assert!(render_cursor_rgba(brush.as_bytes(), 48).is_some());
+    }
 
     #[test]
     fn annotation_layer_selection_picks_one_closest_bucket() {

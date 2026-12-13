@@ -504,6 +504,21 @@ impl PdfiumActor {
         receiver
     }
 
+    /// Read one annotation's snapshot after an incremental edit.
+    pub fn annotation_snapshot_at(
+        &self,
+        page: PageId,
+        index: usize,
+    ) -> oneshot::Receiver<Result<Option<arc_pdf_engine::AnnotationSnapshot>, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::AnnotationSnapshotAt {
+            page,
+            index,
+            reply,
+        });
+        receiver
+    }
+
     /// Read an annotation's editable snapshot for a live drag preview.
     pub fn annotation_edit_at(
         &self,

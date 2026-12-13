@@ -207,6 +207,13 @@ pub enum Request {
     EditSnapshot(Reply<EditSnapshot>),
     /// Query whether the in-memory document has unsaved changes.
     IsDirty(Reply<bool>),
+    /// Read one annotation's snapshot after an incremental edit, so the view
+    /// can refresh only that annotation instead of reloading them all.
+    AnnotationSnapshotAt {
+        page: PageId,
+        index: usize,
+        reply: Reply<Option<arc_pdf_engine::AnnotationSnapshot>>,
+    },
     /// Read an annotation's editable snapshot (ink points in page top-left
     /// coordinates) for live drag previews.
     AnnotationEditAt {

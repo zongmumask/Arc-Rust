@@ -349,7 +349,7 @@ impl WindowsWindowInner {
 
     fn handle_mouse_move_msg(&self, handle: HWND, lparam: LPARAM, wparam: WPARAM) -> Option<isize> {
         self.start_tracking_mouse(handle, TME_LEAVE);
-        self.restore_cursor_after_hide();
+        self.restore_cursor_after_hide(handle);
 
         let x = lparam.signed_loword() as f32;
         let y = lparam.signed_hiword() as f32;
@@ -1041,7 +1041,7 @@ impl WindowsWindowInner {
 
     fn handle_nc_mouse_move_msg(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
         self.start_tracking_mouse(handle, TME_LEAVE | TME_NONCLIENT);
-        self.restore_cursor_after_hide();
+        self.restore_cursor_after_hide(handle);
 
         let mut func = self.state.callbacks.input.take()?;
         let scale_factor = self.state.scale_factor.get();
@@ -1175,7 +1175,7 @@ impl WindowsWindowInner {
         None
     }
 
-    fn handle_cursor_changed(&self, lparam: LPARAM) -> Option<isize> {
+    fn handle_cursor_changed(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
         let had_cursor = self.state.current_cursor.get().is_some();
 
         self.state.current_cursor.set(if lparam.0 == 0 {
@@ -1185,7 +1185,8 @@ impl WindowsWindowInner {
         });
 
         if had_cursor != self.state.current_cursor.get().is_some() {
-            unsafe { SetCursor(self.state.current_cursor.get()) };
+            // At this window's DPI.
+            unsafe { SetCursor(cursor_for_window(self.state.current_cursor.get(), handle)) };
         }
 
         Some(0)
@@ -1208,7 +1209,8 @@ impl WindowsWindowInner {
             return None;
         }
         let cursor = if self.state.cursor_visible.load(Ordering::Relaxed) {
-            self.state.current_cursor.get()
+            // At this window's DPI.
+            cursor_for_window(self.state.current_cursor.get(), handle)
         } else {
             None
         };
@@ -1323,7 +1325,7 @@ impl WindowsWindowInner {
             return None;
         }
         match message {
-            WM_GPUI_CURSOR_STYLE_CHANGED => self.handle_cursor_changed(lparam),
+            WM_GPUI_CURSOR_STYLE_CHANGED => self.handle_cursor_changed(handle, lparam),
             WM_GPUI_FORCE_UPDATE_WINDOW => self.draw_window(handle, true),
             WM_GPUI_GPU_DEVICE_LOST => self.handle_device_lost(handle, lparam),
             _ => unreachable!(),
@@ -1454,10 +1456,11 @@ impl WindowsWindowInner {
     }
 
     /// Clear the hidden flag and restore the cursor immediately
-    fn restore_cursor_after_hide(&self) {
+    fn restore_cursor_after_hide(&self, handle: HWND) {
         if !self.state.cursor_visible.swap(true, Ordering::Relaxed) {
             unsafe {
-                SetCursor(self.state.current_cursor.get());
+                // At this window's DPI.
+                SetCursor(cursor_for_window(self.state.current_cursor.get(), handle));
             }
         }
     }

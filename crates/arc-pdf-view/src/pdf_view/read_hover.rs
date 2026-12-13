@@ -6,8 +6,8 @@
 
 use super::PdfView;
 use arc_pdf_core::{PageId, Rect, Vec2};
-use arc_pdf_engine::AnnotationSubtype;
-use gpui::{AppContext, CursorStyle, PathBuilder, Rgba, px};
+use arc_pdf_engine::{AnnotationSubtype, VectorGeometry};
+use gpui::{CursorStyle, Rgba, px};
 
 /// The hit-test result that drives read-mode cursor + hover outline.
 #[derive(Clone, Debug, PartialEq)]
@@ -23,7 +23,9 @@ pub struct ReadHover {
 }
 
 /// Active ink-annotation move gesture in read mode. Mirrors macOS
-/// `InkAnnotationSession` + `EditableViewBase.dragState`.
+/// `InkAnnotationSession` + `EditableViewBase.dragState`: the persistent vector
+/// layer is translated in place (no throwaway preview), so mouse-up needs no
+/// layer rebuild and nothing flickers.
 #[derive(Clone, Debug)]
 pub struct InkDrag {
     pub page: PageId,
@@ -32,17 +34,28 @@ pub struct InkDrag {
     pub start: Vec2,
     /// Current page-local top-left point (updated each move).
     pub current: Vec2,
-    /// Snapshot of the ink path points in page-local top-left coordinates,
-    /// used for the live preview overlay.
-    pub points: Vec<Vec2>,
-    pub rect: Rect,
+    /// Original ink strokes in PDF page space (bottom-left origin), captured
+    /// from the persistent layer at drag start. Each move re-translates these.
+    pub original_strokes: Vec<Vec<Vec2>>,
+    /// Original /Rect in PDF page space, captured at drag start.
+    pub original_pdf_rect: Rect,
+    /// Line width of the ink stroke.
     pub line_width: f32,
+    /// Stroke colour / alpha, used to rebuild the vector layer when translating.
+    pub color: arc_pdf_engine::Rgb,
+    pub alpha: f32,
 }
 
 impl InkDrag {
     /// Delta in page-local top-left coordinates (PDF points), from drag start.
     pub fn delta(&self) -> Vec2 {
         Vec2::new(self.current.x - self.start.x, self.current.y - self.start.y)
+    }
+
+    /// Delta in PDF page space (bottom-left origin): Y axis is flipped.
+    pub fn delta_pdf(&self) -> Vec2 {
+        let d = self.delta();
+        Vec2::new(d.x, -d.y)
     }
 }
 
@@ -56,70 +69,110 @@ impl PdfView {
             return;
         };
         let delta = drag.delta();
-        log::info!("[InkDrag] finish delta=({:.2},{:.2}) points={}", delta.x, delta.y, drag.points.len());
+        log::info!("[InkDrag] finish delta=({:.2},{:.2})", delta.x, delta.y);
         if delta.x.abs() > 0.5 || delta.y.abs() > 0.5 {
-            log::info!("[InkDrag] emit InkDragCommitted dy_pdf={:.2}", -delta.y);
+            let dpdf = drag.delta_pdf();
+            log::info!("[InkDrag] emit InkDragCommitted dx_pdf={:.2} dy_pdf={:.2}", dpdf.x, dpdf.y);
+            // The persistent layer already shows the ink at the new position;
+            // committing to PDFium keeps it there, so no rebuild is needed.
             cx.emit(super::InkDragCommitted {
                 page: drag.page,
                 index: drag.index,
-                // Engine works in PDF user space (bottom-left origin): Y flips.
-                dx: delta.x,
-                dy: -delta.y,
+                dx: dpdf.x,
+                dy: dpdf.y,
             });
+        } else {
+            // Pure click: restore the layer to its untouched original position.
+            self.translate_ink_layer(&drag, Vec2::new(0.0, 0.0));
         }
         cx.notify();
     }
 }
 
 impl PdfView {
-    /// Live preview of the dragged ink: the original strokes translated by the
-    /// current pointer delta, painted in the same draft layer as new strokes.
-    pub(crate) fn ink_drag_preview_paths(&self) -> Vec<crate::annotation_layer::VectorPaintPath> {
-        let Some(drag) = &self.ink_drag else {
-            return Vec::new();
+    /// Translate the persistent vector layer of the dragged ink by `delta_pdf`
+    /// (PDF page space). This is the layer the renderer already composites,
+    /// so moving it moves the real annotation with no separate preview image.
+    /// `delta_pdf` is relative to the drag start; strokes are always rebuilt
+    /// from `original_strokes` to avoid accumulation drift.
+    pub(crate) fn translate_ink_layer(&mut self, drag: &InkDrag, delta_pdf: Vec2) {
+        use crate::annotation_layer::AnnotationLayerKey;
+        let selection = crate::annotation_layer::AnnotationSelection {
+            page: drag.page,
+            index: drag.index,
         };
-        if drag.points.len() < 2 {
-            return Vec::new();
+        let mut target_keys: Vec<AnnotationLayerKey> = self
+            .annotation_vector_layers
+            .keys()
+            .filter(|key| key.selection == selection)
+            .copied()
+            .collect();
+        if target_keys.is_empty() {
+            log::info!("[InkDrag] no vector layer for drag (layer not ready?)");
+            return;
         }
-        let Some(frame) = self.frames.get(drag.page.0 as usize) else {
-            return Vec::new();
-        };
-        let zoom = self.zoom;
-        let scroll_origin = self.scroll_handle.bounds().origin;
-        let inset = self.horizontal_inset() + scroll_origin.x.as_f32();
-        let top = scroll_origin.y.as_f32();
-        let delta = drag.delta();
-        let mut builder = PathBuilder::stroke(px((drag.line_width * zoom).max(1.0)));
-        super::drawing::push_path(
-            &mut builder,
-            drag.points.iter().map(|p| {
-                super::drawing::draft_point(
-                    &Vec2::new(p.x + delta.x, p.y + delta.y),
-                    frame,
-                    zoom,
-                    inset,
-                    top,
-                )
-            }),
-        );
-        builder
-            .build()
-            .ok()
-            .map(|path| vec![crate::annotation_layer::VectorPaintPath {
-                path,
-                color: Rgba {
-                    r: 0.0,
-                    g: 0.478,
-                    b: 1.0,
-                    a: 0.85,
+        for key in target_keys.drain(..) {
+            let Some(snapshot) = self.annotation_vector_layers.get(&key).cloned() else {
+                continue;
+            };
+            let translated_strokes: Vec<Vec<Vec2>> = drag
+                .original_strokes
+                .iter()
+                .map(|stroke| {
+                    stroke
+                        .iter()
+                        .map(|p| Vec2::new(p.x + delta_pdf.x, p.y + delta_pdf.y))
+                        .collect()
+                })
+                .collect();
+            let new_rect = Rect::new(
+                drag.original_pdf_rect.origin.x + delta_pdf.x,
+                drag.original_pdf_rect.origin.y + delta_pdf.y,
+                drag.original_pdf_rect.size.width,
+                drag.original_pdf_rect.size.height,
+            );
+            let new_snapshot = arc_pdf_engine::AnnotationVectorSnapshot {
+                subtype: snapshot.subtype,
+                rect: new_rect,
+                geometry: VectorGeometry::Ink {
+                    strokes: translated_strokes,
+                    stroke: Some(drag.color),
+                    line_width: drag.line_width,
                 },
-            }])
-            .unwrap_or_default()
+            };
+            self.annotation_vector_layers
+                .insert(key, std::sync::Arc::new(new_snapshot));
+        }
+        // Keep every cached view rect (one per scale bucket) in sync so
+        // selection outlines and hit-testing follow the moved annotation.
+        let dx = delta_pdf.x;
+        let dy = -delta_pdf.y; // PDF -> top-left view
+        let base = &drag.original_pdf_rect;
+        let height = self
+            .page_sizes
+            .get(drag.page.0 as usize)
+            .map(|s| s.height)
+            .unwrap_or(0.0);
+        let top = height - base.origin.y - base.size.height;
+        let moved_view_rect =
+            Rect::new(base.origin.x + dx, top + dy, base.size.width, base.size.height);
+        let rect_keys: Vec<_> = self
+            .annotation_rects
+            .keys()
+            .filter(|key| key.selection == selection)
+            .copied()
+            .collect();
+        for key in rect_keys {
+            self.annotation_rects.insert(key, moved_view_rect);
+        }
+        if self.selected_annotation == Some(selection) {
+            self.selected_annotation_rect = Some(moved_view_rect);
+        }
     }
 
     /// Start an ink move gesture (macOS `InkAnnotationSession.begin` starts a
-    /// drag immediately on the first click). The ink points are fetched from
-    /// the actor asynchronously and filled into the gesture for live preview.
+    /// drag immediately on the first click). The persistent vector layer's
+    /// strokes are captured so every move can translate the real annotation.
     pub(crate) fn begin_ink_drag(
         &mut self,
         page: PageId,
@@ -127,57 +180,49 @@ impl PdfView {
         rect: Rect,
         start: Vec2,
         line_width: f32,
+        color: (f32, f32, f32),
+        alpha: f32,
         cx: &mut gpui::Context<Self>,
     ) {
-        // Install the gesture FIRST so the async points reply (which may
-        // arrive within the same frame) finds a matching drag to fill.
+        use crate::annotation_layer::AnnotationSelection;
+        let selection = AnnotationSelection { page, index };
+        // Capture the original geometry from the persistent vector layer.
+        let source = self
+            .annotation_vector_layers
+            .iter()
+            .find(|(key, _)| key.selection == selection)
+            .map(|(_, snapshot)| snapshot.as_ref().clone());
+        let (original_strokes, original_pdf_rect, stroke_color) = match source.as_ref().map(|s| &s.geometry) {
+            Some(VectorGeometry::Ink { strokes, stroke, .. }) => (
+                strokes.clone(),
+                source.as_ref().unwrap().rect,
+                stroke.unwrap_or(arc_pdf_engine::Rgb {
+                    r: color.0, g: color.1, b: color.2,
+                }),
+            ),
+            _ => {
+                log::info!("[InkDrag] begin aborted: no ink vector geometry for {:?}", selection);
+                return;
+            }
+        };
+
         self.ink_drag = Some(InkDrag {
             page,
             index,
             start,
             current: start,
-            points: Vec::new(),
-            rect,
+            original_strokes,
+            original_pdf_rect,
             line_width,
+            color: stroke_color,
+            alpha,
         });
         cx.notify();
         log::info!(
-            "[InkDrag] begin_ink_drag installed page={} index={} rect={:?}",
-            page.0, index, rect,
+            "[InkDrag] begin page={} index={} strokes={}",
+            page.0, index,
+            self.ink_drag.as_ref().map(|d| d.original_strokes.len()).unwrap_or(0),
         );
-
-        let actor = self.actor.clone();
-        let this = cx.entity().downgrade();
-        cx.spawn(async move |_, cx| {
-            let reply = actor.annotation_edit_at(page, index).await;
-            log::info!(
-                "[InkDrag] points reply page={} index={} result={:?}",
-                page.0,
-                index,
-                reply.as_ref().map(|r| r.as_ref().map(|e| e.as_ref().map(|e| e.points.len()))),
-            );
-            let Ok(Ok(Some(edit))) = reply else {
-                return;
-            };
-            if let Some(this) = this.upgrade() {
-                cx.update_entity(&this, |view: &mut Self, cx| {
-                    // Only install if a drag is still being started on the
-                    // same annotation (stale async reply guard).
-                    if view
-                        .ink_drag
-                        .as_ref()
-                        .is_some_and(|drag| drag.page == page && drag.index == index)
-                    {
-                        view.ink_drag.as_mut().unwrap().points = edit.points;
-                        log::info!("[InkDrag] points installed len={}", view.ink_drag.as_ref().unwrap().points.len());
-                        cx.notify();
-                    } else {
-                        log::info!("[InkDrag] points DROPPED stale drag (up already?)");
-                    }
-                });
-            }
-        })
-        .detach();
     }
 }
 
@@ -273,6 +318,10 @@ impl PdfView {
     /// Paint the read-mode hover dashed outline in view coordinates.
     pub(crate) fn read_hover_path(&self) -> Option<crate::annotation_layer::VectorPaintPath> {
         use gpui::PathBuilder;
+        // While dragging an ink, macOS hides the hover/selection chrome.
+        if self.ink_drag.is_some() {
+            return None;
+        }
         let hover = self.read_hover.as_ref()?;
         if !hover.shows_outline() {
             return None;

@@ -2731,7 +2731,94 @@ pub(crate) unsafe fn native_cursor(style: CursorStyle) -> *mut AnyObject {
             CursorStyle::DragLink => msg_send![class!(NSCursor), dragLinkCursor],
             CursorStyle::DragCopy => msg_send![class!(NSCursor), dragCopyCursor],
             CursorStyle::ContextualMenu => msg_send![class!(NSCursor), contextualMenuCursor],
+            CursorStyle::Custom(cursor) => custom_cursor(cursor),
         }
+    }
+}
+
+/// The NSCursor for a custom cursor, made the first time
+/// it's asked for and kept for the life of the process.
+///
+/// # Safety
+///
+/// Must be called on the AppKit main thread.
+unsafe fn custom_cursor(cursor: gpui::CustomCursor) -> *mut AnyObject {
+    thread_local! {
+        static MADE: std::cell::RefCell<std::collections::HashMap<u32, usize>> = Default::default();
+    }
+    if let Some(made) = MADE.with(|m| m.borrow().get(&cursor.id()).copied()) {
+        return made as *mut AnyObject;
+    }
+    // SAFETY: the caller is on the main thread.
+    let made = cursor
+        .spec()
+        .map(|spec| unsafe { make_cursor(&spec) })
+        .filter(|c| !c.is_null());
+    match made {
+        Some(made) => {
+            MADE.with(|m| m.borrow_mut().insert(cursor.id(), made as usize));
+            made
+        }
+        // SAFETY: the caller is on the main thread; the fallback is a system cursor.
+        None => unsafe { native_cursor(cursor.fallback()) },
+    }
+}
+
+/// An NSCursor (retained) from `spec`: an NSImage of its size in points
+/// with a bitmap for each of its images, which AppKit picks between by the
+/// screen's scale.
+///
+/// # Safety
+///
+/// Must be called on the AppKit main thread.
+unsafe fn make_cursor(spec: &gpui::CustomCursorSpec) -> *mut AnyObject {
+    let size = NSSize::new(spec.size.width as f64, spec.size.height as f64);
+    // SAFETY: each message is sent to a live object of the class that
+    // answers it, with arguments of the types its selector takes; the
+    // bitmap's buffer is `bytesPerRow * pixelsHigh` bytes, as asked for.
+    unsafe {
+        let image: *mut AnyObject = msg_send![class!(NSImage), alloc];
+        let image: *mut AnyObject = msg_send![image, initWithSize: size];
+        if image.is_null() {
+            return std::ptr::null_mut();
+        }
+        for picture in &spec.images {
+            let (w, h) = (picture.width as NSInteger, picture.height as NSInteger);
+            if w == 0 || h == 0 || picture.rgba.len() != (w * h * 4) as usize {
+                continue;
+            }
+            let rep: *mut AnyObject = msg_send![class!(NSBitmapImageRep), alloc];
+            let rep: *mut AnyObject = msg_send![
+                rep,
+                initWithBitmapDataPlanes: std::ptr::null_mut::<*mut u8>(),
+                pixelsWide: w,
+                pixelsHigh: h,
+                bitsPerSample: 8 as NSInteger,
+                samplesPerPixel: 4 as NSInteger,
+                hasAlpha: Bool::YES,
+                isPlanar: Bool::NO,
+                colorSpaceName: ns_string("NSDeviceRGBColorSpace"),
+                // NSBitmapFormatAlphaNonpremultiplied
+                bitmapFormat: 2 as NSUInteger,
+                bytesPerRow: w * 4,
+                bitsPerPixel: 32 as NSInteger
+            ];
+            if rep.is_null() {
+                continue;
+            }
+            let data: *mut u8 = msg_send![rep, bitmapData];
+            if !data.is_null() {
+                std::ptr::copy_nonoverlapping(picture.rgba.as_ptr(), data, picture.rgba.len());
+            }
+            let _: () = msg_send![rep, setSize: size];
+            let _: () = msg_send![image, addRepresentation: rep];
+            let _: () = msg_send![rep, release];
+        }
+        let hotspot = NSPoint::new(spec.hotspot.x as f64, spec.hotspot.y as f64);
+        let cursor: *mut AnyObject = msg_send![class!(NSCursor), alloc];
+        let cursor: *mut AnyObject = msg_send![cursor, initWithImage: image, hotSpot: hotspot];
+        let _: () = msg_send![image, release];
+        cursor
     }
 }
 

@@ -91,6 +91,10 @@ pub(crate) fn windows_credentials_target_name(url: &str) -> String {
 }
 
 pub(crate) fn load_cursor(style: CursorStyle) -> Option<HCURSOR> {
+    // A custom cursor, or its fallback if it can't be made.
+    if let CursorStyle::Custom(cursor) = style {
+        return custom_cursor(cursor).or_else(|| load_cursor(cursor.fallback()));
+    }
     static ARROW: OnceLock<SafeCursor> = OnceLock::new();
     static IBEAM: OnceLock<SafeCursor> = OnceLock::new();
     static CROSS: OnceLock<SafeCursor> = OnceLock::new();
@@ -128,6 +132,120 @@ pub(crate) fn load_cursor(style: CursorStyle) -> Option<HCURSOR> {
             .into()
         })),
     )
+}
+
+/// The HCURSOR for a custom cursor at the system's DPI:
+/// the one GPUI hands round. Shown in a window, [`cursor_for_window`] makes
+/// it at that window's DPI.
+fn custom_cursor(cursor: CustomCursor) -> Option<HCURSOR> {
+    custom_cursor_at(cursor, unsafe {
+        windows::Win32::UI::HiDpi::GetDpiForSystem()
+    })
+}
+
+/// Custom cursors, by id and DPI, made the first time each is asked
+/// for and kept for the life of the process; and which each handle is.
+#[derive(Default)]
+struct CustomCursors {
+    made: std::collections::HashMap<(u32, u32), isize>,
+    which: std::collections::HashMap<isize, CustomCursor>,
+}
+
+static CUSTOM_CURSORS: std::sync::Mutex<Option<CustomCursors>> = std::sync::Mutex::new(None);
+
+fn custom_cursor_at(cursor: CustomCursor, dpi: u32) -> Option<HCURSOR> {
+    let mut all = CUSTOM_CURSORS.lock().unwrap_or_else(|e| e.into_inner());
+    let all = all.get_or_insert_with(Default::default);
+    if let Some(&raw) = all.made.get(&(cursor.id(), dpi)) {
+        return Some(HCURSOR(raw as _));
+    }
+    let spec = cursor.spec()?;
+    let (image, hotspot) = spec.at_scale(dpi as f32 / 96.0)?;
+    let raw = unsafe {
+        make_cursor(
+            &image.rgba,
+            image.width,
+            image.height,
+            (hotspot.x, hotspot.y),
+        )
+    }
+    .log_err()?;
+    all.made.insert((cursor.id(), dpi), raw.0 as isize);
+    all.which.insert(raw.0 as isize, cursor);
+    Some(raw)
+}
+
+/// `cursor` as it should show in `hwnd`: a custom cursor
+/// made at the window's DPI, so it's the right size on each screen; any
+/// other as it is.
+pub(crate) fn cursor_for_window(cursor: Option<HCURSOR>, hwnd: HWND) -> Option<HCURSOR> {
+    let raw = cursor?.0 as isize;
+    let which = {
+        let all = CUSTOM_CURSORS.lock().unwrap_or_else(|e| e.into_inner());
+        all.as_ref().and_then(|all| all.which.get(&raw).copied())
+    };
+    let Some(which) = which else { return cursor };
+    let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) };
+    if dpi == 0 {
+        return cursor;
+    }
+    custom_cursor_at(which, dpi).or(cursor)
+}
+
+/// A cursor from straight RGBA rows: a 32-bit top-down DIB with alpha (as
+/// BGRA) and an empty mask.
+unsafe fn make_cursor(rgba: &[u8], w: u32, h: u32, hotspot: (u32, u32)) -> anyhow::Result<HCURSOR> {
+    use windows::Win32::Graphics::Gdi::*;
+    let header = BITMAPV5HEADER {
+        bV5Size: std::mem::size_of::<BITMAPV5HEADER>() as u32,
+        bV5Width: w as i32,
+        bV5Height: -(h as i32),
+        bV5Planes: 1,
+        bV5BitCount: 32,
+        bV5Compression: BI_BITFIELDS,
+        bV5RedMask: 0x00ff_0000,
+        bV5GreenMask: 0x0000_ff00,
+        bV5BlueMask: 0x0000_00ff,
+        bV5AlphaMask: 0xff00_0000,
+        ..Default::default()
+    };
+    // SAFETY: the header describes a `w` by `h` 32-bit DIB, whose `w * h * 4`
+    // bytes CreateDIBSection allocates and `bits` points at; every handle
+    // made here is deleted here, but the cursor, which is kept.
+    unsafe {
+        let screen = GetDC(None);
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let color = CreateDIBSection(
+            Some(screen),
+            &header as *const BITMAPV5HEADER as *const BITMAPINFO,
+            DIB_RGB_COLORS,
+            &mut bits,
+            None,
+            0,
+        );
+        ReleaseDC(None, screen);
+        let color = color?;
+        if bits.is_null() {
+            let _ = DeleteObject(color.into());
+            anyhow::bail!("no pixels for a cursor");
+        }
+        let out = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
+        for (o, i) in out.chunks_exact_mut(4).zip(rgba.chunks_exact(4)) {
+            o.copy_from_slice(&[i[2], i[1], i[0], i[3]]);
+        }
+        let mask = CreateBitmap(w as i32, h as i32, 1, 1, None);
+        let info = ICONINFO {
+            fIcon: false.into(),
+            xHotspot: hotspot.0,
+            yHotspot: hotspot.1,
+            hbmMask: mask,
+            hbmColor: color,
+        };
+        let made = CreateIconIndirect(&info);
+        let _ = DeleteObject(mask.into());
+        let _ = DeleteObject(color.into());
+        Ok(HCURSOR(made?.0))
+    }
 }
 
 /// This function is used to configure the dark mode for the window built-in title bar.
