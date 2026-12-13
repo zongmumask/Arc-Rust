@@ -42,6 +42,10 @@ mod stub {
     pub struct NativeSidebarGlass;
 
     impl NativeSidebarGlass {
+        pub fn right() -> Self {
+            Self
+        }
+
         pub fn supported() -> bool {
             false
         }

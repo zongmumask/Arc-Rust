@@ -6,6 +6,7 @@
 
 mod drawing;
 mod edit;
+mod read_hover;
 mod selection;
 
 pub use drawing::AnnotationEdited;
@@ -84,6 +85,11 @@ static NEXT_DOCUMENT_ID: AtomicU64 = AtomicU64::new(1);
 /// Emitted when the strictly-visible page changes, used by the thumbnail panel.
 pub struct VisiblePageChanged(pub usize);
 
+/// Emitted when PageView entities (and their render guards) are released after
+/// scrolling out of the prefetch band. Mirrors macOS `PageView.deinit`: the
+/// owner can flush pending work before those page resources go away.
+pub struct PageResourcesReleased(pub Vec<usize>);
+
 /// A PDF page snapshot and its rect in PDF-view local coordinates.
 ///
 /// Mirrors Swift `PagesTransitionCoordinator.SourcePage`: the image is the
@@ -94,6 +100,17 @@ pub struct PageFlightSource {
     pub index: usize,
     pub image: Arc<gpui::RenderImage>,
     pub bounds: Bounds<Pixels>,
+}
+
+/// A read-mode ink annotation was dragged; the window commits the move on the
+/// actor and reloads annotation layers.
+#[derive(Clone, Copy, Debug)]
+pub struct InkDragCommitted {
+    pub page: PageId,
+    pub index: usize,
+    /// Page-local top-left delta in PDF points.
+    pub dx: f32,
+    pub dy: f32,
 }
 
 /// Emitted when an annotation is selected from the navigation list or layer.
@@ -182,6 +199,10 @@ pub struct PdfView {
     selection: SelectionState,
     /// Text hit-test result for the current hover position, drives I-beam.
     hover_text: bool,
+    /// Hovered annotation in Read mode, drives cursor + dashed outline.
+    read_hover: Option<read_hover::ReadHover>,
+    /// Active ink-annotation move gesture in Read mode.
+    ink_drag: Option<read_hover::InkDrag>,
     hover_token: u64,
     last_hover_point: Option<(usize, i32, i32)>,
     mark_style: MarkupStyle,
@@ -248,6 +269,8 @@ impl PdfView {
             annotation_snapshots: Vec::new(),
             selection: SelectionState::default(),
             hover_text: false,
+            read_hover: None,
+            ink_drag: None,
             hover_token: 0,
             last_hover_point: None,
             mark_style: MarkupStyle::default(),
@@ -935,30 +958,25 @@ impl PdfView {
         self.active_sessions.remove(&page);
     }
 
-    /// Visible-page + active-session provider used by the save path. Pages
-    /// are collected from the strict visible rect; empty sessions are omitted.
+    /// Active-session provider used by the save path. All non-empty sessions
+    /// are returned, not just visible pages: a page can be edited and then
+    /// scrolled out before save, and dropping it here would lose that edit
+    /// (the same failure macOS avoids by capturing sessions on `PageView.deinit`).
     pub fn commit_data(&self) -> Vec<(u64, EditCommand)> {
-        let visible: std::collections::HashSet<usize> =
-            strictly_visible_pages(&self.frames, &self.viewport)
-                .into_iter()
-                .collect();
         self.active_sessions
             .iter()
-            .filter(|(page, (_, command))| visible.contains(page) && !command.is_empty())
+            .filter(|(_, (_, command))| !command.is_empty())
             .map(|(_, (id, command))| (*id, command.clone()))
             .collect()
     }
 
-    /// Drain visible active sessions for a commit-all pass.
+    /// Drain all active sessions for a commit-all pass, including pages that
+    /// have scrolled out of the viewport but not yet been committed.
     pub fn active_sessions_for_commit(&mut self) -> Vec<(u64, EditCommand)> {
-        let visible: std::collections::HashSet<usize> =
-            strictly_visible_pages(&self.frames, &self.viewport)
-                .into_iter()
-                .collect();
         let drained: Vec<(usize, (u64, EditCommand))> = self
             .active_sessions
             .iter()
-            .filter(|(page, (_, command))| visible.contains(page) && !command.is_empty())
+            .filter(|(_, (_, command))| !command.is_empty())
             .map(|(page, entry)| (*page, entry.clone()))
             .collect();
         for (page, _) in &drained {
@@ -1554,21 +1572,29 @@ impl PdfView {
         cx.spawn(async move |this, cx| {
             timer.await;
             if let Some(this) = this.upgrade() {
-                let stale: Vec<Entity<PageView>> = cx.update_entity(&this, |view: &mut Self, _| {
-                    let mut stale = Vec::new();
-                    view.pages.retain(|index, entity| {
-                        let in_band = frames
-                            .get(*index)
-                            .is_some_and(|frame| viewport.prefetch().intersects(frame.rect));
-                        if !in_band {
-                            stale.push(entity.clone());
-                        }
-                        in_band || wanted.contains(index)
+                let stale: Vec<(usize, Entity<PageView>)> =
+                    cx.update_entity(&this, |view: &mut Self, _| {
+                        let mut stale = Vec::new();
+                        view.pages.retain(|index, entity| {
+                            let in_band = frames
+                                .get(*index)
+                                .is_some_and(|frame| viewport.prefetch().intersects(frame.rect));
+                            if !in_band {
+                                stale.push((*index, entity.clone()));
+                            }
+                            in_band || wanted.contains(index)
+                        });
+                        stale
                     });
-                    stale
-                });
-                for entity in stale {
+                let released: Vec<usize> = stale.iter().map(|(index, _)| *index).collect();
+                for (_, entity) in stale {
                     entity.update(cx, |page, _| page.drop_guards());
+                }
+                if !released.is_empty() {
+                    cx.update_entity(&this, |view, cx| {
+                        cx.emit(PageResourcesReleased(released));
+                        let _ = view;
+                    });
                 }
             }
         })
@@ -1813,6 +1839,10 @@ impl PdfView {
         if let Some(hover) = self.edit_hover_path() {
             draft.push(hover);
         }
+        if let Some(hover) = self.read_hover_path() {
+            draft.push(hover);
+        }
+        draft.extend(self.ink_drag_preview_paths());
         draft.extend(self.text_edit_paint_paths());
         log::debug!(
             "[Render][Paint] state annotations={} vectors={} vectors_multiply={} draft={} outline={} scroll={:?}",
@@ -1858,6 +1888,19 @@ impl PdfView {
             CursorStyle::Arrow
         } else {
             match self.tool_state.tool() {
+                ToolKind::Read if self.ink_drag.is_some() => CursorStyle::ClosedHand,
+                ToolKind::Read => {
+                    // macOS `ReadToolController.cursorForElement`: text → IBeam,
+                    // links → pointingHand, note/ink/stamp → openHand,
+                    // markup annotations → arrow.
+                    if let Some(hover) = &self.read_hover {
+                        read_hover::cursor_subtype(hover.subtype)
+                    } else if self.hover_text {
+                        CursorStyle::IBeam
+                    } else {
+                        CursorStyle::Arrow
+                    }
+                }
                 ToolKind::TextSelect if self.hover_text => CursorStyle::IBeam,
                 ToolKind::Hand => CursorStyle::OpenHand,
                 ToolKind::InkPen
@@ -2001,10 +2044,75 @@ impl PdfView {
                     if this.handle_drawing_mouse_down(event.position, window, cx) {
                         return;
                     }
-                    this.handle_selection_mouse_down(event.position, event.click_count, cx);
+                    // macOS `ReadToolController`: a single click on an
+                    // annotation selects it (opens its panel) instead of
+                    // starting a text selection. Double-click and drags still
+                    // fall through to text selection to pick words.
+                    let mut handled = false;
+                    if this.tool_state.tool() == ToolKind::Read && event.click_count == 1 {
+                        if let Some(point) = this.page_point_from_window(event.position) {
+                            let snapshot = this
+                                .read_annotation_snapshot_at(PageId(point.page as u32), Vec2::new(point.x, point.y));
+                            log::info!(
+                                "[InkDrag] DOWN pos={:?} page_point=({:.1},{:.1}) click_count={} hit={:?} total_annots={}",
+                                event.position, point.x, point.y, event.click_count,
+                                snapshot.as_ref().map(|s| (s.page.0, s.index, format!("{:?}", s.subtype))),
+                                this.annotation_snapshots.len(),
+                            );
+                            if let Some(snapshot) = snapshot {
+                                if snapshot.subtype == arc_pdf_engine::AnnotationSubtype::Ink {
+                                    // macOS `InkAnnotationSession`: one click
+                                    // starts a move drag immediately.
+                                    let height = this
+                                        .page_size(point.page)
+                                        .map(|size| size.height)
+                                        .unwrap_or(0.0);
+                                    let rect = annotation_view_rect(snapshot.rect, height);
+                                    log::info!(
+                                        "[InkDrag] INK HIT -> begin_ink_drag page={} index={} rect={:?} height={:.1}",
+                                        point.page, snapshot.index, rect, height,
+                                    );
+                                    this.begin_ink_drag(
+                                        PageId(point.page as u32),
+                                        snapshot.index,
+                                        rect,
+                                        Vec2::new(point.x, point.y),
+                                        snapshot.border_width,
+                                        cx,
+                                    );
+                                    handled = true;
+                                } else if snapshot.subtype != arc_pdf_engine::AnnotationSubtype::Link {
+                                    this.emit_annotation_panel(Some(snapshot), cx);
+                                    handled = true;
+                                }
+                            } else {
+                                this.emit_annotation_panel(None, cx);
+                            }
+                        }
+                    }
+                    if !handled {
+                        this.handle_selection_mouse_down(event.position, event.click_count, cx);
+                    }
                 }),
             )
             .on_mouse_move(cx.listener(|this: &mut Self, event: &MouseMoveEvent, window, cx| {
+                if this.ink_drag.is_some() {
+                    // Ink drag must be handled even when GPUI reports no pressed
+                    // button on the move event (it still owns the gesture).
+                    if let Some(point) = this.page_point_from_window(event.position) {
+                        if let Some(drag) = this.ink_drag.as_mut() {
+                            drag.current = Vec2::new(point.x, point.y);
+                            log::info!(
+                                "[InkDrag] MOVE page_point=({:.1},{:.1}) delta=({:.1},{:.1}) points={}",
+                                point.x, point.y, drag.delta().x, drag.delta().y, drag.points.len(),
+                            );
+                        }
+                        cx.notify();
+                    } else {
+                        log::info!("[InkDrag] MOVE off-page pos={:?} pressed={:?}", event.position, event.pressed_button);
+                    }
+                    return;
+                }
                 if this.pages_view_active {
                     return;
                 }
@@ -2096,6 +2204,11 @@ impl PdfView {
                         });
                         return;
                     }
+                    if this.ink_drag.is_some() {
+                        log::info!("[InkDrag] UP -> finish_ink_drag drag={:?}", this.ink_drag.as_ref().map(|d| (d.page.0, d.index, d.delta())));
+                        this.finish_ink_drag(cx);
+                        return;
+                    }
                     if this.handle_drawing_mouse_up(cx) {
                         return;
                     }
@@ -2106,6 +2219,10 @@ impl PdfView {
                 MouseButton::Left,
                 cx.listener(|this: &mut Self, _, _, cx| {
                     if this.pages_view_active {
+                        return;
+                    }
+                    if this.ink_drag.is_some() {
+                        this.finish_ink_drag(cx);
                         return;
                     }
                     if this.handle_drawing_mouse_up(cx) {
@@ -2405,6 +2522,8 @@ fn tile_bounds(frame: &PageFrame, tile: &crate::page_view::TileImage, zoom: f32,
 }
 
 impl gpui::EventEmitter<VisiblePageChanged> for PdfView {}
+impl gpui::EventEmitter<PageResourcesReleased> for PdfView {}
+impl gpui::EventEmitter<InkDragCommitted> for PdfView {}
 impl gpui::EventEmitter<AnnotationSelected> for PdfView {}
 impl gpui::EventEmitter<AnnotationSelectionCleared> for PdfView {}
 impl gpui::EventEmitter<AnnotationPanelRequested> for PdfView {}

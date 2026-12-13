@@ -31,13 +31,38 @@ struct SidebarView {
     dark: Option<bool>,
 }
 
-/// Owns the native glass view; dropped with the LibraryWindow entity.
-#[derive(Default)]
+/// Which edge the panel hugs. The glass underlaps the neighbouring pane so no
+/// seam shows at the divider.
+#[derive(Clone, Copy, PartialEq)]
+pub enum GlassEdge {
+    Left,
+    Right,
+}
+
+/// Owns the native glass view; dropped with the owning window entity.
 pub struct NativeSidebarGlass {
     slot: RefCell<Option<SidebarView>>,
+    edge: GlassEdge,
+}
+
+impl Default for NativeSidebarGlass {
+    fn default() -> Self {
+        Self {
+            slot: RefCell::new(None),
+            edge: GlassEdge::Left,
+        }
+    }
 }
 
 impl NativeSidebarGlass {
+    /// Glass for a panel docked to the right edge (the text-format inspector).
+    pub fn right() -> Self {
+        Self {
+            slot: RefCell::new(None),
+            edge: GlassEdge::Right,
+        }
+    }
+
     pub fn supported() -> bool {
         objc2::runtime::AnyClass::get("NSGlassEffectView").is_some()
     }
@@ -61,14 +86,19 @@ impl NativeSidebarGlass {
                 return;
             }
             let base: NSRect = msg_send![gpui_view, frame];
+            let shown_width = if width > 0. {
+                width as f64 + UNDERLAP
+            } else {
+                0.
+            };
+            let x = match self.edge {
+                GlassEdge::Left => base.origin.x,
+                GlassEdge::Right => base.origin.x + base.size.width - shown_width,
+            };
             let frame = Frame {
-                x: base.origin.x,
+                x,
                 y: base.origin.y,
-                width: if width > 0. {
-                    width as f64 + UNDERLAP
-                } else {
-                    0.
-                },
+                width: shown_width,
                 height: base.size.height,
             };
             let mut slot = self.slot.borrow_mut();

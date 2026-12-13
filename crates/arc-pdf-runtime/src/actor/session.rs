@@ -8,8 +8,8 @@ use arc_pdf_engine::{
     annotation_state_at, apply_watermark, create_annotation, create_fill_sign, create_image,
     create_text_markup, current_document, delete_page, insert_page, remove_annotation,
     remove_object, remove_text_markup, remove_watermark, reorder_object, reorder_pages,
-    set_page_rotation, transform_object, update_annotation, Command, CommitPayload, EngineError,
-    PdfSession, Result, TextEditSnapshot,
+    move_ink_annotation, set_page_rotation, transform_object, update_annotation, Command,
+    CommitPayload, EngineError, PdfSession, Result, TextEditSnapshot,
 };
 
 use super::edit::{EditCommand, MarkupEdit};
@@ -256,6 +256,40 @@ impl Command for UpdateAnnotationCommand {
             page: self.page,
             index: self.index,
             state: inverse,
+        }))
+    }
+}
+
+/// Translate an ink annotation; the inverse applies the opposite delta.
+/// Mirrors macOS `EditAnnotationAction` for `.setInkStrokes` + `.setRect`.
+#[derive(Debug)]
+pub struct MoveInkCommand {
+    page: arc_pdf_core::PageId,
+    index: usize,
+    dx: f32,
+    dy: f32,
+}
+
+impl MoveInkCommand {
+    pub fn new(page: arc_pdf_core::PageId, index: usize, dx: f32, dy: f32) -> Self {
+        Self { page, index, dx, dy }
+    }
+}
+
+impl Command for MoveInkCommand {
+    fn label(&self) -> &'static str {
+        "Move ink annotation"
+    }
+
+    fn execute(&self) -> Result<Box<dyn Command>> {
+        let document = current_document()?;
+        let page = document.page(self.page)?;
+        move_ink_annotation(&page, self.index, self.dx, self.dy)?;
+        Ok(Box::new(Self {
+            page: self.page,
+            index: self.index,
+            dx: -self.dx,
+            dy: -self.dy,
         }))
     }
 }

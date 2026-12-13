@@ -386,6 +386,113 @@ pub fn annotation_edit_at(page: &Page<'_>, index: usize) -> Option<AnnotationEdi
     })
 }
 
+/// Translate an ink annotation by `dx`/`dy` in PDF user space (bottom-left
+/// origin). Mirrors macOS `InkAnnotationView.commitChangesToAnnotation`:
+/// transform every `/InkList` stroke, update `/Rect`, and rebuild the
+/// appearance stream. Returns the old and new strokes so the caller can
+/// register a reversible undo command.
+pub fn move_ink_annotation(
+    page: &Page<'_>,
+    index: usize,
+    dx: f32,
+    dy: f32,
+) -> Result<(Vec<Vec<sys::FS_POINTF>>, Vec<Vec<sys::FS_POINTF>>)> {
+    let annot = serial::with_pdfium(|| unsafe {
+        sys::FPDFPage_GetAnnot(page.handle.as_ptr(), index as std::os::raw::c_int)
+    });
+    if annot.is_null() {
+        return Err(EngineError::new("annotation not found"));
+    }
+    let subtype = serial::with_pdfium(|| unsafe { sys::FPDFAnnot_GetSubtype(annot) }) as i32;
+    // 15 == PDFANNOT_INK in this PDFium build (see AnnotationSubtypeLocal).
+    if subtype != 15 {
+        return Err(EngineError::new("annotation is not ink"));
+    }
+
+    // Read all strokes in PDF coordinates.
+    let old_strokes: Vec<Vec<sys::FS_POINTF>> = serial::with_pdfium(|| unsafe {
+        let count = sys::FPDFAnnot_GetInkListCount(annot);
+        let mut strokes = Vec::new();
+        for path in 0..count {
+            let len = sys::FPDFAnnot_GetInkListPath(annot, path, std::ptr::null_mut(), 0);
+            if len == 0 {
+                continue;
+            }
+            let mut buffer = vec![sys::FS_POINTF { x: 0., y: 0. }; len as usize];
+            let written = sys::FPDFAnnot_GetInkListPath(
+                annot,
+                path,
+                buffer.as_mut_ptr(),
+                len,
+            );
+            strokes.push(buffer[..(written as usize).min(buffer.len())].to_vec());
+        }
+        strokes
+    });
+    log::info!(
+        "[InkDrag] engine move_ink: index={} dx={:.2} dy={:.2} strokes={} pts0={}",
+        index, dx, dy, old_strokes.len(),
+        old_strokes.first().map(|s| s.len()).unwrap_or(0),
+    );
+    if old_strokes.is_empty() {
+        return Err(EngineError::new("ink annotation has no strokes"));
+    }
+
+    // Read current rect in PDF coordinates.
+    let mut rect = sys::FS_RECTF {
+        left: 0.,
+        bottom: 0.,
+        right: 0.,
+        top: 0.,
+    };
+    if serial::with_pdfium(|| unsafe { sys::FPDFAnnot_GetRect(annot, &mut rect) }) == 0 {
+        return Err(EngineError::new("FPDFAnnot_GetRect failed"));
+    }
+
+    // Remove the old InkList and write back translated strokes.
+    serial::with_pdfium(|| unsafe { sys::FPDFAnnot_RemoveInkList(annot) });
+    let new_strokes: Vec<Vec<sys::FS_POINTF>> = old_strokes
+        .iter()
+        .map(|stroke| {
+            stroke
+                .iter()
+                .map(|p| sys::FS_POINTF {
+                    x: p.x + dx,
+                    y: p.y + dy,
+                })
+                .collect()
+        })
+        .collect();
+    for stroke in &new_strokes {
+        serial::with_pdfium(|| unsafe {
+            sys::FPDFAnnot_AddInkStroke(annot, stroke.as_ptr(), stroke.len())
+        });
+    }
+
+    // Translate the annotation rect to match.
+    let new_rect = sys::FS_RECTF {
+        left: rect.left + dx,
+        bottom: rect.bottom + dy,
+        right: rect.right + dx,
+        top: rect.top + dy,
+    };
+    if serial::with_pdfium(|| unsafe { sys::FPDFAnnot_SetRect(annot, &new_rect) }) == 0 {
+        return Err(EngineError::new("FPDFAnnot_SetRect failed"));
+    }
+
+    // Rebuild the appearance stream so the moved ink is visible.
+    let height = page.size()?.height;
+    let mut edit = annotation_edit_at(page, index)
+        .ok_or_else(|| EngineError::new("annotation geometry snapshot failed"))?;
+    let pdf_rect = view_rect_to_pdf(edit.rect, height);
+    let stream = appearance_stream(&edit, &pdf_rect, height);
+    set_appearance(annot, &stream, b"Normal\0")?;
+    log::info!("[InkDrag] engine move_ink OK: appearance rebuilt, rect=({:.1},{:.1},{:.1},{:.1})",
+        new_rect.left, new_rect.bottom, new_rect.right, new_rect.top);
+
+    Ok((old_strokes, new_strokes))
+}
+
 fn is_markup_subtype(raw: i32) -> bool {
     (9..=12).contains(&raw)
 }

@@ -503,7 +503,7 @@ impl PdfView {
     }
 }
 
-fn draft_point(
+pub(crate) fn draft_point(
     p: &Vec2,
     frame: &arc_pdf_runtime::PageFrame,
     zoom: f32,
@@ -516,7 +516,7 @@ fn draft_point(
     )
 }
 
-fn push_path(
+pub(crate) fn push_path(
     builder: &mut PathBuilder,
     points: impl IntoIterator<Item = Point<Pixels>>,
 ) {

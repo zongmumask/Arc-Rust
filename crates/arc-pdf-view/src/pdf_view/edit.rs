@@ -42,6 +42,9 @@ pub struct TextEditFrame {
 
 const EDIT_CONTENT_INSET_PT: f32 = 6.0;
 const EDIT_CONTROL_MARGIN_PT: f32 = 2.0;
+/// Padding from the content rect to the dashed border. Both the hover outline
+/// and the selected edit box use this, matching macOS `Constants.editViewMargin`.
+const EDIT_CONTENT_PADDING_PT: f32 = EDIT_CONTENT_INSET_PT - EDIT_CONTROL_MARGIN_PT;
 const EDIT_CORNER_RADIUS_PT: f32 = 3.0;
 
 impl PdfView {
@@ -206,7 +209,7 @@ impl PdfView {
         }
     }
 
-    fn rounded_rect(
+    pub(crate) fn rounded_rect(
         builder: &mut PathBuilder,
         left: f32,
         top: f32,
@@ -446,15 +449,24 @@ impl PdfView {
         let inset = self.horizontal_inset() + scroll_origin.x.as_f32();
         let top = scroll_origin.y.as_f32();
         let mut builder = PathBuilder::stroke(px(0.4)).dash_array(&[px(4.), px(2.)]);
-        let left = (frame.rect.origin.x + hover.rect.origin.x) * zoom + inset;
-        let top_y = (frame.rect.origin.y + hover.rect.origin.y) * zoom + top;
-        let right = left + hover.rect.size.width * zoom;
-        let bottom = top_y + hover.rect.size.height * zoom;
-        builder.move_to(gpui::point(px(left), px(top_y)));
-        builder.line_to(gpui::point(px(right), px(top_y)));
-        builder.line_to(gpui::point(px(right), px(bottom)));
-        builder.line_to(gpui::point(px(left), px(bottom)));
-        builder.close();
+        // Match the selected edit box's dashed border: its frame is the content
+        // rect padded by EDIT_CONTENT_INSET_PT and trimmed by the control-point
+        // margin, so the visible border sits EDIT_CONTENT_PADDING_PT outside the
+        // content. Draw the hover outline on that same rect, with the same
+        // corner radius, instead of hugging the raw paragraph bounds.
+        let padding = EDIT_CONTENT_PADDING_PT * zoom;
+        let left = (frame.rect.origin.x + hover.rect.origin.x) * zoom + inset - padding;
+        let top_y = (frame.rect.origin.y + hover.rect.origin.y) * zoom + top - padding;
+        let right = left + hover.rect.size.width * zoom + padding * 2.0;
+        let bottom = top_y + hover.rect.size.height * zoom + padding * 2.0;
+        Self::rounded_rect(
+            &mut builder,
+            left,
+            top_y,
+            right,
+            bottom,
+            EDIT_CORNER_RADIUS_PT * zoom,
+        );
         let path = builder.build().ok()?;
         Some(crate::annotation_layer::VectorPaintPath {
             path,
