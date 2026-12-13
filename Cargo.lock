@@ -292,6 +292,7 @@ dependencies = [
  "gpui",
  "image",
  "log",
+ "resvg",
 ]
 
 [[package]]

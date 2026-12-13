@@ -64,6 +64,7 @@ const ANNOT_STRIKEOUT_SVG: &[u8] = include_bytes!("../../../assets/svg/markup_st
 const ANNOT_NOTE_SVG: &[u8] = include_bytes!("../../../assets/svg/markup_note.svg");
 const ANNOT_LOOKUP_SVG: &[u8] = include_bytes!("../../../assets/svg/lookup.svg");
 const ANNOT_TRANSLATE_SVG: &[u8] = include_bytes!("../../../assets/svg/translate.svg");
+const ANNOT_COLOR_WHEEL_SVG: &[u8] = include_bytes!("../../../assets/svg/color_wheel.svg");
 const ANNOT_BORDER_SVG: &[u8] = include_bytes!("../../../assets/svg/panel_border.svg");
 const ANNOT_FILL_SVG: &[u8] = include_bytes!("../../../assets/svg/panel_fill.svg");
 const ANNOT_THICKNESS_SVG: &[u8] = include_bytes!("../../../assets/svg/shape_thickness.svg");
@@ -101,7 +102,8 @@ const PAGES_BACKGROUND_FADE_DURATION: Duration = Duration::from_millis(150);
 use crate::edit_toolbar::{EditTool, EditToolSelected, EditToolbar};
 use crate::fillsign_toolbar::{FillSignToolSelected, FillSignToolbar};
 use crate::markup_toolbar::{
-    MarkupStampSelected, MarkupTool, MarkupToolSelected, MarkupToolbar,
+    MarkupColorChanged, MarkupOpacityChanged, MarkupShapeChanged, MarkupStampSelected,
+    MarkupStrokeChanged, MarkupTool, MarkupToolSelected, MarkupToolbar,
 };
 use crate::text_markup_panel::{LookupRequested, MarkupRequested, TextMarkupPanel, TranslateRequested};
 use crate::window_state;
@@ -480,6 +482,8 @@ pub struct PdfWindow {
     /// Swift `ReadToolController.markupMode`: when set, a completed text
     /// selection creates a markup directly instead of showing the panel.
     markup_style: Option<MarkupStyle>,
+    /// Markup opacity chosen in the toolbar colour popover (0..1).
+    markup_opacity: f32,
     /// Mirrors Swift's per-document UndoManager canUndo/canRedo menu state.
     pub(crate) can_undo: bool,
     pub(crate) can_redo: bool,
@@ -761,7 +765,11 @@ impl PdfWindow {
                 log::info!("[InkDrag] window actor.move result={:?}", moved.as_ref().map(|r| r.as_ref().map(|b| *b)));
                 if matches!(moved, Ok(Ok(true))) {
                     if let (Some(this), Some(reader)) = (weak.upgrade(), reader.upgrade()) {
-                        cx.update_entity(&reader, |reader, cx| reader.reload_annotations(cx));
+                        // The vector layer already moved in place during the
+                        // drag; only sync metadata, don't rebuild (no flash).
+                        cx.update_entity(&reader, |reader, cx| {
+                            reader.sync_annotation_rect_after_move(page, index, cx)
+                        });
                         cx.update_entity(&this, |this, cx| {
                             this.refresh_history_status(cx);
                             cx.notify();
@@ -891,6 +899,42 @@ impl PdfWindow {
             this.on_markup_tool_selected(event.0, cx);
         })
         .detach();
+        cx.subscribe(&markup_toolbar, |this, _, event: &MarkupOpacityChanged, cx| {
+            this.markup_opacity = event.0;
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe(&markup_toolbar, |this, _, event: &MarkupColorChanged, cx| {
+            if let Some(style) = this.markup_style.as_mut() {
+                style.color = event.0;
+            }
+            let cursor = this.markup_style.map(|style| style.subtype);
+            this.reader.update(cx, |reader, cx| {
+                reader.set_markup_cursor(cursor, event.0, cx)
+            });
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe(&markup_toolbar, |this, _, event: &MarkupStrokeChanged, cx| {
+            // macOS stroke delegate: pen/highlighter colour, opacity, width.
+            let color = event.color;
+            let alpha = if event.highlighter { 0.5 } else { event.opacity };
+            this.reader.update(cx, |reader, cx| {
+                reader.set_draw_style(color, alpha, event.line_width, cx);
+            });
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe(&markup_toolbar, |this, _, event: &MarkupShapeChanged, cx| {
+            // macOS shape delegate: border colour + line width (fill colour is
+            // stored on the toolbar until shape fill persistence is wired).
+            this.reader.update(cx, |reader, cx| {
+                reader.set_draw_style(event.color, 1.0, event.line_width, cx);
+            });
+            let _ = event.fill;
+            cx.notify();
+        })
+        .detach();
         cx.subscribe(&markup_toolbar, |this, _, event: &MarkupStampSelected, cx| {
             this.reader
                 .update(cx, |reader, cx| reader.set_stamp_text(event.0.clone(), cx));
@@ -1004,6 +1048,7 @@ impl PdfWindow {
             markup_panel,
             markup_toolbar,
             markup_style: None,
+            markup_opacity: 1.0,
             edit_toolbar,
             fillsign_toolbar,
             fillsign_draft: None,
@@ -1920,10 +1965,17 @@ impl PdfWindow {
                 subtype,
                 color: style.color,
             });
+            self.reader.update(cx, |reader, cx| {
+                reader.set_markup_cursor(Some(subtype), style.color, cx)
+            });
             self.switch_tool(WorkMode::Markup, ToolKind::TextSelect, cx);
             return;
         }
         self.markup_style = None;
+        let cursor_color = self.markup_toolbar.read(cx).style().color;
+        self.reader.update(cx, |reader, cx| {
+            reader.set_markup_cursor(None, cursor_color, cx)
+        });
         let kind = match tool {
             MarkupTool::Select => ToolKind::Read,
             MarkupTool::Hand => ToolKind::Hand,
@@ -3551,42 +3603,80 @@ impl PdfWindow {
     fn annotation_color_row(
         &self,
         prefix: &str,
-        border: Hsla,
+        _border: Hsla,
         cx: &mut Context<Self>,
     ) -> Div {
+        // macOS `Constants.defaultColors` (annotationPanel swatch row).
         const COLORS: [(f32, f32, f32); 6] = [
-            (1.0, 0.84, 0.0),
-            (1.0, 0.35, 0.31),
-            (0.21, 0.78, 0.35),
-            (0.0, 0.48, 1.0),
-            (0.58, 0.36, 0.94),
-            (1.0, 1.0, 1.0),
+            (1.0, 0.835, 0.333),  // #FFD543
+            (1.0, 0.604, 0.180),  // #FF9A2E
+            (1.0, 0.376, 0.376),  // #FF6060
+            (0.502, 0.804, 0.231), // #80CD3B
+            (0.792, 0.671, 0.976), // #CAABF9
+            (0.110, 0.761, 1.0),  // #1CC2FF
         ];
-        let mut row = div().flex().flex_row().items_center().gap(px(6.));
-        for (index, color) in COLORS.iter().enumerate() {
+        let current = self
+            .annotation_panel
+            .as_ref()
+            .map(|panel| panel.snapshot.color);
+        // Rounded to compare with the exact preset values.
+        let hex = |c: (f32, f32, f32)| -> u32 {
+            (((c.0 * 255.).round() as u32) << 16)
+                | (((c.1 * 255.).round() as u32) << 8)
+                | ((c.2 * 255.).round() as u32)
+        };
+        // ColorSwatchRowView(.annotationPanel): 6 preset circles + custom color
+        // button, horizontal padding 12, equal spacers between items.
+        let row = div().flex().flex_row().items_center().h(px(40.)).px(px(12.));
+        let mut row = row;
+        let add_swatch = |mut row: Div, index: usize, color: (f32, f32, f32)| -> Div {
             let id: SharedString = format!("{prefix}-{index}").into();
-            let value = *color;
+            let value = color;
+            let selected = current.is_some_and(|c| {
+                let (cr, cg, cb) = c;
+                let (pr, pg, pb) = value;
+                (cr - pr).abs() < 0.02 && (cg - pg).abs() < 0.02 && (cb - pb).abs() < 0.02
+            });
+            // macOS selection ring: 3pt lightGray @ 0.5 around a 22pt circle.
+            let ring = if selected {
+                hsla(0.0, 0.0, 0.667, 0.5)
+            } else {
+                hsla(0.0, 0.0, 0.0, 0.0)
+            };
             row = row.child(
                 div()
                     .id(ElementId::Name(id))
-                    .w(px(20.))
-                    .h(px(20.))
-                    .rounded(px(4.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(rgb(
-                        (((value.0 * 255.) as u32) << 16)
-                            | (((value.1 * 255.) as u32) << 8)
-                            | ((value.2 * 255.) as u32),
-                    ))
+                    .w(px(22.))
+                    .h(px(22.))
+                    .rounded_full()
+                    .border(px(if selected { 3. } else { 0. }))
+                    .border_color(ring)
+                    .bg(rgb(hex(value)))
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.apply_annotation_color(value, cx);
                     })),
             );
+            row
+        };
+        for (index, color) in COLORS.iter().enumerate() {
+            row = add_swatch(row, index, *color);
+            // Equal spacer between items (macOS uses flexible spacers).
+            row = row.child(div().flex_1().h(px(1.)));
         }
-        row
+        // Custom color button (rainbow wheel). Clicking currently keeps the
+        // existing colour; a native NSColorPanel is outside GPUI's scope.
+        row.child(
+            div()
+                .id(ElementId::Name(format!("{prefix}-custom").into()))
+                .w(px(22.))
+                .h(px(22.))
+                .rounded_full()
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(svg().data(ANNOT_COLOR_WHEEL_SVG).size(px(22.))),
+        )
     }
 
     /// Anchored editing panel opened by a left click on an existing
@@ -3624,15 +3714,19 @@ impl PdfWindow {
             .annotation_bounds_for_snapshot(&panel.snapshot)
             .unwrap_or(panel.bounds);
         let vp = window.viewport_size();
-        const MARGIN: Pixels = px(7.);
+        // macOS `BaseAnchoredPanelController.show`: marginOffset = 7 + 12 when
+        // an annotation is selected. Vertical clearance uses toolbar 42 + 10.
+        const MARGIN: Pixels = px(19.);
         const BUTTON_W: Pixels = px(32.);
         const BUTTON_H: Pixels = px(40.);
         let (width, height) = if is_note {
             (px(272.), px(268.))
         } else if is_shape {
-            (px(248.), px(96.))
+            (px(248.), px(80.))
         } else {
-            (px(272.), px(84.))
+            // macOS markup edit panel width is driven by the toolbar's
+            // intrinsic size: 5×32 + (1 + 8 + 8 divider) + 2×32 + 16 insets ≈ 257.
+            (px(257.), px(80.))
         };
         let center_x = bounds.origin.x + bounds.size.width / 2.;
         let left = (center_x - width / 2.)
@@ -3646,16 +3740,18 @@ impl PdfWindow {
             bounds.origin.y + bounds.size.height + MARGIN
         };
 
+        // macOS MaterialBackgroundView: tertiaryColor (#EFEFEF / #323232),
+        // cornerRadius 10, NO border, shadow radius 4 / opacity 0.35.
         let bg = if dark {
-            hsla(0.0, 0.0, 0.14, 0.98)
+            rgb(0x32_3232)
         } else {
-            hsla(0.0, 0.0, 1.0, 0.98)
+            rgb(0xEF_EFEF)
         };
-        let fg = if dark { rgb(0xE7E7E7) } else { rgb(0x1D1D1F) };
+        let fg = if dark { rgb(0xFFFFFF) } else { rgb(0x000000) };
         let border = if dark {
-            hsla(0.0, 0.0, 1.0, 0.16)
+            hsla(0.0, 0.0, 1.0, 0.5) // divider tint: white @ 0.5
         } else {
-            hsla(0.0, 0.0, 0.0, 0.12)
+            hsla(0.0, 0.0, 0.0, 0.5) // divider tint: black @ 0.5
         };
         let icon_button = |id: &'static str, data: &'static [u8]| {
             div()
@@ -3667,7 +3763,7 @@ impl PdfWindow {
                 .justify_center()
                 .cursor_pointer()
                 .rounded(px(6.))
-                .hover(|style| style.bg(hsla(0.58, 0.95, 0.55, 0.18)))
+                .hover(|style| style.bg(hsla(0.0, 0.0, 0.667, 0.2)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(svg().data(data).size(px(20.)).text_color(fg))
         };
@@ -3679,13 +3775,15 @@ impl PdfWindow {
             .w(width)
             .flex()
             .flex_col()
-            .gap(px(6.))
-            .p(px(6.))
-            .rounded_lg()
-            .border_1()
-            .border_color(border)
+            .rounded(px(10.))
             .bg(bg)
-            .shadow(small_shadow())
+            .shadow(vec![BoxShadow {
+                color: hsla(0.0, 0.0, 0.0, 0.35),
+                offset: point(px(0.), px(0.)),
+                blur_radius: px(4.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
         if is_markup {
@@ -3694,6 +3792,8 @@ impl PdfWindow {
                     .flex()
                     .flex_row()
                     .items_center()
+                    .h(px(40.))
+                    .px(px(8.))
                     .gap(px(2.))
                     .child(
                         icon_button("annot-highlight", ANNOT_HIGHLIGHT_SVG).on_click(

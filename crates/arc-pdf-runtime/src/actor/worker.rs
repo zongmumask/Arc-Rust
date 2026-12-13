@@ -761,6 +761,24 @@ fn handle(
                 });
             let _ = reply.send(result);
         }
+        Request::AnnotationSnapshotAt {
+            page,
+            index,
+            reply,
+        } => {
+            let result = editor
+                .as_ref()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .map(|editor| {
+                    editor
+                        .document()
+                        .annotation_snapshots()
+                        .into_iter()
+                        .find(|item| item.page == page && item.index == index)
+                })
+                .map_err(|error| ActorError::Engine(error.to_string()));
+            let _ = reply.send(result);
+        }
         Request::AnnotationEditAt {
             page,
             index,

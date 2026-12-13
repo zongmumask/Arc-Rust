@@ -842,6 +842,22 @@ impl WaylandClientState {
         self.cursor_hidden_window = Some(focused_window);
     }
 
+    /// Show `style` if it's a custom cursor, on a
+    /// surface (cursor-shape-v1 has only named ones); false otherwise, or if
+    /// it can't be shown, for the caller to show it by name.
+    fn show_custom_cursor(&mut self, style: CursorStyle, serial: u32) -> bool {
+        let CursorStyle::Custom(custom) = style else {
+            return false;
+        };
+        let (Some(window), Some(wl_pointer)) =
+            (self.mouse_focused_window.clone(), self.wl_pointer.clone())
+        else {
+            return false;
+        };
+        self.cursor
+            .set_custom(&wl_pointer, serial, custom, window.primary_output_scale())
+    }
+
     fn restore_cursor_after_hide(&mut self) {
         if self.cursor_hidden_window.take().is_none() {
             return;
@@ -850,6 +866,9 @@ impl WaylandClientState {
             return;
         };
         let serial = self.serial_tracker.get(SerialKind::MouseEnter);
+        if self.show_custom_cursor(style, serial.as_raw()) {
+            return;
+        }
         if let Some(cursor_shape_device) = &self.cursor_shape_device {
             cursor_shape_device.set_shape(serial.as_raw(), to_shape(style));
             return;
@@ -1377,6 +1396,9 @@ impl WaylandConnection {
         }
 
         let serial = state.serial_tracker.get(SerialKind::MouseEnter);
+        if state.show_custom_cursor(style, serial.as_raw()) {
+            return;
+        }
         if let Some(cursor_shape_device) = &state.cursor_shape_device {
             cursor_shape_device.set_shape(serial.as_raw(), to_shape(style));
         } else if let Some(focused_window) = &state.mouse_focused_window {
@@ -2394,7 +2416,8 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                     }
                     state.restore_cursor_after_hide();
                     if let Some(style) = state.cursor_style {
-                        if let Some(cursor_shape_device) = &state.cursor_shape_device {
+                        if state.show_custom_cursor(style, serial) {
+                        } else if let Some(cursor_shape_device) = &state.cursor_shape_device {
                             cursor_shape_device.set_shape(serial, to_shape(style));
                         } else {
                             let scale = window.primary_output_scale();

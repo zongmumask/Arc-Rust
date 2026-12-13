@@ -1365,8 +1365,9 @@ pub(super) const DEFAULT_CURSOR_ICON_NAME: &str = "left_ptr";
 pub(super) fn cursor_style_to_icon_names(style: CursorStyle) -> &'static [&'static str] {
     // Based on cursor names from chromium:
     // https://github.com/chromium/chromium/blob/d3069cf9c973dc3627fa75f64085c6a86c8f41bf/ui/base/cursor/cursor_factory.cc#L113
-    match style {
-        CursorStyle::Arrow => &[DEFAULT_CURSOR_ICON_NAME],
+    // A custom cursor is named by its fallback.
+    match style.system() {
+        CursorStyle::Arrow | CursorStyle::Custom(_) => &[DEFAULT_CURSOR_ICON_NAME],
         CursorStyle::IBeam => &["text", "xterm"],
         CursorStyle::Crosshair => &["crosshair", "cross"],
         CursorStyle::ClosedHand => &["closedhand", "grabbing", "hand2"],
