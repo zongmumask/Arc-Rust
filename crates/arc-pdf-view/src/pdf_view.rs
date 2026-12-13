@@ -1024,6 +1024,63 @@ impl PdfView {
         cx.notify();
     }
 
+    /// Apply a generation produced by an in-place text preview.
+    ///
+    /// `set_content_generation` is the structural path: it cancels in-flight
+    /// work and drops preview/tile/annotation caches. A text keystroke is not
+    /// structural — PDFium rewrote the paragraph in place and macOS only
+    /// invalidates the tiles intersecting its dirty rect. Here we re-key the
+    /// retained pixels to the new generation, drop just the edited paragraph's
+    /// tiles, and force one viewport pass so those tiles are re-requested.
+    pub fn apply_text_edit_generation(
+        &mut self,
+        generation: ContentGeneration,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.content_generation;
+        if generation == previous {
+            return;
+        }
+        self.content_generation = generation;
+        self.preview_cache.rekey_generation(previous, generation);
+
+        let dirty_page = self.edit_frame.as_ref().map(|frame| frame.page.0 as usize);
+        let dirty_rect = self.edit_frame.as_ref().map(|frame| {
+            let rect = frame.rect;
+            // Cover glyph advances and descenders just outside the measured box.
+            Rect::new(
+                rect.origin.x - 4.0,
+                rect.origin.y - 4.0,
+                rect.size.width + 8.0,
+                rect.size.height + 8.0,
+            )
+        });
+        log::debug!(
+            "[Render][Edit] local tile invalidation page={:?} rect={:?} generation {:?}->{:?}",
+            dirty_page,
+            dirty_rect,
+            previous,
+            generation
+        );
+        for (index, entity) in &self.pages {
+            let page_rect = if Some(*index) == dirty_page {
+                dirty_rect
+            } else {
+                None
+            };
+            entity.update(cx, |page, _| {
+                page.rekey_generation(generation);
+                if let Some(rect) = page_rect {
+                    page.invalidate_region(rect);
+                }
+            });
+        }
+        // The viewport/zoom did not change, so the coalescing key would skip
+        // tile re-requests. Force the next render pass to rebuild them.
+        self.last_dispatch = None;
+        cx.notify();
+    }
+
     /// Register or replace the active edit session for a page. At most one
     /// page owns a non-empty session at a time, matching Swift `PageView`.
     pub fn set_active_session(&mut self, page: usize, id: u64, command: EditCommand) {
@@ -1093,7 +1150,7 @@ impl PdfView {
                 }
             }
             ToolKind::StickyNote => CursorCacheKey::Note {
-                color: color_bits(self.markup_cursor_color),
+                color: color_bits((1.0, 1.0, 0.0)),
             },
             ToolKind::TextSelect => self.markup_cursor.map(|subtype| CursorCacheKey::Markup {
                 subtype: subtype.as_raw(),
@@ -1901,6 +1958,12 @@ impl PdfView {
                 let y = (frame.rect.origin.y + view_rect.origin.y) * zoom;
                 let w = view_rect.size.width * zoom;
                 let h = view_rect.size.height * zoom;
+                let (or, og, ob) = self
+                    .annotation_snapshots
+                    .iter()
+                    .find(|snapshot| snapshot.page == selection.page && snapshot.index == selection.index)
+                    .map(|snapshot| snapshot.color)
+                    .unwrap_or((0.0, 0.48, 1.0));
                 let mut builder = PathBuilder::stroke(px(1.5)).dash_array(&[px(4.), px(3.)]);
                 let start = point(px(x), px(y));
                 builder.move_to(start);
@@ -1912,9 +1975,9 @@ impl PdfView {
                     annotation_outline.push(crate::annotation_layer::VectorPaintPath {
                         path,
                         color: gpui::Rgba {
-                            r: 0.0,
-                            g: 0.48,
-                            b: 1.0,
+                            r: or,
+                            g: og,
+                            b: ob,
                             a: 1.0,
                         },
                     });

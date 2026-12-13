@@ -13,6 +13,9 @@ arc-pdfium-ext = { path = "../../ffi/arc-pdfium-ext" }
 log.workspace = true
 thiserror.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+core-text = "21"
+
 [lints]
 workspace = true
 

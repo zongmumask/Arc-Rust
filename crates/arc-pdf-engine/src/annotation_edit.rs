@@ -742,6 +742,111 @@ impl AnnotationSubtypeLocal {
     }
 }
 
+/// Build the Sticky Note appearance from `assets/svg/markup_note.svg`.
+///
+/// The SVG's viewBox is 0 0 20 20 with a top-left origin; PDF annotation
+/// appearance coordinates use a bottom-left origin, so `y` is flipped here.
+fn build_note_icon(rect: &sys::FS_RECTF, color: (f32, f32, f32)) -> String {
+    let x = |value: f32| rect.left + value;
+    let y = |value: f32| rect.bottom + 20.0 - value;
+    let (r, g, b) = color;
+
+    let mut out = format!("q 1 J 1 j 1 w {r:.3} {g:.3} {b:.3} rg 0 0 0 RG\n");
+    out.push_str(&format!(
+        "{:.2} {:.2} m {:.2} {:.2} l\n",
+        x(12.5152),
+        y(16.0),
+        x(16.0),
+        y(16.0)
+    ));
+    out.push_str(&format!(
+        "{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c\n",
+        x(17.1046),
+        y(16.0),
+        x(18.0),
+        y(15.1046),
+        x(18.0),
+        y(14.0)
+    ));
+    out.push_str(&format!("{:.2} {:.2} l\n", x(18.0), y(5.0)));
+    out.push_str(&format!(
+        "{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c\n",
+        x(18.0),
+        y(3.89543),
+        x(17.1046),
+        y(3.0),
+        x(16.0),
+        y(3.0)
+    ));
+    out.push_str(&format!("{:.2} {:.2} l\n", x(4.0), y(3.0)));
+    out.push_str(&format!(
+        "{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c\n",
+        x(2.89543),
+        y(3.0),
+        x(2.0),
+        y(3.89543),
+        x(2.0),
+        y(5.0)
+    ));
+    out.push_str(&format!("{:.2} {:.2} l\n", x(2.0), y(14.0)));
+    out.push_str(&format!(
+        "{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c\n",
+        x(2.0),
+        y(15.1046),
+        x(2.89543),
+        y(16.0),
+        x(4.0),
+        y(16.0)
+    ));
+    out.push_str(&format!("{:.2} {:.2} l\n", x(7.48477), y(16.0)));
+    out.push_str(&format!(
+        "{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c\n",
+        x(7.74011),
+        y(16.0),
+        x(7.98577),
+        y(16.0977),
+        x(8.1714),
+        y(16.273)
+    ));
+    out.push_str(&format!("{:.2} {:.2} l\n", x(9.31338), y(17.3515)));
+    out.push_str(&format!(
+        "{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c\n",
+        x(9.69877),
+        y(17.7155),
+        x(10.3012),
+        y(17.7155),
+        x(10.6866),
+        y(17.3515)
+    ));
+    out.push_str(&format!("{:.2} {:.2} l\n", x(11.8286), y(16.273)));
+    out.push_str(&format!(
+        "{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c\n",
+        x(12.0142),
+        y(16.0977),
+        x(12.2599),
+        y(16.0),
+        x(12.5152),
+        y(16.0)
+    ));
+    out.push_str("h B\n");
+    out.push_str(&format!(
+        "{:.2} {:.2} m {:.2} {:.2} l S\n",
+        x(6.0),
+        y(7.5),
+        x(13.0),
+        y(7.5)
+    ));
+    out.push_str(&format!(
+        "{:.2} {:.2} m {:.2} {:.2} l S\n",
+        x(6.0),
+        y(11.5),
+        x(15.0),
+        y(11.5)
+    ));
+    out.push_str("Q\n");
+    out
+}
+
 fn appearance_stream(edit: &AnnotationEdit, rect: &sys::FS_RECTF, height: f32) -> String {
     let (r, g, b) = edit.color;
     let width = edit.line_width.max(0.5);
@@ -819,17 +924,7 @@ fn appearance_stream(edit: &AnnotationEdit, rect: &sys::FS_RECTF, height: f32) -
             out.push_str("Q\n");
             out
         }
-        AnnotationKind::TextNote => format!(
-            "q 0.95 0.82 0.20 rg {:.2} {:.2} {:.2} {:.2} re f q 1 1 1 rg {:.2} {:.2} {:.2} {:.2} re f Q Q\n",
-            rect.left + 1.,
-            rect.bottom + 1.,
-            rect.right - rect.left - 2.,
-            rect.top - rect.bottom - 2.,
-            cx - 0.8,
-            cy - 5.,
-            1.6,
-            10.
-        ),
+        AnnotationKind::TextNote => build_note_icon(rect, (r, g, b)),
         AnnotationKind::Link => format!(
             "q 0.20 0.45 0.95 RG {width:.2} w {:.2} {:.2} {:.2} {:.2} re S Q\n",
             rect.left + 1.,
@@ -856,6 +951,34 @@ mod tests {
     use super::*;
     use arc_pdf_core::{MarkupStyle, MarkupSubtype, PageId};
     use std::path::Path;
+
+    #[test]
+    fn text_note_appearance_uses_markup_note_svg_path() {
+        let edit = AnnotationEdit {
+            page: PageId(0),
+            kind: AnnotationKind::TextNote,
+            rect: Rect::new(100.0, 100.0, 20.0, 20.0),
+            points: Vec::new(),
+            color: (1.0, 0.84, 0.0),
+            opacity: 1.0,
+            line_width: 1.0,
+            contents: String::new(),
+        };
+        let pdf_rect = sys::FS_RECTF {
+            left: 100.0,
+            bottom: 672.0,
+            right: 120.0,
+            top: 692.0,
+        };
+        let ap = appearance_stream(&edit, &pdf_rect, 792.0);
+        assert!(!ap.contains("1 1 1 rg"));
+        assert!(!ap.contains("re f"));
+        assert!(ap.contains("0 0 0 RG"));
+        assert!(ap.contains("112.52 676.00 m"));
+        assert!(ap.contains("106.00 684.50 m 113.00 684.50 l S"));
+        assert!(ap.contains("106.00 680.50 m 115.00 680.50 l S"));
+        assert!(ap.contains("h B"));
+    }
 
     #[test]
     fn update_annotation_can_convert_markup_subtype_and_color() {
