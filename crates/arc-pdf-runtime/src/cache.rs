@@ -156,6 +156,22 @@ impl PreviewCache {
         }
     }
 
+    /// Re-key retained previews after an in-place text edit. The pixels are
+    /// stale only inside the reflowed paragraph, which the tile layer repaints;
+    /// keeping them avoids dropping to an empty page when the page is revisited.
+    pub fn rekey_generation(&mut self, from: ContentGeneration, to: ContentGeneration) {
+        if from == to {
+            return;
+        }
+        let entries = std::mem::take(&mut self.entries);
+        for (mut key, value) in entries {
+            if key.generation == from {
+                key.generation = to;
+            }
+            self.entries.insert(key, value);
+        }
+    }
+
     pub fn clear(&mut self) {
         self.entries.clear();
         self.used = 0;
@@ -260,5 +276,15 @@ mod tests {
         cache.remove_page(PageId(1));
         assert!(cache.is_empty());
         assert_eq!(cache.used_bytes(), 0);
+    }
+
+    #[test]
+    fn rekey_generation_keeps_preview_bytes() {
+        let mut cache = PreviewCache::new();
+        cache.insert_compressed(key(0, 0, 1), fake_webp(4));
+        cache.rekey_generation(ContentGeneration(1), ContentGeneration(2));
+        assert!(cache.compressed(&key(0, 0, 1)).is_none());
+        assert!(cache.compressed(&key(0, 0, 2)).is_some());
+        assert_eq!(cache.used_bytes(), 4);
     }
 }

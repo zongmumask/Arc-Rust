@@ -65,6 +65,10 @@ const ANNOT_NOTE_SVG: &[u8] = include_bytes!("../../../assets/svg/markup_note.sv
 const ANNOT_LOOKUP_SVG: &[u8] = include_bytes!("../../../assets/svg/lookup.svg");
 const ANNOT_TRANSLATE_SVG: &[u8] = include_bytes!("../../../assets/svg/translate.svg");
 const ANNOT_COLOR_WHEEL_SVG: &[u8] = include_bytes!("../../../assets/svg/color_wheel.svg");
+const ANNOT_COLOR_ARROW_SVG: &[u8] = br#"
+<svg width="22" height="22" viewBox="0 0 22 22" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M7.5 10L11 13.5L14.5 10" stroke="white" stroke-opacity="0.8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>"#;
 const ANNOT_BORDER_SVG: &[u8] = include_bytes!("../../../assets/svg/panel_border.svg");
 const ANNOT_FILL_SVG: &[u8] = include_bytes!("../../../assets/svg/panel_fill.svg");
 const ANNOT_THICKNESS_SVG: &[u8] = include_bytes!("../../../assets/svg/shape_thickness.svg");
@@ -206,6 +210,9 @@ struct AnnotationPanelState {
     bounds: Bounds<Pixels>,
     note_draft: String,
     note_editing: bool,
+    /// Matches Swift `StickyNoteSession`: an empty note is removed when its
+    /// panel closes without committed content.
+    is_empty_note_session: bool,
 }
 
 /// Mirrors macOS `PDFSidebarMode` (PDFSidebarPanelController.swift:14-17).
@@ -561,20 +568,56 @@ impl PdfWindow {
                 ),
             )
         });
+        let is_note = snapshot.subtype == arc_pdf_engine::AnnotationSubtype::Text;
+        let is_empty_note_session = is_note && snapshot.contents.trim().is_empty();
         self.annotation_panel = Some(AnnotationPanelState {
             snapshot,
             bounds,
             note_draft,
-            note_editing: false,
+            // macOS NotePanelController.viewDidAppear makes textView the first
+            // responder, so a newly opened note is immediately editable.
+            note_editing: is_note,
+            is_empty_note_session,
         });
         cx.notify();
     }
 
     fn close_annotation_panel(&mut self, cx: &mut Context<Self>) {
-        if self.annotation_panel.take().is_some() {
-            self.selected_annotation = None;
-            cx.notify();
+        let Some(panel) = self.annotation_panel.take() else {
+            return;
+        };
+
+        // Swift `NotePanelController.viewDidDisappear` saves non-empty content;
+        // Swift `StickyNoteSession.cleanup` deletes an annotation whose panel
+        // was left empty.
+        if panel.snapshot.subtype == arc_pdf_engine::AnnotationSubtype::Text {
+            if panel.note_draft.trim().is_empty() && panel.is_empty_note_session {
+                let page = panel.snapshot.page;
+                let index = panel.snapshot.index;
+                let actor = self.actor.clone();
+                let weak = cx.entity().downgrade();
+                cx.spawn(async move |_, cx| {
+                    let _ = actor.remove_annotation(page, index).await;
+                    if let Some(this) = weak.upgrade() {
+                        cx.update_entity(&this, |window: &mut Self, cx| {
+                            window
+                                .reader
+                                .update(cx, |reader, cx| reader.reload_annotations(cx));
+                            window.refresh_history_status(cx);
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+            } else if !panel.note_draft.is_empty() && panel.note_draft != panel.snapshot.contents {
+                let mut state = Self::annotation_state_from_snapshot(&panel.snapshot);
+                state.contents = panel.note_draft.clone();
+                self.commit_annotation_state(state, cx);
+            }
         }
+
+        self.selected_annotation = None;
+        cx.notify();
     }
 
     fn annotation_state_from_snapshot(
@@ -696,6 +739,7 @@ impl PdfWindow {
         );
         if let Some(panel) = self.annotation_panel.as_mut() {
             panel.note_editing = false;
+            panel.is_empty_note_session = false;
         }
         cx.notify();
     }
@@ -1505,7 +1549,7 @@ impl PdfWindow {
             };
             if let Some(reader) = reader.upgrade() {
                 cx.update_entity(&reader, |view, cx| {
-                    view.set_content_generation(snapshot.content_generation, cx);
+                    view.apply_text_edit_generation(snapshot.content_generation, cx);
                 });
             }
             if let Some(this) = this.upgrade() {
@@ -3606,6 +3650,15 @@ impl PdfWindow {
         _border: Hsla,
         cx: &mut Context<Self>,
     ) -> Div {
+        self.annotation_color_row_with_ring(prefix, hsla(0.0, 0.0, 0.667, 0.5), cx)
+    }
+
+    fn annotation_color_row_with_ring(
+        &self,
+        prefix: &str,
+        selection_ring: Hsla,
+        cx: &mut Context<Self>,
+    ) -> Div {
         // macOS `Constants.defaultColors` (annotationPanel swatch row).
         const COLORS: [(f32, f32, f32); 6] = [
             (1.0, 0.835, 0.333),  // #FFD543
@@ -3619,64 +3672,116 @@ impl PdfWindow {
             .annotation_panel
             .as_ref()
             .map(|panel| panel.snapshot.color);
-        // Rounded to compare with the exact preset values.
+        // ColorSwatchRowView.configure uses a 0.01 sRGB tolerance; a colour
+        // that matches no preset selects the custom swatch instead.
+        let selected_index = current.and_then(|c| {
+            COLORS.iter().position(|v| {
+                (c.0 - v.0).abs() < 0.01
+                    && (c.1 - v.1).abs() < 0.01
+                    && (c.2 - v.2).abs() < 0.01
+            })
+        });
+        let custom_color = if selected_index.is_none() { current } else { None };
         let hex = |c: (f32, f32, f32)| -> u32 {
             (((c.0 * 255.).round() as u32) << 16)
                 | (((c.1 * 255.).round() as u32) << 8)
                 | ((c.2 * 255.).round() as u32)
         };
+        // macOS selection ring: 3pt outside the 22pt circle, not inside it.
+        // NotePanel uses white; other annotation panels use lightGray @ 0.5.
+        let outside_ring = || {
+            div()
+                .absolute()
+                .left(px(-3.))
+                .top(px(-3.))
+                .w(px(28.))
+                .h(px(28.))
+                .rounded_full()
+                .border(px(3.))
+                .border_color(selection_ring)
+        };
         // ColorSwatchRowView(.annotationPanel): 6 preset circles + custom color
         // button, horizontal padding 12, equal spacers between items.
         let row = div().flex().flex_row().items_center().h(px(40.)).px(px(12.));
         let mut row = row;
-        let add_swatch = |mut row: Div, index: usize, color: (f32, f32, f32)| -> Div {
+        let add_swatch = |row: Div, index: usize, color: (f32, f32, f32)| -> Div {
             let id: SharedString = format!("{prefix}-{index}").into();
             let value = color;
-            let selected = current.is_some_and(|c| {
-                let (cr, cg, cb) = c;
-                let (pr, pg, pb) = value;
-                (cr - pr).abs() < 0.02 && (cg - pg).abs() < 0.02 && (cb - pb).abs() < 0.02
-            });
-            // macOS selection ring: 3pt lightGray @ 0.5 around a 22pt circle.
-            let ring = if selected {
-                hsla(0.0, 0.0, 0.667, 0.5)
-            } else {
-                hsla(0.0, 0.0, 0.0, 0.0)
-            };
-            row = row.child(
+            let mut item = div()
+                .id(ElementId::Name(id))
+                .w(px(22.))
+                .h(px(22.))
+                .relative()
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.apply_annotation_color(value, cx);
+                }));
+            if selected_index == Some(index) {
+                item = item.child(outside_ring());
+            }
+            item = item.child(
                 div()
-                    .id(ElementId::Name(id))
+                    .absolute()
+                    .left(px(0.))
+                    .top(px(0.))
                     .w(px(22.))
                     .h(px(22.))
                     .rounded_full()
-                    .border(px(if selected { 3. } else { 0. }))
-                    .border_color(ring)
-                    .bg(rgb(hex(value)))
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.apply_annotation_color(value, cx);
-                    })),
+                    .bg(rgb(hex(value))),
             );
-            row
+            row.child(item)
         };
         for (index, color) in COLORS.iter().enumerate() {
             row = add_swatch(row, index, *color);
             // Equal spacer between items (macOS uses flexible spacers).
             row = row.child(div().flex_1().h(px(1.)));
         }
-        // Custom color button (rainbow wheel). Clicking currently keeps the
-        // existing colour; a native NSColorPanel is outside GPUI's scope.
-        row.child(
-            div()
-                .id(ElementId::Name(format!("{prefix}-custom").into()))
-                .w(px(22.))
-                .h(px(22.))
-                .rounded_full()
-                .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(svg().data(ANNOT_COLOR_WHEEL_SVG).size(px(22.))),
-        )
+        // Custom color button: unselected shows the rainbow gradient; a chosen
+        // custom color shows a solid circle, the selection ring and the arrow.
+        // Clicking currently keeps the existing colour; a native NSColorPanel
+        // is outside GPUI's scope.
+        let mut custom = div()
+            .id(ElementId::Name(format!("{prefix}-custom").into()))
+            .w(px(22.))
+            .h(px(22.))
+            .relative()
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        if let Some(color) = custom_color {
+            custom = custom
+                .child(outside_ring())
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(0.))
+                        .top(px(0.))
+                        .w(px(22.))
+                        .h(px(22.))
+                        .rounded_full()
+                        .bg(rgb(hex(color))),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(0.))
+                        .top(px(0.))
+                        .w(px(22.))
+                        .h(px(22.))
+                        .child(svg().data(ANNOT_COLOR_ARROW_SVG).size(px(22.))),
+                );
+        } else {
+            custom = custom.child(
+                div()
+                    .absolute()
+                    .left(px(0.))
+                    .top(px(0.))
+                    .w(px(22.))
+                    .h(px(22.))
+                    .child(svg().data(ANNOT_COLOR_WHEEL_SVG).size(px(22.))),
+            );
+        }
+        row.child(custom)
     }
 
     /// Anchored editing panel opened by a left click on an existing
@@ -3753,6 +3858,16 @@ impl PdfWindow {
         } else {
             hsla(0.0, 0.0, 0.0, 0.5) // divider tint: black @ 0.5
         };
+        // NotePanelController.configViews paints the panel with the annotation
+        // color, independent of light/dark appearance.
+        let note_bg = {
+            let (r, g, b) = panel.snapshot.color;
+            rgb(
+                (((r.clamp(0.0, 1.0) * 255.0).round() as u32) << 16)
+                    | (((g.clamp(0.0, 1.0) * 255.0).round() as u32) << 8)
+                    | ((b.clamp(0.0, 1.0) * 255.0).round() as u32),
+            )
+        };
         let icon_button = |id: &'static str, data: &'static [u8]| {
             div()
                 .id(ElementId::Name(id.into()))
@@ -3773,14 +3888,16 @@ impl PdfWindow {
             .left(left)
             .top(top)
             .w(width)
+            .h(height)
             .flex()
             .flex_col()
+            .pt(px(6.))
             .rounded(px(10.))
-            .bg(bg)
+            .bg(if is_note { note_bg } else { bg })
             .shadow(vec![BoxShadow {
                 color: hsla(0.0, 0.0, 0.0, 0.35),
                 offset: point(px(0.), px(0.)),
-                blur_radius: px(4.),
+                blur_radius: px(10.),
                 spread_radius: px(0.),
                 inset: false,
             }])
@@ -3907,43 +4024,89 @@ impl PdfWindow {
                 )
                 .child(self.annotation_color_row("annot-shape-color", border, cx));
         } else {
+            let author = if panel.snapshot.title.trim().is_empty() {
+                "Admin".to_string()
+            } else {
+                panel.snapshot.title.clone()
+            };
+            let mut note_content = div().flex().items_start().gap(px(1.));
+            if !panel.note_draft.is_empty() {
+                note_content = note_content.child(panel.note_draft.clone());
+            }
+            if panel.note_editing {
+                note_content = note_content.child(
+                    div()
+                        .w(px(1.5))
+                        .h(px(18.))
+                        .bg(rgb(0x3B_82F6))
+                        .flex_shrink_0(),
+                );
+            }
             root = root
-                .child(self.annotation_color_row("annot-note-color", border, cx))
+                .child(self.annotation_color_row_with_ring(
+                    "annot-note-color",
+                    hsla(0.0, 0.0, 1.0, 1.0),
+                    cx,
+                ))
                 .child(
                     div()
-                        .text_xs()
-                        .text_color(if dark { rgb(0x99_999999) } else { rgb(0x6E6E73) })
-                        .child(panel.snapshot.title.clone()),
-                )
-                .child(
-                    div()
-                        .id("annot-note-text")
-                        .flex_1()
-                        .min_h(px(140.))
-                        .p(px(8.))
+                        .mt(px(6.))
+                        .mx(px(16.))
+                        .w(px(240.))
+                        .h(px(180.))
+                        .p(px(10.))
                         .rounded(px(6.))
-                        .bg(if dark { rgb(0x25_252527) } else { rgb(0xF5F5F7) })
-                        .border_1()
-                        .border_color(border)
-                        .text_sm()
-                        .text_color(fg)
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(panel) = this.annotation_panel.as_mut() {
-                                panel.note_editing = true;
-                            }
-                            cx.notify();
-                        }))
-                        .child(panel.note_draft.clone()),
+                        .bg(rgb(0xFF_FFFF))
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .h(px(20.))
+                                .text_sm()
+                                .text_color(rgb(0x1E_1E1E))
+                                .child(author),
+                        )
+                        .child(div().mt(px(2.)).h(px(0.5)).bg(hsla(0.0, 0.0, 0.0, 0.12)))
+                        .child(
+                            div()
+                                .id("annot-note-text")
+                                .mt(px(10.))
+                                .flex_1()
+                                .text_sm()
+                                .text_color(rgb(0x1E_1E1E))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(panel) = this.annotation_panel.as_mut() {
+                                        panel.note_editing = true;
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(note_content),
+                        ),
                 )
                 .child(
                     div()
+                        .mt(px(10.))
+                        .px(px(16.))
+                        .pb(px(8.))
                         .flex()
                         .justify_end()
                         .child(
-                            icon_button("annot-delete", ANNOT_DELETE_SVG).on_click(
-                                cx.listener(|this, _, _, cx| this.delete_selected_annotation(cx)),
-                            ),
+                            div()
+                                .id("annot-delete")
+                                .w(px(18.))
+                                .h(px(18.))
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.delete_selected_annotation(cx)
+                                }))
+                                .child(
+                                    svg()
+                                        .data(ANNOT_DELETE_SVG)
+                                        .size(px(18.))
+                                        .text_color(rgb(0xFF_FFFF)),
+                                ),
                         ),
                 );
         }

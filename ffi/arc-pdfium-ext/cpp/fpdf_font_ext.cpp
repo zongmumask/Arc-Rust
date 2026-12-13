@@ -11,6 +11,7 @@
 #include <memory>
 #include <set>
 #include <sstream>
+#include <vector>
 #include <iomanip>
 
 #include "core/fpdfapi/page/cpdf_page.h"

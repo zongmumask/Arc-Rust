@@ -129,7 +129,7 @@ impl PdfView {
                         color: if self.tool_state.tool() == ToolKind::Stamp {
                             self.draw_color
                         } else {
-                            (1.0, 0.84, 0.0)
+                            (1.0, 1.0, 0.0)
                         },
                         opacity: 1.0,
                         line_width: 1.0,
@@ -139,7 +139,11 @@ impl PdfView {
                             String::new()
                         },
                     };
-                    self.commit_annotation(edit, cx);
+                    if self.tool_state.tool() == ToolKind::StickyNote {
+                        self.commit_text_note_annotation(edit, cx);
+                    } else {
+                        self.commit_annotation(edit, cx);
+                    }
                 }
                 true
             }
@@ -283,6 +287,41 @@ impl PdfView {
             let _ = actor.create_annotation(edit).await;
             if let Some(this) = this.upgrade() {
                 cx.update_entity(&this, |view: &mut Self, cx| {
+                    view.load_annotations(cx);
+                    cx.emit(AnnotationEdited);
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Sticky Note equivalent of Swift `StickyNoteTool.createStickyNote`'s
+    /// `onCreated`: after the annotation exists, select it and emit the panel
+    /// request so `PdfWindow` opens the anchored note editor immediately.
+    fn commit_text_note_annotation(&self, edit: AnnotationEdit, cx: &mut Context<Self>) {
+        let actor = self.actor.clone();
+        let page = edit.page.0 as usize;
+        let this = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let created = actor.create_annotation(edit).await;
+            let snapshots = actor.annotations().await.ok().and_then(|result| result.ok());
+            if let Some(this) = this.upgrade() {
+                cx.update_entity(&this, |view: &mut Self, cx| {
+                    if let Some(items) = snapshots {
+                        view.annotation_snapshots = items;
+                        view.request_visible_annotation_layers(cx);
+                    }
+                    if let Ok(Ok(Some(index))) = created {
+                        if let Some(snapshot) = view
+                            .annotation_snapshots
+                            .iter()
+                            .find(|item| item.page.0 as usize == page && item.index == index)
+                            .cloned()
+                        {
+                            view.select_annotation(page, index, true, cx);
+                            view.emit_annotation_panel(Some(snapshot), cx);
+                        }
+                    }
                     view.load_annotations(cx);
                     cx.emit(AnnotationEdited);
                 });

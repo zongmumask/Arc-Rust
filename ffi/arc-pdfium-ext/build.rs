@@ -111,7 +111,10 @@ fn main() {
         .filter(|p| {
             p.file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("fpdf") && n.ends_with("_ext.h"))
+                .is_some_and(|n| {
+                    n.starts_with("fpdf")
+                        && (n.ends_with("_ext.h") || n == "fpdf_font_subset.h")
+                })
         })
         .collect();
 

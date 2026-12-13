@@ -381,6 +381,62 @@ impl PageView {
         self.stale_buckets.clear();
     }
 
+    /// Re-key retained pixels to a new content generation after an in-place
+    /// text write-back. Unlike `invalidate_generation`, this keeps the preview
+    /// and every tile on screen: macOS only redraws the tiles intersecting the
+    /// reflowed paragraph. In-flight guards were issued for the old generation
+    /// and are dropped so the viewport pass can re-request only what changed.
+    pub fn rekey_generation(&mut self, generation: ContentGeneration) {
+        if self.preview.is_some() {
+            self.preview_generation = Some(generation);
+        }
+        self.preview_guard = None;
+        self.preview_in_flight_generation = None;
+        self.in_flight_preview = false;
+
+        let tiles = std::mem::take(&mut self.tiles);
+        self.tiles = tiles
+            .into_iter()
+            .map(|(key, image)| {
+                (
+                    TileKey {
+                        generation,
+                        ..key
+                    },
+                    image,
+                )
+            })
+            .collect();
+        self.tile_generations = self.tiles.keys().map(|key| (*key, generation)).collect();
+        self.tile_guards.clear();
+    }
+
+    /// Drop only the cached tiles whose cell intersects `rect` (top-left page
+    /// space, points). The full-page preview and all unrelated tiles stay
+    /// visible while the dirty tiles are re-rendered, matching macOS
+    /// `PageView.invalidateContentViewRect`.
+    pub fn invalidate_region(&mut self, rect: Rect) {
+        let stale: Vec<TileKey> = self
+            .tiles
+            .keys()
+            .filter(|key| {
+                let cell = Rect::new(
+                    key.col as f32 * TILE_SIZE_PT,
+                    key.row as f32 * TILE_SIZE_PT,
+                    TILE_SIZE_PT,
+                    TILE_SIZE_PT,
+                );
+                cell.intersects(rect)
+            })
+            .copied()
+            .collect();
+        for key in stale {
+            self.tiles.remove(&key);
+            self.tile_generations.remove(&key);
+            self.tile_guards.remove(&key);
+        }
+    }
+
     /// Drop cached pixels produced by an older content generation.
     pub fn invalidate_generation(&mut self, current: ContentGeneration) {
         if self.preview_generation.is_some_and(|generation| generation != current) {
@@ -444,6 +500,53 @@ mod tests {
         assert!(!view.in_flight_preview);
         assert!(view.preview_guard.is_none());
         assert!(view.preview_in_flight_generation.is_none());
+    }
+
+    #[test]
+    fn text_edit_rekeys_pixels_and_invalidates_only_dirty_tiles() {
+        let mut view = PageView {
+            index: 0,
+            size_pt: PdfSize::new(256.0, 256.0),
+            preview: Some(RasterImage(image_from_rgba(1, 1, vec![0x11, 0x22, 0x33, 0xFF]))),
+            preview_generation: Some(ContentGeneration(1)),
+            preview_guard: None,
+            preview_in_flight_generation: None,
+            tiles: HashMap::new(),
+            tile_guards: HashMap::new(),
+            tile_generations: HashMap::new(),
+            last_bucket: None,
+            stale_buckets: Vec::new(),
+            in_flight_preview: false,
+        };
+        let bucket = ScaleBucket::from_scale(1.0);
+        for col in 0..2 {
+            let key = TileKey {
+                col,
+                row: 0,
+                bucket,
+                generation: ContentGeneration(1),
+            };
+            view.tiles.insert(
+                key,
+                TileImage {
+                    image: image_from_rgba(1, 1, vec![0x44, 0x55, 0x66, 0xFF]),
+                    rect: Rect::new(0.0, 0.0, TILE_SIZE_PT, TILE_SIZE_PT),
+                },
+            );
+            view.tile_generations.insert(key, ContentGeneration(1));
+        }
+
+        view.rekey_generation(ContentGeneration(2));
+        assert_eq!(view.preview_generation, Some(ContentGeneration(2)));
+        assert!(view
+            .tiles
+            .keys()
+            .all(|key| key.generation == ContentGeneration(2)));
+
+        view.invalidate_region(Rect::new(0.0, 0.0, TILE_SIZE_PT, TILE_SIZE_PT));
+        assert_eq!(view.tiles.len(), 1);
+        assert!(view.tiles.keys().all(|key| key.col == 1));
+        assert!(view.preview.is_some(), "preview must stay as a fallback");
     }
 
     #[test]

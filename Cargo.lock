@@ -232,6 +232,7 @@ dependencies = [
  "arc-pdf-core",
  "arc-pdfium-ext",
  "arc-pdfium-sys",
+ "core-text",
  "log",
  "tempfile",
  "thiserror 2.0.21",

@@ -413,6 +413,322 @@ pub fn paragraph_caret_at(paragraph: &ParagraphSnapshot, point: Vec2) -> usize {
     paragraph.char_rects.len()
 }
 
+fn semantic_unicode(character: &CharacterInfo) -> Option<u32> {
+    let unicode = character.semantic_text.chars().next()? as u32;
+    (unicode != 0 && unicode <= 0xFFFF).then_some(unicode)
+}
+
+fn invalid_charcode(code: u32) -> bool {
+    // PDFium's ToUnicode reverse lookup returns 0 on a miss even though the
+    // extension header documents 0xFFFFFFFF as the invalid sentinel.
+    code == 0 || code == u32::MAX
+}
+
+/// Mirror Swift `String.withoutSubsetPrefix`: inherited font family is tried
+/// before the CJK system fallback when extending a subset font.
+fn preferred_system_font_name(handle: ext::FPDF_PAGEOBJECT) -> Option<String> {
+    use std::ffi::CStr;
+    use std::os::raw::c_char;
+
+    let font = serial::with_pdfium(|| unsafe { ext::FPDFTextObj_GetFont(handle) });
+    if font.is_null() {
+        return None;
+    }
+    let length = serial::with_pdfium(|| unsafe {
+        sys::FPDFFont_GetBaseFontName(font as *mut sys::fpdf_font_t__, std::ptr::null_mut(), 0)
+    });
+    if length == 0 {
+        return None;
+    }
+    let mut buffer = vec![0u8; length];
+    let copied = serial::with_pdfium(|| unsafe {
+        sys::FPDFFont_GetBaseFontName(
+            font as *mut sys::fpdf_font_t__,
+            buffer.as_mut_ptr() as *mut c_char,
+            buffer.len(),
+        )
+    });
+    if copied == 0 {
+        return None;
+    }
+    let name = CStr::from_bytes_with_nul(&buffer).ok()?.to_str().ok()?;
+    let base = if name.len() > 7 && name.as_bytes()[6] == b'+' {
+        &name[7..]
+    } else {
+        name
+    };
+    (!base.is_empty()).then(|| base.to_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn be_u16(data: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_be_bytes(data.get(at..at + 2)?.try_into().ok()?))
+}
+
+#[cfg(target_os = "macos")]
+fn be_u32(data: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?))
+}
+
+#[cfg(target_os = "macos")]
+fn postscript_name_in_face(data: &[u8], base: usize, num_tables: usize) -> Option<String> {
+    for index in 0..num_tables {
+        let record = base.checked_add(12 + index * 16)?;
+        if data.get(record..record + 4)? != b"name" {
+            continue;
+        }
+        let table = be_u32(data, record + 8)? as usize;
+        let length = be_u32(data, record + 12)? as usize;
+        let end = table.checked_add(length)?;
+        let table_data = data.get(table..end)?;
+        let count = be_u16(table_data, 2)? as usize;
+        let strings = be_u16(table_data, 4)? as usize;
+        for name_index in 0..count {
+            let entry = 6 + name_index * 12;
+            if be_u16(table_data, entry + 6)? != 6 {
+                continue;
+            }
+            let platform = be_u16(table_data, entry)?;
+            let len = be_u16(table_data, entry + 8)? as usize;
+            let offset = strings + be_u16(table_data, entry + 10)? as usize;
+            let raw = table_data.get(offset..offset + len)?;
+            let name = if platform == 1 {
+                String::from_utf8_lossy(raw).into_owned()
+            } else {
+                let units: Vec<u16> = raw
+                    .chunks_exact(2)
+                    .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                    .collect();
+                String::from_utf16_lossy(&units)
+            };
+            return Some(name);
+        }
+    }
+    None
+}
+
+/// Port of ArcPDFKit `SystemFontInfo.singleFaceData`: a CJK family is packed
+/// into a TTC; HarfBuzz's `hb_face_create(blob, 0)` would always pick the first
+/// member. Rebuild the member matching `postscript_name` as a standalone sfnt
+/// so the requested weight is actually embedded.
+#[cfg(target_os = "macos")]
+fn single_face_data(postscript_name: &str, data: &[u8]) -> Vec<u8> {
+    if data.len() < 12 || be_u32(data, 0) != Some(0x7474_6366) {
+        return data.to_vec();
+    }
+    let Some(count) = be_u32(data, 8).map(|count| count as usize) else {
+        return data.to_vec();
+    };
+    for index in 0..count {
+        let Some(base) = be_u32(data, 12 + index * 4).map(|base| base as usize) else {
+            continue;
+        };
+        let Some(magic) = be_u32(data, base) else { continue };
+        if !matches!(magic, 0x0001_0000 | 0x4F54_544F | 0x7472_7565) {
+            continue;
+        }
+        let Some(num_tables) = be_u16(data, base + 4).map(|n| n as usize) else {
+            continue;
+        };
+        if postscript_name_in_face(data, base, num_tables).as_deref() != Some(postscript_name) {
+            continue;
+        }
+
+        let directory_end = 12 + num_tables * 16;
+        let mut next_offset = directory_end;
+        let mut records = Vec::with_capacity(num_tables);
+        for table in 0..num_tables {
+            let record = base + 12 + table * 16;
+            let Some(tag) = data.get(record..record + 4) else {
+                return data.to_vec();
+            };
+            let Some(checksum) = data.get(record + 4..record + 8) else {
+                return data.to_vec();
+            };
+            let Some(short_size) = be_u32(data, record + 8) else {
+                return data.to_vec();
+            };
+            let Some(length) = be_u32(data, record + 12) else {
+                return data.to_vec();
+            };
+            let start = short_size as usize;
+            let size = length as usize;
+            if start.checked_add(size).is_none_or(|end| end > data.len()) {
+                return data.to_vec();
+            }
+            records.push((
+                tag.to_vec(),
+                checksum.to_vec(),
+                length,
+                start,
+                next_offset as u32,
+            ));
+            next_offset += size.next_multiple_of(4);
+        }
+
+        let mut out = Vec::with_capacity(next_offset);
+        out.extend_from_slice(&data[base..base + 12]);
+        for (tag, checksum, length, _, offset) in &records {
+            out.extend_from_slice(tag);
+            out.extend_from_slice(checksum);
+            out.extend_from_slice(&offset.to_be_bytes());
+            out.extend_from_slice(&length.to_be_bytes());
+        }
+        for (_, _, length, start, _) in &records {
+            let end = start + *length as usize;
+            out.extend_from_slice(&data[*start..end]);
+            while out.len() % 4 != 0 {
+                out.push(0);
+            }
+        }
+        return out;
+    }
+    data.to_vec()
+}
+
+#[cfg(target_os = "macos")]
+fn load_system_font_bytes(name: &str) -> Option<Vec<u8>> {
+    let font = core_text::font::new_from_name(name, 12.0).ok()?;
+    let bytes = std::fs::read(font.url()?.to_path()?).ok()?;
+    Some(single_face_data(name, &bytes))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn load_system_font_bytes(_name: &str) -> Option<Vec<u8>> {
+    None
+}
+
+/// Port of ArcPDFKit `FontSelector.selectFontForCharacter` + `createAndAddFont`
+/// for the write-back path: when the object's existing (usually already
+/// subsetted) font cannot encode a newly typed character, build a fresh
+/// Type0/Identity-H subset that covers the whole object, register it on the
+/// page and rebind the text object to it before writing charcodes.
+fn ensure_cjk_charcodes(
+    page: &super::Page<'_>,
+    handle: ext::FPDF_PAGEOBJECT,
+    characters: &[CharacterInfo],
+    current: Vec<u32>,
+) -> Result<Vec<u32>> {
+    let Some(index) = current.iter().position(|code| invalid_charcode(*code)) else {
+        return Ok(current);
+    };
+    let target = semantic_unicode(&characters[index]).ok_or_else(|| {
+        EngineError::new("typed character is outside the BMP subset font range")
+    })?;
+
+    let mut unicodes = Vec::with_capacity(characters.len() + 1);
+    for character in characters {
+        if let Some(unicode) = semantic_unicode(character) {
+            let unit = unicode as u16;
+            if !unicodes.contains(&unit) {
+                unicodes.push(unit);
+            }
+        }
+    }
+    if !unicodes.contains(&(target as u16)) {
+        unicodes.push(target as u16);
+    }
+
+    // Same candidate order as ArcPDFKit FontSelector: inherit the adjacent
+    // family first, then the CJK system fallback.
+    let mut candidates: Vec<(String, Vec<u8>)> = Vec::new();
+    if let Some(name) = preferred_system_font_name(handle) {
+        if let Some(bytes) = load_system_font_bytes(&name) {
+            candidates.push((name, bytes));
+        }
+    }
+    if let Some(bytes) = load_system_font_bytes("PingFangSC-Regular") {
+        candidates.push(("PingFangSC-Regular".to_owned(), bytes));
+    }
+    let mut font = std::ptr::null_mut();
+    let mut target_code = 0u32;
+    for (font_name, font_data) in candidates {
+        let Ok(font_name) = std::ffi::CString::new(font_name) else {
+            continue;
+        };
+        let candidate = serial::with_pdfium(|| unsafe {
+            ext::FPDFFont_CreateType0FromSubset(
+                page.document_handle() as *mut ext::fpdf_document_t__,
+                font_data.as_ptr() as *const std::ffi::c_void,
+                font_data.len() as std::os::raw::c_ulong,
+                unicodes.as_ptr(),
+                unicodes.len() as i32,
+                font_name.as_ptr(),
+            )
+        });
+        if candidate.is_null() {
+            continue;
+        }
+        let code = serial::with_pdfium(|| unsafe {
+            ext::FPDFFont_GetCharCode(candidate, target)
+        });
+        if invalid_charcode(code) {
+            serial::with_pdfium(|| unsafe {
+                sys::FPDFFont_Close(candidate as *mut sys::fpdf_font_t__);
+            });
+            continue;
+        }
+        font = candidate;
+        target_code = code;
+        break;
+    }
+    if font.is_null() || invalid_charcode(target_code) {
+        return Err(EngineError::new(format!(
+            "no system font can encode U+{:04X} for text edit",
+            target
+        )));
+    }
+
+    let mut resource_length: std::os::raw::c_ulong = 0;
+    let queried = serial::with_pdfium(|| unsafe {
+        ext::FPDFPage_AddFont(
+            page.handle.as_ptr() as *mut ext::fpdf_page_t__,
+            font,
+            std::ptr::null_mut(),
+            &mut resource_length,
+        )
+    });
+    let mut resource_name = vec![0u8; resource_length as usize];
+    let added = serial::with_pdfium(|| unsafe {
+        ext::FPDFPage_AddFont(
+            page.handle.as_ptr() as *mut ext::fpdf_page_t__,
+            font,
+            resource_name.as_mut_ptr() as *mut std::os::raw::c_char,
+            &mut resource_length,
+        )
+    });
+    if queried == 0 || added == 0 || resource_name.is_empty() {
+        return Err(EngineError::new("FPDFPage_AddFont failed for CJK subset"));
+    }
+
+    let bound = serial::with_pdfium(|| unsafe { ext::FPDFTextObj_SetFont(handle, font) });
+    if bound == 0 {
+        return Err(EngineError::new(
+            "FPDFTextObj_SetFont failed for CJK subset font",
+        ));
+    }
+
+    // The new font covers the object as one run (macOS rebuilds per-run text
+    // objects); every charcode must now come from that font's GID/CID mapping.
+    let mut codes = Vec::with_capacity(characters.len());
+    for character in characters {
+        let unicode = semantic_unicode(character).ok_or_else(|| {
+            EngineError::new("character in CJK subset run has no semantic Unicode")
+        })?;
+        let mapped = serial::with_pdfium(|| unsafe {
+            ext::FPDFFont_GetCharCode(font, unicode)
+        });
+        if invalid_charcode(mapped) {
+            return Err(EngineError::new(format!(
+                "CJK subset font does not cover U+{:04X}",
+                unicode
+            )));
+        }
+        codes.push(mapped);
+    }
+    Ok(codes)
+}
+
 /// Write a `TextModel` back to the page objects it came from. Each object's
 /// glyph run is encoded through `FPDFTextObj_SetCharcodesWithKerning2`, which
 /// takes explicit raw charcodes and lengths (the safe variant that preserves
@@ -434,11 +750,16 @@ pub fn apply_text_model(page: &super::Page<'_>, model: &TextModel) -> Result<()>
     for (slot, info) in model.objects.iter().enumerate() {
         let handle = text_objects[slot].handle.as_ptr();
         let characters = &model.characters[info.char_start..info.char_end];
-        // Inserted glyphs carry `char_code == 0` and a semantic char; resolve
-        // their raw charcode through the object's own font so typed text maps
-        // to a real glyph (mirrors Swift `applyInsertText`). Existing glyphs
-        // keep their original charcode to preserve ligatures/encodings.
-        let charcodes = resolve_charcodes(handle as ext::FPDF_PAGEOBJECT, characters);
+        // Inserted glyphs carry `char_code == 0` and a semantic char. Resolve
+        // them through the object's own font first; if that font is an already
+        // subsetted font without the new glyph, build a CJK subset and rebind
+        // the object, matching ArcPDFKit `FontSelector` + reflow semantics.
+        let charcodes = ensure_cjk_charcodes(
+            page,
+            handle as ext::FPDF_PAGEOBJECT,
+            characters,
+            resolve_charcodes(handle as ext::FPDF_PAGEOBJECT, characters),
+        )?;
         // `SetSegments` replaces the object's char array wholesale, so the
         // object's character count may grow/shrink. An empty slice clears the
         // text via one zero-length segment (ext requires segment_count >= 1).
@@ -525,7 +846,7 @@ fn resolve_charcodes(handle: ext::FPDF_PAGEOBJECT, characters: &[CharacterInfo])
                         let mapped = serial::with_pdfium(|| unsafe {
                             ext::FPDFFont_GetCharCode(font, ch as u32)
                         });
-                        if mapped != u32::MAX {
+                        if !invalid_charcode(mapped) {
                             return mapped;
                         }
                     }

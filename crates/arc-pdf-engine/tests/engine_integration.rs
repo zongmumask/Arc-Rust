@@ -1,4 +1,4 @@
-use arc_pdf_core::PageId;
+use arc_pdf_core::{GlyphInfo, PageId};
 use arc_pdf_engine::*;
 use std::path::PathBuf;
 
@@ -412,6 +412,86 @@ use std::path::PathBuf;
             let page = editor.document().page(PageId(0)).expect("page");
             let restored = extract_text_model(&page).expect("extract after redo");
             assert_eq!(restored.characters[0].char_code, replacement);
+        }
+    }
+
+    #[test]
+    fn inserted_glyph_without_charcode_round_trips() {
+        let runtime = PdfiumRuntime::init();
+        let doc = runtime
+            .open_document(&fixture())
+            .unwrap_or_else(|e| panic!("open fixture: {e}"));
+
+        let before = {
+            let page = doc.page(PageId(0)).expect("load page");
+            extract_text_model(&page).expect("extract text model")
+        };
+        let template = before.characters.first().expect("fixture has glyphs").clone();
+        let inserted = GlyphInfo::simple(0, 'X', template.origin, template.rect);
+
+        let mut after = before.clone();
+        assert!(after.insert_glyphs(1, vec![inserted]));
+
+        {
+            let page = doc.page(PageId(0)).expect("load page");
+            apply_text_model_and_generate_content(&page, &after)
+                .expect("apply inserted glyph");
+            let reread = extract_text_model(&page).expect("re-extract inserted glyph");
+            assert!(
+                reread.semantic_string().contains('X'),
+                "typed character must survive write-back"
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn inserted_cjk_glyph_uses_subset_font_and_round_trips() {
+        let runtime = PdfiumRuntime::init();
+        let doc = runtime
+            .open_document(&fixture())
+            .unwrap_or_else(|e| panic!("open fixture: {e}"));
+
+        let before = {
+            let page = doc.page(PageId(0)).expect("load page");
+            extract_text_model(&page).expect("extract text model")
+        };
+        let template = before.characters.first().expect("fixture has glyphs").clone();
+        let inserted = GlyphInfo::simple(0, '中', template.origin, template.rect);
+
+        let mut after = before.clone();
+        assert!(after.insert_glyphs(1, vec![inserted]));
+
+        {
+            let page = doc.page(PageId(0)).expect("load page");
+            apply_text_model_and_generate_content(&page, &after)
+                .expect("apply inserted CJK glyph with subset fallback");
+            let reread = extract_text_model(&page).expect("re-extract inserted CJK glyph");
+            let cjk = reread
+                .characters
+                .iter()
+                .find(|character| character.semantic_text == "中")
+                .expect("inserted glyph survived write-back");
+            assert_ne!(cjk.char_code, 0, "CJK glyph must resolve to a real CID/GID");
+        }
+
+        let mut editor = DocumentEditor::new(doc);
+        editor.mark_content_dirty(0);
+        let temp = tempfile::tempdir().expect("temp dir");
+        let saved = temp.path().join("cjk-text-edit.pdf");
+        editor
+            .commit_sessions_then_save(&saved, Vec::new())
+            .unwrap_or_else(|e| panic!("save after CJK text edit: {e}"));
+        let reopened = runtime
+            .open_document(&saved)
+            .unwrap_or_else(|e| panic!("reopen cjk-text-edit.pdf: {e}"));
+        {
+            let page = reopened.page(PageId(0)).expect("page in saved PDF");
+            let persisted = extract_text_model(&page).expect("extract saved model");
+            assert!(
+                persisted.semantic_string().contains('中'),
+                "CJK glyph must survive save/reopen"
+            );
         }
     }
 
