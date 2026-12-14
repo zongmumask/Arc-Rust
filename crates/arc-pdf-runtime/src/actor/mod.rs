@@ -156,6 +156,16 @@ impl PdfiumActor {
         receiver
     }
 
+    /// All editable elements of one page, mirroring Swift's per-page detector.
+    pub fn extract_elements(
+        &self,
+        page: PageId,
+    ) -> oneshot::Receiver<Result<Vec<arc_pdf_engine::PageElement>, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::ExtractElements { page, reply });
+        receiver
+    }
+
     /// Immutable selection snapshot for a character range.
     pub fn select_text(
         &self,
@@ -330,6 +340,22 @@ impl PdfiumActor {
     ) -> oneshot::Receiver<Result<Option<usize>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self.sender.unbounded_send(Request::CreateImage { edit, reply });
+        receiver
+    }
+
+    pub fn create_text(
+        &self,
+        page: PageId,
+        point: Vec2,
+        font_size: f32,
+    ) -> oneshot::Receiver<Result<(usize, arc_pdf_core::TextModel), ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::CreateText {
+            page,
+            point,
+            font_size,
+            reply,
+        });
         receiver
     }
 
@@ -512,6 +538,21 @@ impl PdfiumActor {
     ) -> oneshot::Receiver<Result<Option<arc_pdf_engine::AnnotationSnapshot>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self.sender.unbounded_send(Request::AnnotationSnapshotAt {
+            page,
+            index,
+            reply,
+        });
+        receiver
+    }
+
+    /// Read a full annotation state for field-by-field inspector edits.
+    pub fn annotation_state_at(
+        &self,
+        page: PageId,
+        index: usize,
+    ) -> oneshot::Receiver<Result<Option<arc_pdf_core::AnnotationState>, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::AnnotationStateAt {
             page,
             index,
             reply,

@@ -18,7 +18,8 @@ use crate::pdfium_gate::PdfiumGate;
 use arc_pdf_core::{PageId, TextSelection};
 use arc_pdf_engine::{
     annotation_edit_at, annotation_state_at, create_annotation, create_fill_sign, create_image,
-    create_text_markup, delete_page, move_ink_annotation, move_page, object_matrix, paragraph_at,
+    create_text, create_text_markup, delete_page, move_ink_annotation, move_page, object_matrix,
+    paragraph_at,
     remove_annotation, remove_object, reorder_object, rotate_page, transform_object,
     update_annotation, Document, DocumentEditor, PendingSession,
 };
@@ -261,6 +262,24 @@ fn handle(
                         paragraph_at(&handle, point)
                             .map_err(|error| ActorError::Engine(error.to_string()))
                     });
+            let _ = reply.send(result);
+        }
+        Request::ExtractElements { page, reply } => {
+            let result: std::result::Result<Vec<arc_pdf_engine::PageElement>, ActorError> = doc
+                .as_ref()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|document| {
+                    let links: Vec<_> = document
+                        .annotation_snapshots()
+                        .into_iter()
+                        .filter(|annotation| annotation.page == page)
+                        .collect();
+                    let handle = document
+                        .page(page)
+                        .map_err(|error| ActorError::Engine(error.to_string()))?;
+                    arc_pdf_engine::extract_page_elements(&handle, &links)
+                        .map_err(|error| ActorError::Engine(error.to_string()))
+                });
             let _ = reply.send(result);
         }
         Request::SelectText {
@@ -581,6 +600,48 @@ fn handle(
                 });
             let _ = reply.send(result);
         }
+        Request::CreateText {
+            page,
+            point,
+            font_size,
+            reply,
+        } => {
+            let result: std::result::Result<(usize, arc_pdf_core::TextModel), ActorError> = editor
+                .as_mut()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    let (index, mut model, baseline) = {
+                        let document = editor.document();
+                        let handle = document
+                            .page(page)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?;
+                        let height = handle
+                            .size()
+                            .map_err(|error| ActorError::Engine(error.to_string()))?
+                            .height;
+                        let index = create_text(&handle, point, font_size)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?;
+                        let model = arc_pdf_engine::extract_text_model(&handle)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?;
+                        (index, model, height - point.y)
+                    };
+                    let char_start = model.characters.len();
+                    model.objects.push(arc_pdf_core::TextObjectInfo {
+                        object_index: model.objects.len(),
+                        char_start,
+                        char_end: char_start,
+                        font_name: "Helvetica".into(),
+                        font_size,
+                        matrix_e: point.x,
+                        matrix_f: baseline,
+                        char_spacing: 0.0,
+                        word_spacing: 0.0,
+                    });
+                    editor.mark_content_dirty(page.0);
+                    Ok((index, model))
+                });
+            let _ = reply.send(result);
+        }
         Request::SetObjectMatrix {
             page,
             index,
@@ -777,6 +838,23 @@ fn handle(
                         .find(|item| item.page == page && item.index == index)
                 })
                 .map_err(|error| ActorError::Engine(error.to_string()));
+            let _ = reply.send(result);
+        }
+        Request::AnnotationStateAt {
+            page,
+            index,
+            reply,
+        } => {
+            let result = editor
+                .as_ref()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    let document = editor.document();
+                    let page_handle = document
+                        .page(page)
+                        .map_err(|error| ActorError::Engine(error.to_string()))?;
+                    Ok(annotation_state_at(&page_handle, index))
+                });
             let _ = reply.send(result);
         }
         Request::AnnotationEditAt {

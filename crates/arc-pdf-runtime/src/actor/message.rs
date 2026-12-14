@@ -65,6 +65,11 @@ pub enum Request {
         point: Vec2,
         reply: Reply<Option<arc_pdf_engine::ParagraphSnapshot>>,
     },
+    /// All editable page elements for the Edit-mode hover/session detector.
+    ExtractElements {
+        page: PageId,
+        reply: Reply<Vec<arc_pdf_engine::PageElement>>,
+    },
     /// Immutable text selection snapshot between two character indices.
     SelectText {
         page: PageId,
@@ -148,6 +153,14 @@ pub enum Request {
         edit: arc_pdf_engine::ImageEdit,
         reply: Reply<Option<usize>>,
     },
+    /// Insert an empty text object and return a model that includes its empty
+    /// run, so typing can write into it through the normal EditText session.
+    CreateText {
+        page: PageId,
+        point: Vec2,
+        font_size: f32,
+        reply: Reply<(usize, arc_pdf_core::TextModel)>,
+    },
     /// Replace one page object's matrix, with its previous matrix retained.
     SetObjectMatrix {
         page: PageId,
@@ -213,6 +226,13 @@ pub enum Request {
         page: PageId,
         index: usize,
         reply: Reply<Option<arc_pdf_engine::AnnotationSnapshot>>,
+    },
+    /// Read a full annotation state so inspectors can edit one field without
+    /// clearing the others.
+    AnnotationStateAt {
+        page: PageId,
+        index: usize,
+        reply: Reply<Option<arc_pdf_core::AnnotationState>>,
     },
     /// Read an annotation's editable snapshot (ink points in page top-left
     /// coordinates) for live drag previews.

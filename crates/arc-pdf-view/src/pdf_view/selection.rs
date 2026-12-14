@@ -3,7 +3,7 @@
 //! reversible document command.
 
 use super::PdfView;
-use crate::tool_state::ToolKind;
+use crate::tool_state::{ToolKind, WorkMode};
 use arc_pdf_core::{MarkupStyle, PageId, TextSelection, Vec2};
 use gpui::prelude::*;
 use gpui::{Bounds, Context, Point, Pixels, point, px, size};
@@ -163,7 +163,10 @@ impl PdfView {
         // Read mode: hit-test annotations synchronously from the cached
         // snapshots so both the cursor and the dashed outline react on the
         // first move (mirrors `ReadToolController.handleMouseMoved`).
-        let in_read_mode = self.tool_state.tool() == ToolKind::Read;
+        // In Edit mode the selection tool uses the editable-element hover
+        // overlay instead of the read-mode annotation hover; do not paint both.
+        let in_read_mode = self.tool_state.tool() == ToolKind::Read
+            && self.tool_state.mode() != WorkMode::Edit;
         if in_read_mode {
             let page_id = PageId(point.page as u32);
             let hover = self.read_annotation_at(page_id, Vec2::new(point.x, point.y));

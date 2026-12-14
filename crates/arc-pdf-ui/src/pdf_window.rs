@@ -6,8 +6,10 @@
 mod annotation_panel;
 mod history;
 mod image_edit;
+mod inspector_panel;
 mod text_format_panel;
 mod tools;
+mod vector_edit;
 
 use arc_pdf_core::{
     AnnotationEdit, AnnotationKind, AnnotationState, GlyphInfo, MarkupStyle, MarkupSubtype,
@@ -100,6 +102,7 @@ use crate::markup_toolbar::{
 use crate::text_markup_panel::{LookupRequested, MarkupRequested, TextMarkupPanel, TranslateRequested};
 use crate::chrome::observe_frame;
 use crate::window_state::WindowFrameKey;
+use arc_pdf_engine::{ObjectMatrix, PageElementKind, ParagraphSnapshot};
 use arc_pdf_view::{
     AnnotationEdited, AnnotationPanelRequested, AnnotationSelected, EditActionRequested, EditPhase,
     FillSignActionRequested, InkDragCommitted, NavigationPanelState, PageFlightSource,
@@ -305,6 +308,22 @@ struct PaneAnimation {
 }
 const PANE_ANIM_DURATION: Duration = Duration::from_millis(180);
 
+/// Which format panel the right inspector currently hosts. Mirrors macOS
+/// `PDFInspectorPanelController.currentPanelType`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum InspectorPanel {
+    Text,
+    Image,
+    Vector,
+    Link,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LinkMode {
+    Page,
+    Web,
+}
+
 pub struct PdfWindow {
     path: PathBuf,
     sidebar_open: bool,
@@ -317,6 +336,17 @@ pub struct PdfWindow {
     /// Animated width; 0 while collapsed, `inspector_width` while expanded.
     inspector_visible_width: Pixels,
     inspector_open: bool,
+    /// Current format panel type and its greyed-out state. macOS keeps the
+    /// split open when a session ends and only greys the panel out.
+    inspector_panel: Option<InspectorPanel>,
+    inspector_dimmed: bool,
+    /// Image Format panel working values and aspect-ratio lock.
+    image_width: f32,
+    image_height: f32,
+    image_aspect_locked: bool,
+    /// Link Format panel mode/page state.
+    link_mode: LinkMode,
+    link_page: usize,
     /// Mirrors ArcPDFKit `Document.isPagesViewActive`: page organizer owns the
     /// document surface while open. It is a panel, not a `WorkMode` case.
     pages_view_active: bool,
@@ -374,6 +404,16 @@ pub struct PdfWindow {
     marked_text: Option<String>,
     /// Created image objects, keyed by page/index, for transform/delete undo.
     image_objects: HashMap<(arc_pdf_core::PageId, usize), arc_pdf_engine::ImageEdit>,
+    /// Matrices of existing PDF image objects discovered by the Edit detector.
+    page_images: HashMap<(arc_pdf_core::PageId, usize), ObjectMatrix>,
+    /// Matrices of existing PDF path objects; only the selection tool edits
+    /// these, matching macOS `VectorGraphicEditSession`.
+    page_vectors: HashMap<(arc_pdf_core::PageId, usize), ObjectMatrix>,
+    selected_vector: Option<(arc_pdf_core::PageId, usize)>,
+    vector_drag: Option<(Vec2, ObjectMatrix)>,
+    /// Final matrix from a drag, committed once on mouse-up.
+    image_pending: Option<((arc_pdf_core::PageId, usize), ObjectMatrix)>,
+    vector_pending: Option<((arc_pdf_core::PageId, usize), ObjectMatrix)>,
     /// Currently selected image object and its in-flight drag snapshot.
     selected_image: Option<(arc_pdf_core::PageId, usize)>,
     image_drag: Option<(Vec2, arc_pdf_engine::ObjectMatrix)>,
@@ -383,6 +423,8 @@ pub struct PdfWindow {
     link_panel_open: bool,
     /// Page and point captured when the Link URL panel was opened.
     pending_link: Option<(arc_pdf_core::PageId, Vec2)>,
+    /// Existing link annotation being edited instead of created.
+    pending_link_state: Option<arc_pdf_core::AnnotationState>,
     /// Anchored panel shown after a text selection gesture completes.
     markup_panel: Entity<TextMarkupPanel>,
     /// Markup work-mode toolbar; only visible in `WorkMode::Markup`.
@@ -555,53 +597,108 @@ impl PdfWindow {
         .detach();
         cx.subscribe(&reader, |this, _, event: &EditActionRequested, cx| {
             if event.phase == EditPhase::Up {
+                this.commit_image_drag(cx);
+                this.commit_vector_drag(cx);
                 this.image_drag = None;
+                this.vector_drag = None;
                 return;
             }
             if event.phase == EditPhase::Move {
                 this.move_image(event, cx);
+                this.move_vector(event, cx);
                 return;
             }
+            let page = arc_pdf_core::PageId(event.page as u32);
+            let point = Vec2::new(event.x, event.y);
+            let index = event.element.as_ref().map(|element| element.index);
+            let kind = event.element.as_ref().map(|element| element.kind.clone());
             match event.tool {
+                ToolKind::Read => match kind {
+                    Some(PageElementKind::Paragraph(paragraph)) => {
+                        this.open_text_edit_for_paragraph(paragraph, point, cx);
+                    }
+                    Some(PageElementKind::Image { matrix }) => {
+                        if let Some(index) = index {
+                            this.select_page_image(page, index, matrix, point, cx);
+                        }
+                    }
+                    Some(PageElementKind::Vector { matrix, .. }) => {
+                        if let Some(index) = index {
+                            this.select_page_vector(page, index, matrix, point, cx);
+                        }
+                    }
+                    Some(PageElementKind::Link { .. }) => {
+                        if let Some(index) = index {
+                            this.begin_link_edit_existing(event, index, cx);
+                        } else {
+                            this.begin_link_edit(event, cx);
+                        }
+                    }
+                    None => {
+                        // macOS EditController: an outside click ends the
+                        // session and greys the format panel out, but never
+                        // collapses the inspector split.
+                        this.end_text_session(cx);
+                        this.gray_inspector_panel(cx);
+                    }
+                },
                 ToolKind::Text => {
-                    let page = arc_pdf_core::PageId(event.page as u32);
-                    let point = Vec2::new(event.x, event.y);
+                    if let Some(PageElementKind::Paragraph(paragraph)) = kind {
+                        this.open_text_edit_for_paragraph(paragraph, point, cx);
+                        return;
+                    }
+                    if kind.is_some() {
+                        // Non-paragraph elements are treated as blank space in
+                        // Text mode, matching Swift's `default: createNewElement`.
+                        this.begin_new_text(page, point, cx);
+                        return;
+                    }
+                    // Cache not warm yet: allow the paragraph detector one
+                    // last synchronous-equivalent actor hit before creating.
                     let actor = this.actor.clone();
                     let weak = cx.entity().downgrade();
                     cx.spawn(async move |_, cx| {
                         let Ok(Ok(Some(paragraph))) = actor.paragraph_at(page, point).await else {
+                            if let Some(this) = weak.upgrade() {
+                                cx.update_entity(&this, |window: &mut Self, cx| {
+                                    window.begin_new_text(page, point, cx);
+                                });
+                            }
                             return;
                         };
-                        // Mirror Swift `ParagraphDataModel.getCursorIndex(at:)`:
-                        // resolve the caret from the paragraph's own glyph boxes
-                        // (left/right half of the hit box), then lift it to the
-                        // page-wide index space used by `text_session`.
-                        let local = arc_pdf_engine::paragraph_caret_at(&paragraph, point);
-                        let caret = (paragraph.start + local).min(paragraph.end);
                         if let Some(this) = weak.upgrade() {
                             cx.update_entity(&this, |window: &mut Self, cx| {
-                                window.text_caret = caret;
-                                window.reader.update(cx, |reader, cx| {
-                                    reader.begin_text_edit_frame(&paragraph, caret, cx);
-                                });
-                                window.begin_text_edit(cx);
+                                window.open_text_edit_for_paragraph(paragraph, point, cx);
                             });
                         }
                     })
                     .detach();
                 }
                 ToolKind::Image => {
-                    if let Some(key) = this.image_at(event) {
-                        this.selected_image = Some(key);
-                        if let Some(edit) = this.image_objects.get(&key) {
-                            this.image_drag = Some((Vec2::new(event.x, event.y), edit.matrix));
+                    if let (Some(index), Some(PageElementKind::Image { matrix })) = (index, kind) {
+                        this.select_page_image(page, index, matrix, point, cx);
+                    } else if let Some(key) = this.image_at(event) {
+                        let matrix = this
+                            .image_objects
+                            .get(&key)
+                            .map(|edit| edit.matrix)
+                            .or_else(|| this.page_images.get(&key).copied());
+                        if let Some(matrix) = matrix {
+                            this.select_page_image(key.0, key.1, matrix, point, cx);
+                        } else {
+                            this.begin_image_edit(event, cx);
                         }
-                        cx.notify();
                     } else {
                         this.begin_image_edit(event, cx);
                     }
                 }
-                ToolKind::Link => this.begin_link_edit(event, cx),
+                ToolKind::Link => {
+                    if let (Some(index), Some(PageElementKind::Link { .. })) = (index, kind) {
+                        this.begin_link_edit_existing(event, index, cx);
+                    } else {
+                        this.begin_link_edit(event, cx);
+                    }
+                }
                 _ => {}
             }
         })
@@ -620,10 +717,24 @@ impl PdfWindow {
         .detach();
         cx.subscribe(&edit_toolbar, |this, _, event: &EditToolSelected, cx| {
             let kind = match event.0 {
+                EditTool::Select => ToolKind::Read,
                 EditTool::Text => ToolKind::Text,
                 EditTool::Image => ToolKind::Image,
                 EditTool::Link => ToolKind::Link,
             };
+            // Swift `endActiveSession()` before changing creation mode.
+            this.selected_image = None;
+            this.selected_vector = None;
+            this.image_drag = None;
+            this.image_pending = None;
+            this.vector_drag = None;
+            this.vector_pending = None;
+            match event.0 {
+                EditTool::Select => this.gray_inspector_panel(cx),
+                EditTool::Text => this.show_inspector_panel(InspectorPanel::Text, cx),
+                EditTool::Image => this.show_inspector_panel(InspectorPanel::Image, cx),
+                EditTool::Link => this.show_inspector_panel(InspectorPanel::Link, cx),
+            }
             this.switch_tool(WorkMode::Edit, kind, cx);
         })
         .detach();
@@ -770,6 +881,13 @@ impl PdfWindow {
             inspector_anim: None,
             inspector_visible_width: px(0.),
             inspector_open: false,
+            inspector_panel: None,
+            inspector_dimmed: false,
+            image_width: 0.0,
+            image_height: 0.0,
+            image_aspect_locked: false,
+            link_mode: LinkMode::Web,
+            link_page: 0,
             pages_view_active: false,
             pages_closing: false,
             page_selection: PageSelection::new(),
@@ -807,11 +925,18 @@ impl PdfWindow {
             text_format: TextFormatState::default(),
             marked_text: None,
             image_objects: HashMap::new(),
+            page_images: HashMap::new(),
+            page_vectors: HashMap::new(),
+            selected_vector: None,
+            vector_drag: None,
+            image_pending: None,
+            vector_pending: None,
             selected_image: None,
             image_drag: None,
             link_url: String::new(),
             link_panel_open: false,
             pending_link: None,
+            pending_link_state: None,
             markup_panel,
             markup_toolbar,
             markup_style: None,
@@ -1084,6 +1209,12 @@ impl PdfWindow {
         self.cancel_link_edit(cx);
         self.selected_image = None;
         self.image_drag = None;
+        self.image_pending = None;
+        self.selected_vector = None;
+        self.vector_drag = None;
+        self.vector_pending = None;
+        self.edit_toolbar
+            .update(cx, |toolbar, cx| toolbar.reset_to_select(cx));
         self.reader
             .update(cx, |reader, cx| reader.clear_text_edit_frame(cx));
         // Cancel any pending text session slot on the actor first so a draft
@@ -1107,13 +1238,27 @@ impl PdfWindow {
         self.switch_tool(WorkMode::Read, ToolKind::Read, cx);
     }
 
+    /// Open an existing paragraph at the clicked character, mirroring Swift
+    /// `TextEditSession(document:pageView:paragraph:clickPoint:)`.
+    fn open_text_edit_for_paragraph(
+        &mut self,
+        paragraph: ParagraphSnapshot,
+        point: Vec2,
+        cx: &mut Context<Self>,
+    ) {
+        let local = arc_pdf_engine::paragraph_caret_at(&paragraph, point);
+        let caret = (paragraph.start + local).min(paragraph.end);
+        self.text_caret = caret;
+        self.reader.update(cx, |reader, cx| {
+            reader.begin_text_edit_frame(&paragraph, caret, cx);
+        });
+        self.begin_text_edit(cx);
+    }
+
     /// Begin a text-edit session on the current page. The text model is
     /// fetched on the actor (never synchronously on the UI thread) and used
     /// as the immutable baseline for the session.
     pub fn begin_text_edit(&mut self, cx: &mut Context<Self>) {
-        if self.text_session.is_some() || self.text_session_id.is_some() {
-            return;
-        }
         let page = self.reader.read(cx).current_page();
         let actor = self.actor.clone();
         let this = cx.entity().downgrade();
@@ -1121,9 +1266,24 @@ impl PdfWindow {
             let Ok(Ok(before)) = actor.extract_text(arc_pdf_core::PageId(page as u32)).await else {
                 return;
             };
-            if before.characters.is_empty() {
-                return;
+            if let Some(this) = this.upgrade() {
+                cx.update_entity(&this, |window: &mut Self, cx| {
+                    window.begin_text_edit_with_model(before, cx);
+                });
             }
+        })
+        .detach();
+    }
+
+    /// Install a text session from an already fetched model. Used both by the
+    /// existing-paragraph path and by the empty `TextCreateSession` path.
+    fn begin_text_edit_with_model(&mut self, before: arc_pdf_core::TextModel, cx: &mut Context<Self>) {
+        if self.text_session.is_some() || self.text_session_id.is_some() {
+            return;
+        }
+        let actor = self.actor.clone();
+        let this = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
             let Ok(Ok(id)) = actor
                 .begin_session(arc_pdf_runtime::EditCommand::EditText(Box::new(
                     arc_pdf_runtime::TextEdit {
@@ -1141,7 +1301,41 @@ impl PdfWindow {
                     window.text_session_id = Some(id);
                     // macOS TextEditSession.showFormatPanelOnStart: open the
                     // inspector only once a text session actually exists.
-                    window.set_inspector_open(true, cx);
+                    window.show_inspector_panel(InspectorPanel::Text, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Swift `TextCreateSession`: clicking blank space in Text mode creates an
+    /// empty text box at the click point and opens it for typing.
+    fn begin_new_text(&mut self, page: arc_pdf_core::PageId, point: Vec2, cx: &mut Context<Self>) {
+        let actor = self.actor.clone();
+        let this = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok((_index, before))) = actor.create_text(page, point, 12.0).await else {
+                return;
+            };
+            if let Some(this) = this.upgrade() {
+                cx.update_entity(&this, |window: &mut Self, cx| {
+                    if window.text_session.is_some() || window.text_session_id.is_some() {
+                        return;
+                    }
+                    let caret = before.characters.len();
+                    let paragraph = ParagraphSnapshot {
+                        page,
+                        start: caret,
+                        end: caret,
+                        rect: Rect::new(point.x, point.y, 0.0, 16.0),
+                        char_rects: Vec::new(),
+                        text: String::new(),
+                    };
+                    window.text_caret = caret;
+                    window.reader.update(cx, |reader, cx| {
+                        reader.begin_text_edit_frame(&paragraph, caret, cx);
+                    });
+                    window.begin_text_edit_with_model(before, cx);
                 });
             }
         })
@@ -1346,9 +1540,9 @@ impl PdfWindow {
             .detach();
         }
         if had_session {
-            // macOS TextEditSession.hideFormatPanel: close the inspector when
-            // the session ends (Enter/Esc/click outside).
-            self.set_inspector_open(false, cx);
+            // macOS TextEditSession.hideFormatPanel: grey the panel out but
+            // leave the inspector split open. Leaving Edit collapses it.
+            self.gray_inspector_panel(cx);
         }
     }
 
@@ -1359,6 +1553,7 @@ impl PdfWindow {
         self.close_annotation_panel(cx);
         // macOS EditController.deactivate(): leaving Edit hides the format panel.
         if mode != WorkMode::Edit {
+            self.clear_inspector_panel(cx);
             self.set_inspector_open(false, cx);
         }
         let reader = self.reader.clone();
@@ -1411,6 +1606,12 @@ impl PdfWindow {
 
     fn set_read_tool(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
         self.close_tools_popover(cx);
+        self.edit_toolbar
+            .update(cx, |toolbar, cx| toolbar.reset_to_select(cx));
+        self.selected_image = None;
+        self.selected_vector = None;
+        self.image_pending = None;
+        self.vector_pending = None;
         self.switch_tool(WorkMode::Read, ToolKind::Read, cx);
     }
 
@@ -1422,6 +1623,7 @@ impl PdfWindow {
         }
         let selected = self.edit_toolbar.read(cx).selected();
         let tool = match selected {
+            EditTool::Select => ToolKind::Read,
             EditTool::Text => ToolKind::Text,
             EditTool::Image => ToolKind::Image,
             EditTool::Link => ToolKind::Link,
@@ -2425,6 +2627,34 @@ impl PdfWindow {
 
     /// Open or close the right inspector with the same ease-out slide used by
     /// the left sidebar (macOS `showInspectorPanel` / `hideInspectorPanel`).
+    /// macOS `showPanel(type:context:)` + `showInspectorPanel()`: opening a
+    /// different type rebuilds the panel; the same type simply refreshes it.
+    fn show_inspector_panel(&mut self, panel: InspectorPanel, cx: &mut Context<Self>) {
+        self.inspector_panel = Some(panel);
+        self.inspector_dimmed = false;
+        self.set_inspector_open(true, cx);
+        cx.notify();
+    }
+
+    /// macOS `hideFormatPanel` on session end: keep the split and the panel
+    /// type, but grey the contents out until another element is selected.
+    fn gray_inspector_panel(&mut self, cx: &mut Context<Self>) {
+        if self.inspector_panel.is_some() && !self.inspector_dimmed {
+            self.inspector_dimmed = true;
+            cx.notify();
+        }
+    }
+
+    /// macOS `hidePanel` on leaving Edit: clear content, leaving the split to
+    /// `set_inspector_open(false)`.
+    fn clear_inspector_panel(&mut self, cx: &mut Context<Self>) {
+        if self.inspector_panel.is_some() || self.inspector_dimmed {
+            self.inspector_panel = None;
+            self.inspector_dimmed = false;
+            cx.notify();
+        }
+    }
+
     fn set_inspector_open(&mut self, open: bool, cx: &mut Context<Self>) {
         if self.inspector_open == open {
             return;
@@ -2552,9 +2782,8 @@ impl PdfWindow {
                 hsla(0.0, 0.0, 0.13, 0.96)
             })
             .child(
-                if drag == PaneDrag::Inspector && self.text_session.is_some() {
-                    // In Edit mode the inspector hosts the text format panel.
-                    self.render_text_format_panel(dark, cx)
+                if let (PaneDrag::Inspector, Some(panel)) = (drag, self.inspector_panel) {
+                    self.render_inspector_panel(panel, self.inspector_dimmed, dark, cx)
                 } else {
                     div()
                         .p(px(12.))
@@ -3684,10 +3913,8 @@ impl Render for PdfWindow {
                             // Text editing is now driven by the right-side
                             // TextFormatPanel; the old floating debug overlay
                             // (text_edit_panel) is intentionally not mounted.
-                            .children(self.link_edit_panel())
                             .children(self.fillsign_draft_panel())
                             .children(self.form_field_panel())
-                            .children(self.image_edit_panel(cx))
                             .child(self.markup_panel.clone())
                             .when(self.annotation_panel.is_some(), |d| {
                                 d.child(deferred(
