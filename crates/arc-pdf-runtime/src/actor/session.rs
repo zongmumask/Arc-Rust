@@ -6,10 +6,11 @@
 
 use arc_pdf_engine::{
     annotation_state_at, apply_watermark, create_annotation, create_fill_sign, create_image,
-    create_text_markup, current_document, delete_page, insert_page, remove_annotation,
-    remove_object, remove_text_markup, remove_watermark, reorder_object, reorder_pages,
-    move_ink_annotation, set_page_rotation, transform_object, update_annotation, Command,
-    CommitPayload, EngineError, PdfSession, Result, TextEditSnapshot,
+    create_text_markup, current_document, delete_page, delete_pages, export_pages,
+    insert_blank_page, insert_page, insert_pages_from_bytes, move_ink_annotation,
+    remove_annotation, remove_object, remove_text_markup, remove_watermark, reorder_object,
+    reorder_pages, set_page_rotation, transform_object, update_annotation, Command, CommitPayload,
+    EngineError, PdfSession, Result, TextEditSnapshot,
 };
 
 use super::edit::{EditCommand, MarkupEdit};
@@ -637,6 +638,122 @@ pub fn move_page_commands(
     )
 }
 
+/// Undo of a page insertion. The affected pages are exported first so redo
+/// re-imports their current state, even if they were edited after insertion.
+#[derive(Debug)]
+struct DeletePagesCommand {
+    index: usize,
+    count: usize,
+}
+
+impl Command for DeletePagesCommand {
+    fn label(&self) -> &'static str {
+        "pages.deletePages"
+    }
+
+    fn execute(&self) -> Result<Box<dyn Command>> {
+        let document = current_document()?;
+        let indices: Vec<usize> = (self.index..self.index + self.count).collect();
+        let data = export_pages(&document, &indices)?;
+        delete_pages(&document, self.index, self.count)?;
+        Ok(Box::new(InsertPagesCommand {
+            index: self.index,
+            data,
+            count: self.count,
+        }))
+    }
+
+    fn touches_content(&self) -> bool {
+        true
+    }
+}
+
+/// Redo of a page insertion (blank, appended or pasted). Re-imports the
+/// single in-memory PDF captured by the matching `DeletePagesCommand`.
+#[derive(Debug)]
+struct InsertPagesCommand {
+    index: usize,
+    data: Vec<u8>,
+    count: usize,
+}
+
+impl Command for InsertPagesCommand {
+    fn label(&self) -> &'static str {
+        "pages.insertPages"
+    }
+
+    fn execute(&self) -> Result<Box<dyn Command>> {
+        let document = current_document()?;
+        insert_pages_from_bytes(&document, &self.data, self.index, self.count)?;
+        Ok(Box::new(DeletePagesCommand {
+            index: self.index,
+            count: self.count,
+        }))
+    }
+
+    fn touches_content(&self) -> bool {
+        true
+    }
+}
+
+/// Initial redo entry for a newly inserted blank page. After the first undo,
+/// the history prefers the freshly exported `InsertPagesCommand` instead.
+#[derive(Debug)]
+struct InsertBlankPageCommand {
+    index: usize,
+    width: f32,
+    height: f32,
+}
+
+impl Command for InsertBlankPageCommand {
+    fn label(&self) -> &'static str {
+        "pages.insertBlankPage"
+    }
+
+    fn execute(&self) -> Result<Box<dyn Command>> {
+        let document = current_document()?;
+        insert_blank_page(&document, self.index, self.width, self.height)?;
+        Ok(Box::new(DeletePagesCommand {
+            index: self.index,
+            count: 1,
+        }))
+    }
+
+    fn touches_content(&self) -> bool {
+        true
+    }
+}
+
+pub fn insert_blank_page_commands(
+    index: usize,
+    width: f32,
+    height: f32,
+) -> (Box<dyn Command>, Box<dyn Command>) {
+    (
+        Box::new(DeletePagesCommand { index, count: 1 }),
+        Box::new(InsertBlankPageCommand {
+            index,
+            width,
+            height,
+        }),
+    )
+}
+
+pub fn insert_pages_commands(
+    index: usize,
+    data: Vec<u8>,
+    count: usize,
+) -> (Box<dyn Command>, Box<dyn Command>) {
+    (
+        Box::new(DeletePagesCommand { index, count }),
+        Box::new(InsertPagesCommand {
+            index,
+            data,
+            count,
+        }),
+    )
+}
+
 /// Build the symmetric undo/redo pair from one edit snapshot.
 pub fn commands_for(command: &EditCommand) -> (Box<dyn Command>, Box<dyn Command>) {
     match command {
@@ -715,6 +832,36 @@ mod tests {
             },
             quads: vec![Rect::new(72.0, 640.0, 120.0, 14.0)],
         }
+    }
+
+    #[test]
+    fn page_insert_undo_redo_restores_page_count() {
+        let runtime = PdfiumRuntime::init();
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/smoke.pdf");
+        let document = runtime.open_document(&fixture).expect("open fixture");
+        let baseline = document.page_count();
+
+        let (undo, redo) = insert_blank_page_commands(baseline, 240.0, 360.0);
+        with_current_document(&document, || {
+            redo.execute().expect("insert blank page");
+            assert_eq!(document.page_count(), baseline + 1);
+            let replay = undo.execute().expect("undo blank insert");
+            assert_eq!(document.page_count(), baseline);
+            replay.execute().expect("redo blank insert");
+            assert_eq!(document.page_count(), baseline + 1);
+        });
+
+        let backup = arc_pdf_engine::export_pages(&document, &[0]).expect("export page");
+        let (undo, redo) = insert_pages_commands(baseline + 1, backup, 1);
+        with_current_document(&document, || {
+            redo.execute().expect("insert exported page");
+            assert_eq!(document.page_count(), baseline + 2);
+            let replay = undo.execute().expect("undo exported insert");
+            assert_eq!(document.page_count(), baseline + 1);
+            replay.execute().expect("redo exported insert");
+            assert_eq!(document.page_count(), baseline + 2);
+        });
     }
 
     #[test]

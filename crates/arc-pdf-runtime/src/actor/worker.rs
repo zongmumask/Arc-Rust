@@ -6,21 +6,21 @@
 
 use super::edit::EditSnapshot;
 use super::guard::RenderGuard;
-use super::message::{LayerSnapshot, Request};
+use super::message::{LayerSnapshot, PagesSnapshot, Request};
 use super::session::{
     annotation_commands, annotation_removal_commands, commands_for, delete_page_commands,
-    fillsign_commands, image_commands, markup_commands, move_page_commands,
-    object_matrix_commands, reorder_commands, rotate_page_commands, MoveInkCommand,
-    UpdateAnnotationCommand, WatermarkSession,
+    fillsign_commands, image_commands, insert_blank_page_commands, insert_pages_commands,
+    markup_commands, move_page_commands, object_matrix_commands, reorder_commands,
+    rotate_page_commands, MoveInkCommand, UpdateAnnotationCommand, WatermarkSession,
 };
 use super::types::{ActorError, DocumentInfo, SaveReport, UndoStatus};
 use crate::pdfium_gate::PdfiumGate;
 use arc_pdf_core::{PageId, TextSelection};
 use arc_pdf_engine::{
-    annotation_edit_at, annotation_state_at, create_annotation, create_fill_sign, create_image,
-    create_text, create_text_markup, delete_page, move_ink_annotation, move_page, object_matrix,
-    paragraph_at,
-    remove_annotation, remove_object, reorder_object, rotate_page, transform_object,
+    annotation_edit_at, annotation_state_at, append_pages_from_path, create_annotation,
+    create_fill_sign, create_image, create_text, create_text_markup, delete_page, export_pages,
+    insert_blank_page, insert_pages_from_bytes, move_ink_annotation, move_page, object_matrix,
+    paragraph_at, remove_annotation, remove_object, reorder_object, rotate_page, transform_object,
     update_annotation, Document, DocumentEditor, PendingSession,
 };
 use futures::StreamExt;
@@ -66,6 +66,17 @@ fn document_info(doc: &Document) -> DocumentInfo {
         page_count,
         page_sizes,
         generation: arc_pdf_core::ContentGeneration::default(),
+    }
+}
+
+/// Send-safe page/generation snapshot returned by the page-structure requests.
+fn pages_snapshot_of(editor: &DocumentEditor) -> PagesSnapshot {
+    PagesSnapshot {
+        page_count: editor.document().page_count(),
+        generation: editor.generation(),
+        content_generation: editor.content_generation(),
+        can_undo: editor.can_undo(),
+        can_redo: editor.can_redo(),
     }
 }
 
@@ -415,6 +426,71 @@ fn handle(
                     editor.register_undo(undo, redo);
                     editor.mark_structure_dirty();
                     Ok(true)
+                });
+            let _ = reply.send(result);
+        }
+        Request::InsertBlankPage {
+            index,
+            width,
+            height,
+            reply,
+        } => {
+            let result = editor
+                .as_mut()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    insert_blank_page(editor.document(), index, width, height)
+                        .map_err(|error| ActorError::Engine(error.to_string()))?;
+                    let (undo, redo) = insert_blank_page_commands(index, width, height);
+                    editor.register_undo(undo, redo);
+                    editor.mark_structure_dirty();
+                    Ok(pages_snapshot_of(editor))
+                });
+            let _ = reply.send(result);
+        }
+        Request::AppendPages { path, index, reply } => {
+            let result = editor
+                .as_mut()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    let inserted = append_pages_from_path(editor.document(), &path, index)
+                        .map_err(|error| ActorError::Engine(error.to_string()))?;
+                    let indices: Vec<usize> = (index..index + inserted).collect();
+                    let data = export_pages(editor.document(), &indices)
+                        .map_err(|error| ActorError::Engine(error.to_string()))?;
+                    let (undo, redo) = insert_pages_commands(index, data, inserted);
+                    editor.register_undo(undo, redo);
+                    editor.mark_structure_dirty();
+                    Ok((inserted, pages_snapshot_of(editor)))
+                });
+            let _ = reply.send(result);
+        }
+        Request::ExportPages { indices, reply } => {
+            let result = editor
+                .as_ref()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    export_pages(editor.document(), &indices)
+                        .map_err(|error| ActorError::Engine(error.to_string()))
+                });
+            let _ = reply.send(result);
+        }
+        Request::InsertPagesFromBytes {
+            data,
+            index,
+            expected_count,
+            reply,
+        } => {
+            let result = editor
+                .as_mut()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    insert_pages_from_bytes(editor.document(), &data, index, expected_count)
+                        .map_err(|error| ActorError::Engine(error.to_string()))?;
+                    let (undo, redo) = insert_pages_commands(index, data, expected_count);
+                    editor.register_undo(undo, redo);
+                    editor.mark_structure_dirty();
+                    Ok(pages_snapshot_of(editor))
                 });
             let _ = reply.send(result);
         }
