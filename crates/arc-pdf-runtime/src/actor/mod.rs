@@ -244,6 +244,68 @@ impl PdfiumActor {
         receiver
     }
 
+    /// Insert a blank page at `index` with `width`/`height` in PDF points.
+    pub fn insert_blank_page(
+        &self,
+        index: usize,
+        width: f32,
+        height: f32,
+    ) -> oneshot::Receiver<Result<message::PagesSnapshot, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::InsertBlankPage {
+            index,
+            width,
+            height,
+            reply,
+        });
+        receiver
+    }
+
+    /// Import all pages of `path` at `index`. The reply carries the inserted
+    /// count together with the fresh page/generation snapshot.
+    pub fn append_pages(
+        &self,
+        path: impl AsRef<Path>,
+        index: usize,
+    ) -> oneshot::Receiver<Result<(usize, message::PagesSnapshot), ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::AppendPages {
+            path: path.as_ref().to_path_buf(),
+            index,
+            reply,
+        });
+        receiver
+    }
+
+    /// Export selected pages as one in-memory PDF. This is read-only and does
+    /// not register an undo command.
+    pub fn export_pages(
+        &self,
+        indices: Vec<usize>,
+    ) -> oneshot::Receiver<Result<Vec<u8>, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::ExportPages { indices, reply });
+        receiver
+    }
+
+    /// Insert pages from a clipboard/backup PDF at `index`, validating that
+    /// exactly `expected_count` pages were imported.
+    pub fn insert_pages_from_bytes(
+        &self,
+        data: Vec<u8>,
+        index: usize,
+        expected_count: usize,
+    ) -> oneshot::Receiver<Result<message::PagesSnapshot, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::InsertPagesFromBytes {
+            data,
+            index,
+            expected_count,
+            reply,
+        });
+        receiver
+    }
+
     /// Widget snapshot at a page-view point.
     pub fn form_field_at(
         &self,
@@ -607,6 +669,8 @@ mod tests {
         assert_send::<crate::actor::edit::TextEdit>();
         assert_send::<arc_pdf_core::TextModel>();
         assert_send::<crate::actor::session::WatermarkSession>();
+        assert_send::<super::message::PagesSnapshot>();
+        assert_send::<Vec<u8>>();
     }
 
     #[test]

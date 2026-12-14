@@ -3,7 +3,9 @@
 use super::edit::{EditCommand, EditSnapshot, MarkupEdit};
 use super::guard::RenderGuard;
 use super::types::{ActorError, DocumentInfo, SaveReport, UndoStatus};
-use arc_pdf_core::{AnnotationEdit, AnnotationState, PageId, Rect, TextSelection, Vec2};
+use arc_pdf_core::{
+    AnnotationEdit, AnnotationState, ContentGeneration, PageId, Rect, TextSelection, Vec2,
+};
 use arc_pdf_engine::Raster;
 use futures::channel::oneshot;
 use std::path::PathBuf;
@@ -16,6 +18,17 @@ pub struct LayerSnapshot {
     pub name: String,
     pub visible: bool,
     pub active: bool,
+}
+
+/// Send-safe snapshot returned after a page-structure edit. Carries the fresh
+/// generation so the UI can invalidate queued renders and reload the pages.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PagesSnapshot {
+    pub page_count: usize,
+    pub generation: u64,
+    pub content_generation: ContentGeneration,
+    pub can_undo: bool,
+    pub can_redo: bool,
 }
 
 pub enum Request {
@@ -110,6 +123,34 @@ pub enum Request {
         from: usize,
         to: usize,
         reply: Reply<bool>,
+    },
+    /// Insert a blank page of the given PDF-point size at `index`.
+    InsertBlankPage {
+        index: usize,
+        width: f32,
+        height: f32,
+        reply: Reply<PagesSnapshot>,
+    },
+    /// Import every page of `path` at `index`; the reply also carries how many
+    /// pages were inserted so the UI can select the new range.
+    AppendPages {
+        path: PathBuf,
+        index: usize,
+        reply: Reply<(usize, PagesSnapshot)>,
+    },
+    /// Export the selected pages as one in-memory PDF. Read-only, so no undo
+    /// command is registered.
+    ExportPages {
+        indices: Vec<usize>,
+        reply: Reply<Vec<u8>>,
+    },
+    /// Insert pages from a clipboard/backup PDF at `index`. `expected_count`
+    /// keeps undo/redo replay symmetric by validating the imported page count.
+    InsertPagesFromBytes {
+        data: Vec<u8>,
+        index: usize,
+        expected_count: usize,
+        reply: Reply<PagesSnapshot>,
     },
     /// Widget under a page-view point, with value and editor rectangle.
     FormFieldAt {

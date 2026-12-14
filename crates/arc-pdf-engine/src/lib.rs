@@ -64,7 +64,9 @@ pub use object_edit::{
 };
 pub use ocr::{OcrRecognizer, OcrText, OcrTextBox, OcrTextSourceKind};
 pub use pages::{
-    delete_page, insert_page, move_page, reorder_pages, rotate_page, set_page_rotation,
+    append_pages_from_path, delete_page, delete_pages, export_pages, insert_blank_page,
+    insert_page, insert_pages_from_bytes, move_page, reorder_pages, rotate_page,
+    set_page_rotation,
 };
 pub use page::{region_background_color, Page};
 pub use page_element::{element_at, extract_page_elements, PageElement, PageElementKind};

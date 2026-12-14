@@ -359,6 +359,12 @@ pub struct PdfWindow {
     pages_overlay_width: Pixels,
     pages_viewport_height: Pixels,
     pages_more_open: bool,
+    /// In-app page clipboard (single-page PDF bytes + count), mirroring
+    /// ArcPDFKit `PageClipboard`.
+    page_clipboard: Vec<u8>,
+    page_clipboard_count: usize,
+    /// Active thumbnail drag: (source index, current target index).
+    pages_drag: Option<(usize, usize)>,
     /// Mirrors `toolsPopover?.isShown`: transient launcher, not a work mode.
     tools_popover_open: bool,
     sidebar_width: Pixels,
@@ -898,6 +904,9 @@ impl PdfWindow {
             pages_overlay_width: px(0.),
             pages_viewport_height: px(0.),
             pages_more_open: false,
+            page_clipboard: Vec::new(),
+            page_clipboard_count: 0,
+            pages_drag: None,
             tools_popover_open: false,
             sidebar_width: if sidebar_open { px(sidebar_width_pt) } else { px(0.) },
             inspector_width: px(crate::settings::pdf_inspector_width()),
@@ -1017,6 +1026,25 @@ impl PdfWindow {
 
 
     fn on_save_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pages_view_active {
+            match event.keystroke.key.as_str() {
+                "a" if event.keystroke.modifiers.platform => {
+                    let count = self.reader.read(cx).page_count();
+                    self.page_selection.select_all(count);
+                    cx.notify();
+                    return;
+                }
+                "delete" | "backspace" => {
+                    self.delete_selected_page(cx);
+                    return;
+                }
+                "escape" => {
+                    self.exit_pages_mode_if_needed(cx);
+                    return;
+                }
+                _ => {}
+            }
+        }
         if self
             .annotation_panel
             .as_ref()
@@ -1550,6 +1578,11 @@ impl PdfWindow {
     /// the receipt on the view, commit any active session on the actor, then
     /// activate the new tool and refresh the generation snapshot.
     fn switch_tool(&mut self, mode: WorkMode, tool: ToolKind, cx: &mut Context<Self>) {
+        // macOS `toggleEdit/toggleMarkup/...` all call `exitPagesModeIfNeeded`
+        // before changing work mode.
+        if self.pages_view_active {
+            self.exit_pages_mode_if_needed(cx);
+        }
         self.close_annotation_panel(cx);
         // macOS EditController.deactivate(): leaving Edit hides the format panel.
         if mode != WorkMode::Edit {
@@ -1739,6 +1772,11 @@ impl PdfWindow {
             return;
         }
         self.close_tools_popover(cx);
+        // macOS `togglePages` leaves any active work mode before opening the
+        // page organizer.
+        if self.reader.read(cx).work_mode() != WorkMode::Read {
+            self.switch_tool(WorkMode::Read, ToolKind::Read, cx);
+        }
         // Pages is a workspace-wide overlay in macOS, not a centre-pane panel.
         self.pages_overlay_width = window.viewport_size().width;
         self.pages_viewport_height = window.viewport_size().height - TOOLBAR_HEIGHT;
@@ -1949,18 +1987,11 @@ impl PdfWindow {
             PagesToolbarAction::Rotate => self.rotate_selected_page(cx),
             PagesToolbarAction::Delete => self.delete_selected_page(cx),
             PagesToolbarAction::Exit => self.exit_pages_mode_if_needed(cx),
-            // These delegates exist in `PagesToolbarController`, but the
-            // underlying PageOrganizerModel/PageClipboard/PageExporter have not
-            // been ported yet. Keep the macOS-enabled states and surface the
-            // missing operation instead of silently doing nothing.
-            PagesToolbarAction::Insert
-            | PagesToolbarAction::Append
-            | PagesToolbarAction::Copy
-            | PagesToolbarAction::Paste
-            | PagesToolbarAction::Extract => {
-                self.pages_error = Some(tr("pageOperation.error.notMigrated").into_owned());
-                cx.notify();
-            }
+            PagesToolbarAction::Insert => self.insert_page_after_anchor(cx),
+            PagesToolbarAction::Append => self.append_file_after_anchor(cx),
+            PagesToolbarAction::Copy => self.copy_selected_pages(cx),
+            PagesToolbarAction::Paste => self.paste_pages_after_anchor(cx),
+            PagesToolbarAction::Extract => self.extract_selected_pages(cx),
         }
     }
 
@@ -2160,7 +2191,7 @@ impl PdfWindow {
         let selected_count = self.page_selection.sorted_selected().len();
         // `PageClipboard` has not been ported; Paste therefore matches macOS's
         // disabled state when the clipboard is empty.
-        let has_clipboard = false;
+        let has_clipboard = !self.page_clipboard.is_empty() && self.page_clipboard_count > 0;
         let visible = self.pages_toolbar_visible_collapsible();
         let collapsed = visible < PagesToolbarAction::COLLAPSIBLE.len();
         let pill_bg = if dark { rgb(0x323232) } else { rgb(0xEFEFEF) };
@@ -2249,6 +2280,157 @@ impl PdfWindow {
             .or_else(|| self.page_selection.sorted_selected().first().copied())
     }
 
+    /// macOS uses the first selected index as the insertion anchor, falling
+    /// back to the last page when nothing is selected.
+    fn pages_action_anchor(&self, cx: &mut Context<Self>) -> usize {
+        let count = self.reader.read(cx).page_count();
+        self.page_selection
+            .last_selected()
+            .or_else(|| self.page_selection.sorted_selected().first().copied())
+            .unwrap_or(count.saturating_sub(1))
+            .min(count.saturating_sub(1))
+    }
+
+    fn insert_page_after_anchor(&mut self, cx: &mut Context<Self>) {
+        let anchor = self.pages_action_anchor(cx);
+        let size = self
+            .reader
+            .read(cx)
+            .page_size(anchor)
+            .unwrap_or(arc_pdf_core::Size {
+                width: 595.0,
+                height: 842.0,
+            });
+        let actor = self.actor.clone();
+        Self::spawn_actor_op(
+            cx,
+            async move {
+                matches!(
+                    actor
+                        .insert_blank_page(anchor + 1, size.width, size.height)
+                        .await,
+                    Ok(Ok(_))
+                )
+            },
+            move |window, ok, cx| {
+                if ok {
+                    window.page_selection.select_single(anchor + 1);
+                    window.reload_page_structure(cx);
+                } else {
+                    window.set_pages_error("pageOperation.error.operationFailed", cx);
+                }
+            },
+        );
+    }
+
+    fn append_file_after_anchor(&mut self, cx: &mut Context<Self>) {
+        let prompt = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(tr("pages.filePanelTitle").into_owned().into()),
+            extensions: Some(vec!["pdf".into()]),
+        });
+        let anchor = self.pages_action_anchor(cx);
+        let actor = self.actor.clone();
+        Self::spawn_actor_op(
+            cx,
+            async move {
+                let Ok(Ok(Some(paths))) = prompt.await else {
+                    return false;
+                };
+                let Some(path) = paths.into_iter().next() else {
+                    return false;
+                };
+                matches!(actor.append_pages(path, anchor + 1).await, Ok(Ok(_)))
+            },
+            |window, ok, cx| {
+                if ok {
+                    window.reload_page_structure(cx);
+                } else {
+                    window.set_pages_error("pageOperation.error.operationFailed", cx);
+                }
+            },
+        );
+    }
+
+    fn copy_selected_pages(&mut self, cx: &mut Context<Self>) {
+        let indices = self.page_selection.sorted_selected();
+        if indices.is_empty() {
+            return;
+        }
+        let actor = self.actor.clone();
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let result = actor.export_pages(indices.clone()).await;
+            if let Some(this) = weak.upgrade() {
+                cx.update_entity(&this, |window: &mut Self, cx| match result {
+                    Ok(Ok(bytes)) => {
+                        window.page_clipboard = bytes;
+                        window.page_clipboard_count = indices.len();
+                        cx.notify();
+                    }
+                    _ => window.set_pages_error("pageOperation.error.operationFailed", cx),
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn paste_pages_after_anchor(&mut self, cx: &mut Context<Self>) {
+        if self.page_clipboard.is_empty() || self.page_clipboard_count == 0 {
+            return;
+        }
+        let anchor = self.pages_action_anchor(cx);
+        let data = self.page_clipboard.clone();
+        let count = self.page_clipboard_count;
+        let actor = self.actor.clone();
+        Self::spawn_actor_op(
+            cx,
+            async move {
+                matches!(
+                    actor
+                        .insert_pages_from_bytes(data, anchor + 1, count)
+                        .await,
+                    Ok(Ok(_))
+                )
+            },
+            |window, ok, cx| {
+                if ok {
+                    window.reload_page_structure(cx);
+                } else {
+                    window.set_pages_error("pageOperation.error.operationFailed", cx);
+                }
+            },
+        );
+    }
+
+    fn extract_selected_pages(&mut self, cx: &mut Context<Self>) {
+        let indices = self.page_selection.sorted_selected();
+        if indices.is_empty() {
+            return;
+        }
+        let actor = self.actor.clone();
+        let prompt = cx.prompt_for_new_path(std::path::Path::new("."), Some("pages.pdf"));
+        Self::spawn_actor_op(
+            cx,
+            async move {
+                let Ok(Ok(bytes)) = actor.export_pages(indices).await else {
+                    return false;
+                };
+                let Ok(Ok(Some(path))) = prompt.await else {
+                    return false;
+                };
+                std::fs::write(path, bytes).is_ok()
+            },
+            |window, ok, cx| {
+                if !ok {
+                    window.set_pages_error("pageOperation.error.operationFailed", cx);
+                }
+            },
+        );
+    }
+
     fn set_pages_error(&mut self, key: &'static str, cx: &mut Context<Self>) {
         self.pages_error = Some(tr(key).into_owned());
         cx.notify();
@@ -2297,13 +2479,20 @@ impl PdfWindow {
     }
 
     fn rotate_selected_page(&mut self, cx: &mut Context<Self>) {
-        let Some(index) = self.selected_page_index() else {
+        let indices = self.page_selection.sorted_selected();
+        if indices.is_empty() {
             return;
-        };
+        }
         let actor = self.actor.clone();
         Self::spawn_actor_op(
             cx,
-            async move { matches!(actor.rotate_page(index).await, Ok(Ok(true))) },
+            async move {
+                let mut ok = false;
+                for index in indices {
+                    ok |= matches!(actor.rotate_page(index).await, Ok(Ok(true)));
+                }
+                ok
+            },
             |window, ok, cx| {
                 if ok {
                     window.reload_page_structure(cx);
@@ -2315,17 +2504,22 @@ impl PdfWindow {
     }
 
     fn delete_selected_page(&mut self, cx: &mut Context<Self>) {
-        let Some(index) = self.selected_page_index() else {
-            return;
-        };
-        if self.reader.read(cx).page_count() <= 1 {
+        let indices = self.page_selection.sorted_selected();
+        let count = self.reader.read(cx).page_count();
+        if indices.is_empty() || count <= indices.len() {
             self.set_pages_error("pageOperation.error.cannotDeleteAllPages", cx);
             return;
         }
         let actor = self.actor.clone();
         Self::spawn_actor_op(
             cx,
-            async move { matches!(actor.delete_page(index).await, Ok(Ok(true))) },
+            async move {
+                let mut ok = false;
+                for index in indices.into_iter().rev() {
+                    ok |= matches!(actor.delete_page(index).await, Ok(Ok(true)));
+                }
+                ok
+            },
             |window, ok, cx| {
                 if ok {
                     window.reload_page_structure(cx);
@@ -2336,9 +2530,44 @@ impl PdfWindow {
         );
     }
 
-    /// Kept for the upcoming drag-reorder path; PagesToolbarController itself
-    /// has no move-left/right buttons, so it is not reachable from the toolbar.
-    #[allow(dead_code)]
+    fn begin_page_drag(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.pages_drag = Some((index, index));
+        cx.notify();
+    }
+
+    fn update_page_drag_target(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some((source, current)) = self.pages_drag else {
+            return;
+        };
+        if current != index {
+            self.pages_drag = Some((source, index));
+            cx.notify();
+        }
+    }
+
+    fn commit_page_drag(&mut self, cx: &mut Context<Self>) {
+        let Some((from, to)) = self.pages_drag.take() else {
+            return;
+        };
+        cx.notify();
+        if from == to {
+            return;
+        }
+        let actor = self.actor.clone();
+        Self::spawn_actor_op(
+            cx,
+            async move { matches!(actor.move_page(from, to).await, Ok(Ok(true))) },
+            move |window, ok, cx| {
+                if ok {
+                    window.page_selection.select_single(to);
+                    window.reload_page_structure(cx);
+                } else {
+                    window.set_pages_error("pageOperation.error.operationFailed", cx);
+                }
+            },
+        );
+    }
+
     fn move_selected_page(&mut self, delta: isize, cx: &mut Context<Self>) {
         let Some(from) = self.selected_page_index() else {
             return;
@@ -2904,11 +3133,39 @@ impl PdfWindow {
                                 window.page_selection.select_range(anchor, index);
                             } else {
                                 window.page_selection.select_single(index);
+                                window.begin_page_drag(index, cx);
                             }
                             cx.stop_propagation();
                             cx.notify();
                         }),
                     )
+                    .on_mouse_move(cx.listener(move |window, _: &MouseMoveEvent, _, cx| {
+                        window.update_page_drag_target(index, cx);
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(move |window, _, _, cx| {
+                            window.commit_page_drag(cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .when(self.pages_drag.is_some_and(|(_, target)| target == index), |tile| {
+                        tile.child(
+                            div()
+                                .absolute()
+                                .left(px(-5.))
+                                .top(px(0.))
+                                .w(px(3.))
+                                .h(thumbnail_height)
+                                .bg(accent)
+                                .rounded(px(2.))
+                                .with_animation(
+                                    ("pages-drag-marker", index),
+                                    Animation::new(Duration::from_millis(150)),
+                                    |marker, delta| marker.opacity(delta),
+                                ),
+                        )
+                    })
                     .child(
                         div()
                             .w(item_width)
