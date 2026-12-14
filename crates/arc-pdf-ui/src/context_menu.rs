@@ -10,7 +10,7 @@ use gpui::{
 };
 
 use crate::i18n::tr;
-use crate::style::small_shadow;
+use crate::style::menu_surface;
 
 /// One context-menu entry.
 #[derive(Clone)]
@@ -169,28 +169,26 @@ pub(crate) fn render_context_menu<T: 'static>(
     on_action: impl Fn(&mut T, &'static str, &mut Window, &mut Context<T>) + Clone + 'static,
 ) -> AnyElement {
     let border = if dark { rgb(0x3B3B3D) } else { rgb(0xD6D6D8) };
-    let bg = if dark { rgb(0x2C2C2E) } else { rgb(0xFFFFFF) };
     let fg = if dark { rgb(0xE7E7E7) } else { rgb(0x1D1D1F) };
     let muted = if dark { rgb(0x98989D) } else { rgb(0x6E6E73) };
     let hover_bg = if dark { rgb(0x3A3A3C) } else { rgb(0xE5E5EA) };
 
-    let mut column = div()
-        .id("pdf-context-menu")
-        .absolute()
-        .left(position.x)
-        .top(position.y)
-        .min_w(px(220.))
-        .max_w(px(320.))
-        .flex()
-        .flex_col()
-        .p(px(4.))
-        .rounded(px(8.))
-        .bg(bg)
-        .border_1()
-        .border_color(border)
-        .shadow(small_shadow())
-        .text_color(fg)
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    let mut column = menu_surface(
+        div()
+            .id("pdf-context-menu")
+            .absolute()
+            .left(position.x)
+            .top(position.y)
+            .min_w(px(220.))
+            .max_w(px(320.))
+            .flex()
+            .flex_col()
+            .p(px(4.)),
+        dark,
+        px(8.),
+    )
+    .text_color(fg)
+    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
     for item in state.items() {
         match item {

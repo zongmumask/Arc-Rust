@@ -59,8 +59,9 @@ pub struct TextSelection {
     /// Number of selected characters.
     pub count: usize,
     pub text: String,
-    /// Line boxes in page view space. Adjacent lines are kept separate so a
-    /// single layout can be reused for both painting and hit testing.
+    /// One bounding box per visual line in page view space. Fragments of the
+    /// same line are merged (including the gaps between them), so the same
+    /// layout can be reused for painting and markup quads.
     pub rects: Vec<Rect>,
     /// UI-side generation used to discard stale asynchronous replies.
     pub generation: u64,

@@ -22,7 +22,7 @@ mod settings_window;
 mod style;
 mod text_markup_panel;
 mod thumbnails;
-mod tooltip;
+pub mod tooltip;
 mod window_state;
 
 pub const APP_NAME: &str = "Arc PDF";

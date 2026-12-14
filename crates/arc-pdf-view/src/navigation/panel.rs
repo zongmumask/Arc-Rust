@@ -9,10 +9,11 @@ use crate::pdf_view::{
 };
 use arc_pdf_runtime::PdfiumActor;
 use gpui::{
-    div, px, svg, AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle,
+    div, px, svg, AnyElement, App, Context, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Render, RenderImage,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window,
 };
+use crate::tooltip::TipExt;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -496,23 +497,6 @@ pub(crate) enum NavSearchKind {
     Search,
 }
 
-struct NavTooltip {
-    label: SharedString,
-}
-
-impl Render for NavTooltip {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(px(8.))
-            .py(px(4.))
-            .rounded(px(6.))
-            .bg(gpui::rgb(0x2C2C2E))
-            .text_size(px(12.))
-            .text_color(gpui::rgb(0xFFFFFF))
-            .child(self.label.clone())
-    }
-}
-
 impl EventEmitter<NavigationEvent> for NavigationPanelState {}
 
 impl Focusable for NavigationPanelState {
@@ -593,11 +577,7 @@ impl Render for NavigationPanelState {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .tooltip_show_delay(std::time::Duration::ZERO)
-                            .tooltip(move |_, cx| {
-                                let label = SharedString::from(panel.label());
-                                cx.new(|_| NavTooltip { label }).into()
-                            })
+                            .tip(panel.label(), None)
                             .child(
                                 svg()
                                     .data(panel.icon())

@@ -11,6 +11,7 @@
 
 use arc_pdf_core::{MarkupStyle, MarkupSubtype};
 use crate::style::small_shadow;
+use crate::tooltip::TipExt;
 use gpui::prelude::*;
 use gpui::*;
 use std::cell::Cell;
@@ -286,23 +287,6 @@ pub struct MarkupShapeChanged {
     pub color: (f32, f32, f32),
     pub fill: Option<(f32, f32, f32)>,
     pub line_width: f32,
-}
-
-struct ToolbarTooltip {
-    label: SharedString,
-}
-
-impl Render for ToolbarTooltip {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(px(8.))
-            .py(px(4.))
-            .rounded(px(6.))
-            .bg(rgb(0x2C2C2E))
-            .text_size(px(12.))
-            .text_color(rgb(0xFFFFFF))
-            .child(self.label.clone())
-    }
 }
 
 /// State + view for the markup toolbar. Mirrors Swift's selected-button
@@ -643,13 +627,6 @@ impl MarkupToolbar {
         cx.notify();
     }
 
-    fn tooltip_element(tool: MarkupTool) -> impl Fn(&mut Window, &mut App) -> AnyView {
-        move |_, cx| {
-            let label = SharedString::from(tool.tooltip());
-            cx.new(|_| ToolbarTooltip { label }).into()
-        }
-    }
-
     fn icon_button(
         &self,
         tool: MarkupTool,
@@ -666,8 +643,7 @@ impl MarkupToolbar {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .tooltip_show_delay(Duration::ZERO)
-            .tooltip(Self::tooltip_element(tool))
+            .tip(tool.tooltip(), None)
             .on_mouse_down(MouseButton::Left, cx.listener(|this: &mut Self, _, _, cx| {
                 this.mark_popover_button_down();
                 cx.stop_propagation();
@@ -731,8 +707,7 @@ impl MarkupToolbar {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .tooltip_show_delay(Duration::ZERO)
-                    .tooltip(Self::tooltip_element(current))
+                    .tip(current.tooltip(), None)
                     .on_mouse_down(MouseButton::Left, cx.listener(|this: &mut Self, _, _, cx| {
                         this.mark_popover_button_down();
                         cx.stop_propagation();
@@ -772,11 +747,7 @@ impl MarkupToolbar {
                     .bg(if menu_open { HOVER_BG } else { CLEAR_BG })
                     .hover(|style| style.bg(HOVER_BG))
                     .cursor_pointer()
-                    .tooltip_show_delay(Duration::ZERO)
-                    .tooltip(move |_, cx| {
-                        let label = SharedString::from("Expand");
-                        cx.new(|_| ToolbarTooltip { label }).into()
-                    })
+                    .tip("Expand", None)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_menu(group, cx)))
                     .child(

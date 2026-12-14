@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use crate::i18n::tr;
 use crate::pdf_window::PdfWindow;
+use crate::tooltip::TipExt;
 use crate::recents::RecentEntry;
 use crate::thumbnails::{self, ThumbnailKey, ThumbnailKind};
 use crate::window_state;
@@ -23,7 +24,7 @@ fn with_tooltip(
     label: &'static str,
     shortcut: Option<&str>,
 ) -> Stateful<Div> {
-    crate::tooltip::tip(button, crate::tooltip::tip_label(label, shortcut))
+    button.tip(label, shortcut)
 }
 
 use crate::style::{
@@ -659,6 +660,8 @@ impl LibraryWindow {
         let fg = if dark { rgb(0xE7E7E7) } else { rgb(0x1D1D1F) };
         let muted: Hsla = if dark { rgb(0x98989D).into() } else { rgb(0x6E6E73).into() };
         let accent: Hsla = if dark { rgb(0x0A84FF).into() } else { rgb(0x007AFF).into() };
+        // macOS `DocumentCollectionItem` puts a soft 5pt shadow on the
+        // rounded card instead of a hairline border; use the same shadow here.
         let cover_w = px((f32::from(item_w) - 32.0).max(32.0));
         let cover_h = px((f32::from(item_h) - 68.0).max(32.0));
         let placeholder_size = px((f32::from(cover_w) * 0.5).max(24.0));
@@ -679,20 +682,30 @@ impl LibraryWindow {
                 .h(cover_h)
                 .object_fit(ObjectFit::Contain)
                 .rounded(px(5.))
+                .shadow(small_shadow())
                 .into_any_element()
         } else if missing {
             div()
                 .w(cover_w)
                 .h(cover_h)
+                .rounded(px(5.))
+                .bg(rgb(0xFFFFFF))
+                .shadow(small_shadow())
                 .flex()
                 .items_center()
                 .justify_center()
                 .child(Self::icon_tinted(DELETED_FILE_SVG, muted, placeholder_size))
                 .into_any_element()
         } else {
-            // Thumbnail is still being generated: reserve the space without
-            // showing a placeholder icon.
-            div().w(cover_w).h(cover_h).into_any_element()
+            // Thumbnail is still being generated: reserve the same shadowed
+            // slot so the cover outline does not pop in when it arrives.
+            div()
+                .w(cover_w)
+                .h(cover_h)
+                .rounded(px(5.))
+                .bg(rgb(0xFFFFFF))
+                .shadow(small_shadow())
+                .into_any_element()
         };
         let size = metadata
             .map(|m| {

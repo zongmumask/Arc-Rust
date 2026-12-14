@@ -55,15 +55,26 @@ pub fn key_for(path: &Path, kind: ThumbnailKind) -> Option<ThumbnailKey> {
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
+/// PDFium rasters are BGRA (the byte order GPUI's atlas uploads). PNG and
+/// `RgbaImage` expect RGBA, and GPUI's PNG decoder swaps R/B again on load,
+/// so swap here or coloured content comes back red/blue inverted.
+fn bgra_to_rgba(pixels: &mut [u8]) {
+    for chunk in pixels.as_chunks_mut::<4>().0 {
+        chunk.swap(0, 2);
+    }
+}
+
 /// Render page 0 of `path` into a PNG-backed GPUI image fitted to the
 /// thumbnail box. The document is opened afresh so edits are reflected.
 pub fn generate(path: &Path, kind: ThumbnailKind) -> Option<Arc<Image>> {
     let (target_width, target_height) = kind.target();
     let raster = arc_pdf_runtime::render_thumbnail(path, PageId(0), target_width, target_height)?;
+    let mut pixels = raster.pixels;
+    bgra_to_rgba(&mut pixels);
     let source = image::RgbaImage::from_raw(
         raster.width as u32,
         raster.height as u32,
-        raster.pixels,
+        pixels,
     )?;
 
     let width = source.width().min(target_width);
@@ -96,6 +107,13 @@ pub fn generate(path: &Path, kind: ThumbnailKind) -> Option<Arc<Image>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bgra_to_rgba_swaps_red_and_blue() {
+        let mut pixels = vec![0x00, 0x10, 0xFF, 0xFF];
+        bgra_to_rgba(&mut pixels);
+        assert_eq!(pixels, vec![0xFF, 0x10, 0x00, 0xFF]);
+    }
 
     #[test]
     fn renders_first_page_of_a_pdf() {

@@ -149,3 +149,49 @@ pub(super) fn small_shadow() -> Vec<BoxShadow> {
         inset: false,
     }]
 }
+
+/// Floating status/draft panel anchored at the workspace's bottom-left.
+/// Shared by the link, fill & sign, form field and image draft panels.
+pub(super) fn floating_panel(id: &'static str, border: Rgba, max_width: Pixels) -> Stateful<Div> {
+    div()
+        .id(id)
+        .absolute()
+        .bottom(px(16.))
+        .left(px(16.))
+        .max_w(max_width)
+        .p(px(10.))
+        .bg(hsla(0.0, 0.0, 0.14, 0.96))
+        .border_1()
+        .border_color(border)
+        .rounded(px(6.))
+}
+
+/// Small cyan caption at the top of a floating panel.
+pub(super) fn floating_panel_header(text: impl IntoElement) -> Div {
+    div().text_xs().text_color(rgb(0x99_cccccc)).child(text)
+}
+
+/// Truncated main line of a floating panel.
+pub(super) fn floating_panel_value(value: impl IntoElement) -> Div {
+    div()
+        .mt(px(6.))
+        .max_w(px(380.))
+        .truncate()
+        .text_sm()
+        .child(value)
+}
+
+/// Small grey hint line at the bottom of a floating panel.
+pub(super) fn floating_panel_hint(text: impl IntoElement) -> Div {
+    div().mt(px(4.)).text_xs().text_color(rgb(0x99_999999)).child(text)
+}
+
+/// Common popover surface: inverted fill, hairline border and soft shadow.
+/// Takes a positioned `Div` so callers keep their layout chain intact.
+pub(super) fn menu_surface(d: Stateful<Div>, dark: bool, radius: Pixels) -> Stateful<Div> {
+    d.rounded(radius)
+        .bg(if dark { rgb(0x2C2C2E) } else { rgb(0xFFFFFF) })
+        .border_1()
+        .border_color(if dark { rgb(0x3B3B3D) } else { rgb(0xD6D6D8) })
+        .shadow(small_shadow())
+}
