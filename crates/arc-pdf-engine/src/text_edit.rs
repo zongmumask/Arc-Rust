@@ -249,12 +249,11 @@ fn paragraph_geometry(
     (bounds, char_rects)
 }
 
-/// Direct port of Swift `ParagraphDetector.detectParagraphs` plus
-/// `EditableElementDetector.elementAt` for paragraphs. `point` is in the
+/// Direct port of Swift `ParagraphDetector.detectParagraphs`: group every
+/// text object into paragraphs in reading order. Geometry is returned in the
 /// reader's top-left page space; PDFium geometry is bottom-left.
-pub fn paragraph_at(page: &super::Page<'_>, point: Vec2) -> Result<Option<ParagraphSnapshot>> {
+pub fn paragraphs_in(page: &super::Page<'_>) -> Result<Vec<ParagraphSnapshot>> {
     let page_height = page.size()?.height;
-    let pdf_point = Vec2::new(point.x, page_height - point.y);
     let objects = page.objects();
     let mut infos = Vec::with_capacity(objects.len());
 
@@ -285,7 +284,7 @@ pub fn paragraph_at(page: &super::Page<'_>, point: Vec2) -> Result<Option<Paragr
         });
     }
     if infos.is_empty() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
 
     infos.sort_by(|a, b| {
@@ -325,57 +324,64 @@ pub fn paragraph_at(page: &super::Page<'_>, point: Vec2) -> Result<Option<Paragr
         groups.push(group);
     }
 
-    let Some((group, bounds, pdf_char_rects)) = groups.into_iter().find_map(|group| {
-        let (bounds, char_rects) = paragraph_geometry(&group, &infos);
-        rect_contains(bounds, pdf_point).then_some((group, bounds, char_rects))
-    }) else {
-        return Ok(None);
-    };
+    let mut paragraphs = Vec::with_capacity(groups.len());
+    for group in groups {
+        let (bounds, pdf_char_rects) = paragraph_geometry(&group, &infos);
+        let rect = Rect::new(
+            bounds.origin.x,
+            page_height - bounds.origin.y - bounds.size.height,
+            bounds.size.width,
+            bounds.size.height,
+        );
+        let char_rects = pdf_char_rects
+            .into_iter()
+            .map(|char_rect| {
+                Rect::new(
+                    char_rect.origin.x,
+                    page_height - char_rect.origin.y - char_rect.size.height,
+                    char_rect.size.width,
+                    char_rect.size.height,
+                )
+            })
+            .collect();
 
-    let rect = Rect::new(
-        bounds.origin.x,
-        page_height - bounds.origin.y - bounds.size.height,
-        bounds.size.width,
-        bounds.size.height,
-    );
-    let char_rects = pdf_char_rects
-        .into_iter()
-        .map(|char_rect| {
-            Rect::new(
-                char_rect.origin.x,
-                page_height - char_rect.origin.y - char_rect.size.height,
-                char_rect.size.width,
-                char_rect.size.height,
-            )
-        })
-        .collect();
-
-    let mut start = None;
-    let mut end = 0usize;
-    let mut cursor = 0usize;
-    let mut text = String::new();
-    for (index, info) in infos.iter().enumerate() {
-        if group.contains(&index) {
-            if start.is_none() {
-                start = Some(cursor);
+        let mut start = None;
+        let mut end = 0usize;
+        let mut cursor = 0usize;
+        let mut text = String::new();
+        for (index, info) in infos.iter().enumerate() {
+            if group.contains(&index) {
+                if start.is_none() {
+                    start = Some(cursor);
+                }
+                for char_index in 0..info.char_count {
+                    text.push_str(&semantic_string_of(info.handle, char_index));
+                }
+                cursor += info.char_count;
+                end = cursor;
+            } else {
+                cursor += info.char_count;
             }
-            for char_index in 0..info.char_count {
-                text.push_str(&semantic_string_of(info.handle, char_index));
-            }
-            cursor += info.char_count;
-            end = cursor;
-        } else {
-            cursor += info.char_count;
         }
+        paragraphs.push(ParagraphSnapshot {
+            page: page.id(),
+            start: start.unwrap_or(0),
+            end,
+            rect,
+            char_rects,
+            text,
+        });
     }
-    Ok(Some(ParagraphSnapshot {
-        page: page.id(),
-        start: start.unwrap_or(0),
-        end,
-        rect,
-        char_rects,
-        text,
-    }))
+    Ok(paragraphs)
+}
+
+/// Editable paragraph containing a top-left page point. Kept as the single
+/// hit-test entry used by the text tool; `paragraphs_in` supplies the full
+/// per-page element cache.
+pub fn paragraph_at(page: &super::Page<'_>, point: Vec2) -> Result<Option<ParagraphSnapshot>> {
+    Ok(paragraphs_in(page)?
+        .into_iter()
+        .find(|paragraph| rect_contains(paragraph.rect, point)))
 }
 
 /// Direct port of Swift `ParagraphDataModel.getCursorIndex(at:)`. Returns a

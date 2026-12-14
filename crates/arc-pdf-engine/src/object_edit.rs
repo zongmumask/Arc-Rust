@@ -9,6 +9,7 @@ use super::{serial, EngineError, Page, Result};
 use arc_pdf_core::{PageId, Rect, Vec2};
 use arc_pdfium_ext as ext;
 use arc_pdfium_sys as sys;
+use std::ffi::CString;
 use std::os::raw::{c_int, c_uchar, c_ulong, c_void};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,6 +37,19 @@ impl From<sys::FS_MATRIX> for ObjectMatrix {
 
 impl From<ObjectMatrix> for sys::FS_MATRIX {
     fn from(value: ObjectMatrix) -> Self {
+        Self {
+            a: value.a,
+            b: value.b,
+            c: value.c,
+            d: value.d,
+            e: value.e,
+            f: value.f,
+        }
+    }
+}
+
+impl From<super::PdfMatrix> for ObjectMatrix {
+    fn from(value: super::PdfMatrix) -> Self {
         Self {
             a: value.a,
             b: value.b,
@@ -102,6 +116,37 @@ pub fn create_image(page: &Page<'_>, edit: &ImageEdit) -> Result<usize> {
     if serial::with_pdfium(|| unsafe { sys::FPDFPage_InsertObject(page.handle.as_ptr(), object) }) == 0
     {
         return Err(EngineError::new("FPDFPage_InsertObject failed"));
+    }
+    serial::with_pdfium(|| unsafe { sys::FPDFPage_GenerateContent(page.handle.as_ptr()) });
+    object_index(page, object)
+}
+
+/// Create an empty text object at a top-left page point. macOS
+/// `TextCreateSession` shows an empty input box first and only writes a text
+/// object when the user types; PDFium needs the object to exist before our
+/// `TextModel` write-back can address it, so we insert it with no characters.
+pub fn create_text(page: &Page<'_>, point: Vec2, font_size: f32) -> Result<usize> {
+    let page_height = page.size()?.height;
+    let font = CString::new("Helvetica").map_err(|_| EngineError::new("invalid font name"))?;
+    let object = serial::with_pdfium(|| unsafe {
+        sys::FPDFPageObj_NewTextObj(page.document_handle(), font.as_ptr(), font_size)
+    });
+    if object.is_null() {
+        return Err(EngineError::new("FPDFPageObj_NewTextObj failed"));
+    }
+    let matrix = sys::FS_MATRIX {
+        a: 1.0,
+        b: 0.0,
+        c: 0.0,
+        d: 1.0,
+        e: point.x,
+        f: page_height - point.y,
+    };
+    serial::with_pdfium(|| unsafe { sys::FPDFPageObj_SetMatrix(object, &matrix) });
+    if serial::with_pdfium(|| unsafe { sys::FPDFPage_InsertObject(page.handle.as_ptr(), object) })
+        == 0
+    {
+        return Err(EngineError::new("FPDFPage_InsertObject failed for text"));
     }
     serial::with_pdfium(|| unsafe { sys::FPDFPage_GenerateContent(page.handle.as_ptr()) });
     object_index(page, object)

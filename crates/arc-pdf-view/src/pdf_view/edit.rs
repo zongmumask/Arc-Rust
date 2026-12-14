@@ -8,7 +8,7 @@
 use super::PdfView;
 use crate::tool_state::{ToolKind, WorkMode};
 use arc_pdf_core::{PageId, Rect, Vec2};
-use arc_pdf_engine::ParagraphSnapshot;
+use arc_pdf_engine::{element_at, PageElement, PageElementKind, ParagraphSnapshot};
 use gpui::{AppContext, Context, PathBuilder, Point, Pixels, point, px};
 use std::time::Duration;
 
@@ -16,6 +16,7 @@ use std::time::Duration;
 pub enum EditHoverKind {
     Text,
     Image,
+    Vector,
     Link,
 }
 
@@ -48,11 +49,62 @@ const EDIT_CONTENT_PADDING_PT: f32 = EDIT_CONTENT_INSET_PT - EDIT_CONTROL_MARGIN
 const EDIT_CORNER_RADIUS_PT: f32 = 3.0;
 
 impl PdfView {
+    /// Load the per-page editable-element cache exactly like Swift's
+    /// `PageView.editableElementDetector()`: once per page, asynchronous, with
+    /// no blocking on the first hover or click.
+    pub(crate) fn ensure_page_elements(&mut self, page: PageId, cx: &mut Context<Self>) {
+        if self.edit_elements.contains_key(&page) || self.edit_elements_pending.contains(&page) {
+            return;
+        }
+        self.edit_elements_pending.insert(page);
+        let actor = self.actor.clone();
+        let this = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let result = actor.extract_elements(page).await;
+            if let Some(this) = this.upgrade() {
+                cx.update_entity(&this, |view: &mut Self, cx| {
+                    view.edit_elements_pending.remove(&page);
+                    if let Ok(Ok(elements)) = result {
+                        view.edit_elements.insert(page, elements);
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Synchronous hit test against the cached elements. Mirrors Swift
+    /// `EditableHoverController.hitTest`: link first, paragraph/image next,
+    /// front-most vector last.
+    pub(crate) fn edit_element_at(&self, page: PageId, point: Vec2) -> Option<PageElement> {
+        let elements = self.edit_elements.get(&page)?;
+        element_at(elements, point)
+    }
+
+    /// Swift `EditableHoverController.filterElement`: each creation mode
+    /// highlights only its own element type; the selection tool sees all.
+    fn filtered_hover_element(
+        &self,
+        element: PageElement,
+        tool: ToolKind,
+    ) -> Option<PageElement> {
+        let matches = match tool {
+            ToolKind::Read => true,
+            ToolKind::Text => matches!(element.kind, PageElementKind::Paragraph(_)),
+            ToolKind::Image => matches!(element.kind, PageElementKind::Image { .. }),
+            ToolKind::Link => matches!(element.kind, PageElementKind::Link { .. }),
+            _ => false,
+        };
+        matches.then_some(element)
+    }
+
     pub(crate) fn update_edit_hover(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let tool = self.tool_state.tool();
         if self.tool_state.mode() != WorkMode::Edit
             || !matches!(
-                self.tool_state.tool(),
-                ToolKind::Text | ToolKind::Image | ToolKind::Link
+                tool,
+                ToolKind::Read | ToolKind::Text | ToolKind::Image | ToolKind::Link
             )
         {
             self.clear_edit_hover(cx);
@@ -64,84 +116,29 @@ impl PdfView {
         };
         let page = PageId(point.page as u32);
         let position = Vec2::new(point.x, point.y);
-        let tool = self.tool_state.tool();
-
-        let annotation = self.annotation_hover(page, position).filter(|hover| match tool {
-            ToolKind::Image => hover.kind == EditHoverKind::Image,
-            ToolKind::Link => hover.kind == EditHoverKind::Link,
-            _ => false,
-        });
-        if let Some(hover) = annotation {
-            if self.edit_hover.as_ref() != Some(&hover) {
-                self.edit_hover = Some(hover);
-                cx.notify();
-            }
-            return;
-        }
-        if tool != ToolKind::Text {
+        self.ensure_page_elements(page, cx);
+        let Some(element) = self
+            .edit_element_at(page, position)
+            .and_then(|element| self.filtered_hover_element(element, tool))
+        else {
             self.clear_edit_hover(cx);
             return;
+        };
+        let kind = match element.kind {
+            PageElementKind::Paragraph(_) => EditHoverKind::Text,
+            PageElementKind::Image { .. } => EditHoverKind::Image,
+            PageElementKind::Vector { .. } => EditHoverKind::Vector,
+            PageElementKind::Link { .. } => EditHoverKind::Link,
+        };
+        let hover = EditHover {
+            page: element.page,
+            rect: element.rect,
+            kind,
+        };
+        if self.edit_hover.as_ref() != Some(&hover) {
+            self.edit_hover = Some(hover);
+            cx.notify();
         }
-
-        let token = self.hover_token.wrapping_add(1);
-        self.hover_token = token;
-        let actor = self.actor.clone();
-        let this = cx.entity().downgrade();
-        cx.spawn(async move |_, cx| {
-            let Ok(Ok(Some(paragraph))) = actor.paragraph_at(page, position).await else {
-                return;
-            };
-            if paragraph.rect.size.width <= 0.0 || paragraph.rect.size.height <= 0.0 {
-                return;
-            }
-            if let Some(this) = this.upgrade() {
-                cx.update_entity(&this, |view: &mut Self, cx| {
-                    if view.hover_token != token
-                        || view.tool_state.mode() != WorkMode::Edit
-                        || view.tool_state.tool() != ToolKind::Text
-                    {
-                        return;
-                    }
-                    let hover = EditHover {
-                        page: paragraph.page,
-                        rect: paragraph.rect,
-                        kind: EditHoverKind::Text,
-                    };
-                    if view.edit_hover.as_ref() != Some(&hover) {
-                        view.edit_hover = Some(hover);
-                        cx.notify();
-                    }
-                });
-            }
-        })
-        .detach();
-    }
-
-    fn annotation_hover(&self, page: PageId, point: Vec2) -> Option<EditHover> {
-        let height = self.page_sizes.get(page.0 as usize)?.height;
-        self.annotation_snapshots
-            .iter()
-            .find(|snapshot| {
-                snapshot.page == page
-                    && point.x >= snapshot.rect.origin.x
-                    && point.x <= snapshot.rect.origin.x + snapshot.rect.size.width
-                    && point.y >= height - snapshot.rect.origin.y - snapshot.rect.size.height
-                    && point.y <= height - snapshot.rect.origin.y
-            })
-            .map(|snapshot| EditHover {
-                page,
-                rect: Rect::new(
-                    snapshot.rect.origin.x,
-                    height - snapshot.rect.origin.y - snapshot.rect.size.height,
-                    snapshot.rect.size.width,
-                    snapshot.rect.size.height,
-                ),
-                kind: if snapshot.subtype == arc_pdf_engine::AnnotationSubtype::Link {
-                    EditHoverKind::Link
-                } else {
-                    EditHoverKind::Image
-                },
-            })
     }
 
     fn clear_edit_hover(&mut self, cx: &mut Context<Self>) {
@@ -438,11 +435,14 @@ impl PdfView {
         Rect::new(x, y, rect.size.width, rect.size.height)
     }
 
-    /// Vector path for the dashed hover outline, in the same coordinate space
+    /// Vector path for one dashed Edit outline, in the same coordinate space
     /// as draft annotation paths.
-    pub(crate) fn edit_hover_path(&self) -> Option<crate::annotation_layer::VectorPaintPath> {
+    fn edit_outline_path(
+        &self,
+        hover: &EditHover,
+        alpha: f32,
+    ) -> Option<crate::annotation_layer::VectorPaintPath> {
         use gpui::{PathBuilder, Rgba};
-        let hover = self.edit_hover.as_ref()?;
         let frame = self.frames.get(hover.page.0 as usize)?;
         let zoom = self.zoom;
         let scroll_origin = self.scroll_handle.bounds().origin;
@@ -452,8 +452,7 @@ impl PdfView {
         // Match the selected edit box's dashed border: its frame is the content
         // rect padded by EDIT_CONTENT_INSET_PT and trimmed by the control-point
         // margin, so the visible border sits EDIT_CONTENT_PADDING_PT outside the
-        // content. Draw the hover outline on that same rect, with the same
-        // corner radius, instead of hugging the raw paragraph bounds.
+        // content.
         let padding = EDIT_CONTENT_PADDING_PT * zoom;
         let left = (frame.rect.origin.x + hover.rect.origin.x) * zoom + inset - padding;
         let top_y = (frame.rect.origin.y + hover.rect.origin.y) * zoom + top - padding;
@@ -474,8 +473,20 @@ impl PdfView {
                 r: 0.0,
                 g: 0.478,
                 b: 1.0,
-                a: 0.5,
+                a: alpha,
             },
         })
+    }
+
+    pub(crate) fn edit_hover_path(&self) -> Option<crate::annotation_layer::VectorPaintPath> {
+        self.edit_hover
+            .as_ref()
+            .and_then(|hover| self.edit_outline_path(hover, 0.5))
+    }
+
+    pub(crate) fn edit_selection_path(&self) -> Option<crate::annotation_layer::VectorPaintPath> {
+        self.edit_selection
+            .as_ref()
+            .and_then(|hover| self.edit_outline_path(hover, 0.85))
     }
 }

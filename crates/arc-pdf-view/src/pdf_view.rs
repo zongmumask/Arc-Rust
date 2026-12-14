@@ -20,13 +20,16 @@ pub enum EditPhase {
     Up,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct EditActionRequested {
     pub page: usize,
     pub x: f32,
     pub y: f32,
     pub tool: ToolKind,
     pub phase: EditPhase,
+    /// Editable element hit by the cached per-page detector. `None` means the
+    /// creation-mode fallback (or text selection for the selection tool).
+    pub element: Option<arc_pdf_engine::PageElement>,
 }
 
 /// A Fill & Sign gesture. `points` carries the inked path for a drawn
@@ -240,6 +243,14 @@ pub struct PdfView {
     drawing: DrawingDraft,
     /// Hovered editable element in Edit mode, drawn with a dashed outline.
     edit_hover: Option<edit::EditHover>,
+    /// Persistent dashed outline for a selected vector path (macOS
+    /// `VectorGraphicEditView` has no text/image session chrome of its own).
+    edit_selection: Option<edit::EditHover>,
+    /// Per-page Edit-mode detector cache, mirroring Swift's PageView-held
+    /// `EditableElementDetector`. Requests are asynchronous and never block
+    /// entering Edit mode.
+    edit_elements: HashMap<PageId, Vec<arc_pdf_engine::PageElement>>,
+    edit_elements_pending: HashSet<PageId>,
     /// Active text-editor chrome: dashed frame, left/right control points and
     /// the blinking caret owned by the view-side text session.
     edit_frame: Option<edit::TextEditFrame>,
@@ -307,6 +318,9 @@ impl PdfView {
             stamp_text: "⭐".to_string(),
             drawing: DrawingDraft::None,
             edit_hover: None,
+            edit_selection: None,
+            edit_elements: HashMap::new(),
+            edit_elements_pending: HashSet::new(),
             edit_frame: None,
             edit_caret_blink_token: 0,
             draft_edits: Vec::new(),
@@ -982,6 +996,26 @@ impl PdfView {
     /// Replace the content generation snapshot after a committed edit. Cached
     /// pixels from older generations are dropped before new requests enqueue.
     /// Refresh the content generation after an Edit-mode object change.
+    /// Show the dashed outline of an object being dragged. This is a paint
+    /// state only: the actor is not touched until mouse-up, so dragging never
+    /// invalidates the page's render generation.
+    pub fn set_edit_selection_rect(
+        &mut self,
+        page: arc_pdf_core::PageId,
+        rect: Rect,
+        cx: &mut Context<Self>,
+    ) {
+        let hover = edit::EditHover {
+            page,
+            rect,
+            kind: edit::EditHoverKind::Vector,
+        };
+        if self.edit_selection.as_ref() != Some(&hover) {
+            self.edit_selection = Some(hover);
+            cx.notify();
+        }
+    }
+
     pub fn begin_content_reload(&self, cx: &mut Context<Self>) {
         let actor = self.actor.clone();
         let this = cx.entity().downgrade();
@@ -1010,6 +1044,8 @@ impl PdfView {
         self.fallback_buckets.clear();
         self.last_tile_bucket = None;
         self.annotation_layers.clear();
+        self.edit_elements.clear();
+        self.edit_elements_pending.clear();
         self.selected_annotation_rect = None;
         self.annotation_rects.clear();
         self.annotation_vector_layers.clear();
@@ -1256,6 +1292,7 @@ impl PdfView {
         tool: ToolKind,
     ) -> (crate::tool_state::SwitchReceipt, Vec<(u64, EditCommand)>) {
         let (receipt, commit) = self.tool_state.switch_tool(mode, tool);
+        self.edit_selection = None;
         if tool != ToolKind::TextSelect {
             self.markup_cursor = None;
         }
@@ -2085,6 +2122,9 @@ impl PdfView {
         if let Some(hover) = self.edit_hover_path() {
             draft.push(hover);
         }
+        if let Some(selected) = self.edit_selection_path() {
+            draft.push(selected);
+        }
         if let Some(hover) = self.read_hover_path() {
             draft.push(hover);
         }
@@ -2137,6 +2177,17 @@ impl PdfView {
         } else {
             match self.tool_state.tool() {
                 ToolKind::Read if self.ink_drag.is_some() => CursorStyle::ClosedHand,
+                ToolKind::Read if self.tool_state.mode() == WorkMode::Edit => {
+                    match self.edit_hover.as_ref().map(|hover| hover.kind) {
+                        Some(edit::EditHoverKind::Text) => CursorStyle::IBeam,
+                        Some(edit::EditHoverKind::Image | edit::EditHoverKind::Vector) => {
+                            CursorStyle::OpenHand
+                        }
+                        Some(edit::EditHoverKind::Link) => CursorStyle::PointingHand,
+                        None if self.hover_text => CursorStyle::IBeam,
+                        None => CursorStyle::Arrow,
+                    }
+                }
                 ToolKind::Read => {
                     // macOS `ReadToolController.cursorForElement`: text → IBeam,
                     // links → pointingHand, note/ink/stamp → openHand,
@@ -2304,22 +2355,55 @@ impl PdfView {
                         }
                         return;
                     }
+                    let edit_tool = this.tool_state.tool();
                     if this.tool_state.mode() == WorkMode::Edit
                         && matches!(
-                            this.tool_state.tool(),
-                            ToolKind::Text | ToolKind::Image | ToolKind::Link
+                            edit_tool,
+                            ToolKind::Read | ToolKind::Text | ToolKind::Image | ToolKind::Link
                         )
                     {
                         if let Some(point) = this.page_point_from_window(event.position) {
+                            let page_id = PageId(point.page as u32);
+                            let position = Vec2::new(point.x, point.y);
+                            this.ensure_page_elements(page_id, cx);
+                            let element = this.edit_element_at(page_id, position);
+                            if let Some(selected) = element
+                                .as_ref()
+                                .filter(|element| matches!(element.kind, arc_pdf_engine::PageElementKind::Vector { .. }))
+                            {
+                                this.edit_selection = Some(edit::EditHover {
+                                    page: selected.page,
+                                    rect: selected.rect,
+                                    kind: edit::EditHoverKind::Vector,
+                                });
+                            } else {
+                                this.edit_selection = None;
+                            }
+                            if edit_tool != ToolKind::Read || element.is_some() {
+                                cx.emit(EditActionRequested {
+                                    page: point.page,
+                                    x: point.x,
+                                    y: point.y,
+                                    tool: edit_tool,
+                                    phase: EditPhase::Down,
+                                    element,
+                                });
+                                return;
+                            }
+                            // Edit-mode blank click: notify the window so it
+                            // can end the session and gray out the inspector,
+                            // then keep the existing text-selection gesture.
                             cx.emit(EditActionRequested {
                                 page: point.page,
                                 x: point.x,
                                 y: point.y,
-                                tool: this.tool_state.tool(),
+                                tool: edit_tool,
                                 phase: EditPhase::Down,
+                                element: None,
                             });
+                        } else if edit_tool != ToolKind::Read {
+                            return;
                         }
-                        return;
                     }
                     if this.handle_drawing_mouse_down(event.position, window, cx) {
                         return;
@@ -2385,10 +2469,11 @@ impl PdfView {
                     }
                     return;
                 }
+                let edit_tool = this.tool_state.tool();
                 if this.tool_state.mode() == WorkMode::Edit
                     && matches!(
-                        this.tool_state.tool(),
-                        ToolKind::Text | ToolKind::Image | ToolKind::Link
+                        edit_tool,
+                        ToolKind::Read | ToolKind::Text | ToolKind::Image | ToolKind::Link
                     )
                 {
                     if let Some(point) = this.page_point_from_window(event.position) {
@@ -2396,8 +2481,9 @@ impl PdfView {
                             page: point.page,
                             x: point.x,
                             y: point.y,
-                            tool: this.tool_state.tool(),
+                            tool: edit_tool,
                             phase: EditPhase::Move,
+                            element: None,
                         });
                     }
                     return;
@@ -2425,18 +2511,20 @@ impl PdfView {
                         });
                         return;
                     }
+                    let edit_tool = this.tool_state.tool();
                     if this.tool_state.mode() == WorkMode::Edit
                         && matches!(
-                            this.tool_state.tool(),
-                            ToolKind::Text | ToolKind::Image | ToolKind::Link
+                            edit_tool,
+                            ToolKind::Read | ToolKind::Text | ToolKind::Image | ToolKind::Link
                         )
                     {
                         cx.emit(EditActionRequested {
                             page: this.current_page(),
                             x: 0.0,
                             y: 0.0,
-                            tool: this.tool_state.tool(),
+                            tool: edit_tool,
                             phase: EditPhase::Up,
+                            element: None,
                         });
                         return;
                     }

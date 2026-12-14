@@ -1,4 +1,4 @@
-//! Floating Edit-mode toolbar: Text / Image / Link.
+//! Floating Edit-mode toolbar: Select / Text / Image / Link.
 //!
 //! Swift `EditToolbarController` becomes `EditToolbar`: a GPUI `Entity`
 //! already owns state and renders, so no Objective-C style Controller is
@@ -9,6 +9,7 @@ use gpui::*;
 
 use crate::tooltip::TipExt;
 
+const SELECT_SVG: &[u8] = include_bytes!("../../../assets/svg/cursor_arrow.svg");
 const TEXT_SVG: &[u8] = include_bytes!("../../../assets/svg/text.svg");
 const IMAGE_SVG: &[u8] = include_bytes!("../../../assets/svg/image.svg");
 const LINK_SVG: &[u8] = include_bytes!("../../../assets/svg/link.svg");
@@ -25,6 +26,7 @@ const HOVER_BG: Hsla = hsla(0., 0., 0.667, 0.2);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditTool {
+    Select,
     Text,
     Image,
     Link,
@@ -33,6 +35,7 @@ pub enum EditTool {
 impl EditTool {
     fn icon(self) -> &'static [u8] {
         match self {
+            Self::Select => SELECT_SVG,
             Self::Text => TEXT_SVG,
             Self::Image => IMAGE_SVG,
             Self::Link => LINK_SVG,
@@ -41,6 +44,7 @@ impl EditTool {
 
     fn tooltip(self) -> &'static str {
         match self {
+            Self::Select => "Selection Tool",
             Self::Text => "Text",
             Self::Image => "Image",
             Self::Link => "Link",
@@ -60,12 +64,21 @@ pub struct EditToolbar {
 impl EditToolbar {
     pub fn new() -> Self {
         Self {
-            selected: EditTool::Text,
+            selected: EditTool::Select,
         }
     }
 
     pub fn selected(&self) -> EditTool {
         self.selected
+    }
+
+    /// Return the toolbar to Selection without emitting a tool switch, used
+    /// when ESC or the Read tool leaves Edit mode.
+    pub fn reset_to_select(&mut self, cx: &mut Context<Self>) {
+        if self.selected != EditTool::Select {
+            self.selected = EditTool::Select;
+            cx.notify();
+        }
     }
 
     pub fn select(&mut self, tool: EditTool, cx: &mut Context<Self>) {
@@ -137,6 +150,7 @@ impl Render for EditToolbar {
                     .rounded(px(10.))
                     .bg(pill_bg)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(self.button(EditTool::Select, icon_color, cx))
                     .child(self.button(EditTool::Text, icon_color, cx))
                     .child(self.button(EditTool::Image, icon_color, cx))
                     .child(self.button(EditTool::Link, icon_color, cx)),
