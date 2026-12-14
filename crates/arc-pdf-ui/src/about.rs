@@ -4,25 +4,24 @@
 use gpui::prelude::*;
 use gpui::*;
 
+use crate::chrome::{chrome_window_options, ChromeOptions};
+
 pub struct AboutWindow;
 
 impl AboutWindow {
     pub fn open(cx: &mut App) {
-        let bounds = WindowBounds::centered(None, size(px(420.), px(260.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(bounds),
-            titlebar: Some(TitlebarOptions {
-                title: Some("About Arc PDF".into()),
-                appears_transparent: true,
-                traffic_light_position: Some(point(px(20.), px(14.))),
-            }),
-            window_background: if cfg!(target_os = "macos") {
-                WindowBackgroundAppearance::Blurred
-            } else {
-                WindowBackgroundAppearance::Opaque
+        // About always opens centred, so it has no persisted frame key.
+        let options = chrome_window_options(
+            ChromeOptions {
+                frame: None,
+                title: "About Arc PDF".into(),
+                default_size: size(px(420.), px(260.)),
+                frame_min: size(px(420.), px(260.)),
+                window_min_size: None,
+                linux_app_id: None,
             },
-            ..Default::default()
-        };
+            cx,
+        );
         cx.open_window(options, |_, cx| cx.new(|_| Self)).ok();
     }
 }

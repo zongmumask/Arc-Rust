@@ -98,7 +98,8 @@ use crate::markup_toolbar::{
     MarkupStrokeChanged, MarkupTool, MarkupToolSelected, MarkupToolbar,
 };
 use crate::text_markup_panel::{LookupRequested, MarkupRequested, TextMarkupPanel, TranslateRequested};
-use crate::window_state;
+use crate::chrome::observe_frame;
+use crate::window_state::WindowFrameKey;
 use arc_pdf_view::{
     AnnotationEdited, AnnotationPanelRequested, AnnotationSelected, EditActionRequested, EditPhase,
     FillSignActionRequested, InkDragCommitted, NavigationPanelState, PageFlightSource,
@@ -308,12 +309,10 @@ pub struct PdfWindow {
     path: PathBuf,
     sidebar_open: bool,
     /// Native glass behind the sidebar, matching the Library window.
-    sidebar_glass: crate::platform::NativeSidebarGlass,
+    chrome: crate::chrome::WindowChrome,
     sidebar_anim: Option<PaneAnimation>,
     /// Width remembered so collapsing then expanding restores the same size.
     sidebar_restored_width: Pixels,
-    /// Native glass behind the right inspector, same material as the sidebar.
-    inspector_glass: crate::platform::NativeSidebarGlass,
     inspector_anim: Option<PaneAnimation>,
     /// Animated width; 0 while collapsed, `inspector_width` while expanded.
     inspector_visible_width: Pixels,
@@ -335,6 +334,8 @@ pub struct PdfWindow {
     sidebar_width: Pixels,
     inspector_width: Pixels,
     sidebar_drag: Option<PaneDrag>,
+    /// Width to persist once the current split drag ends.
+    pending_split_width: Option<(crate::chrome::PaneEdge, Pixels)>,
     actor: PdfiumActor,
     pub(crate) reader: Entity<PdfView>,
     navigation: Entity<NavigationPanelState>,
@@ -436,10 +437,7 @@ impl PdfWindow {
     }
 
     pub fn observe_window_bounds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        cx.observe_window_bounds(window, |_, window, _| {
-            window_state::remember_pdf(window);
-        })
-        .detach();
+        observe_frame(WindowFrameKey::Pdf, window, cx);
 
         // macOS `windowShouldClose` → DocumentSaveManager: flush pending work
         // before letting the window (and its actor) go away. The callback is
@@ -763,10 +761,12 @@ impl PdfWindow {
         Self {
             path,
             sidebar_open,
-            sidebar_glass: Default::default(),
+            chrome: crate::chrome::WindowChrome {
+                glass: crate::chrome::GlassPanes::right(),
+                ..Default::default()
+            },
             sidebar_anim: None,
             sidebar_restored_width: px(sidebar_width_pt),
-            inspector_glass: crate::platform::NativeSidebarGlass::right(),
             inspector_anim: None,
             inspector_visible_width: px(0.),
             inspector_open: false,
@@ -784,6 +784,7 @@ impl PdfWindow {
             sidebar_width: if sidebar_open { px(sidebar_width_pt) } else { px(0.) },
             inspector_width: px(crate::settings::pdf_inspector_width()),
             sidebar_drag: None,
+            pending_split_width: None,
             actor,
             reader,
             navigation,
@@ -2570,50 +2571,6 @@ impl PdfWindow {
         }
     }
 
-    fn resize_strip(&self, drag: PaneDrag, dark: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let accent = if dark { rgb(0x0A84FF) } else { rgb(0x007AFF) };
-        div()
-            .id(drag.id())
-            .group(drag.id())
-            .absolute()
-            .top(px(0.))
-            .bottom(px(0.))
-            .left(if drag == PaneDrag::Sidebar {
-                self.sidebar_width - px(7.)
-            } else {
-                px(0.)
-            })
-            .right(if drag == PaneDrag::Inspector {
-                self.inspector_width - px(7.)
-            } else {
-                px(0.)
-            })
-            .w(px(15.))
-            .cursor_col_resize()
-            // Hidden like the Library split: only hover or drag paints the line.
-            .child(
-                div()
-                    .absolute()
-                    .top(px(0.))
-                    .bottom(px(0.))
-                    .left(px(6.))
-                    .w(px(2.))
-                    .rounded(px(1.))
-                    .when(self.sidebar_drag == Some(drag), |line| line.bg(accent))
-                    .group_hover(drag.id(), move |line| line.bg(accent)),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _window, cx| {
-                    this.sidebar_drag = Some(drag);
-                    cx.notify();
-                }),
-            )
-    }
-
-
-
-
     fn fillsign_draft_panel(&self) -> Option<AnyElement> {
         let draft = self.fillsign_draft.as_ref()?;
         Some(
@@ -3306,18 +3263,13 @@ impl PdfWindow {
         // pages mode the grid's background reaches the window edge (Swift
         // adds PagesViewController.view over the whole content view), so the
         // chrome must use the same fill instead of the reader's white plane.
+        let palette = crate::chrome::ChromePalette::new(dark);
         let content_bg = if self.pages_view_active {
             pages_background(dark)
-        } else if dark {
-            rgb(0x1C1C1C)
         } else {
-            rgb(0xFFFFFF)
+            palette.content_bg
         };
-        let muted: Hsla = if dark {
-            rgb(0x98989D).into()
-        } else {
-            rgb(0x6E6E73).into()
-        };
+        let muted = palette.muted;
         div()
             .h(TOOLBAR_HEIGHT)
             .flex_none()
@@ -3357,6 +3309,92 @@ impl PdfWindow {
 impl Focusable for PdfWindow {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus.clone()
+    }
+}
+
+impl crate::chrome::ChromeHost for PdfWindow {
+    fn chrome_split_width(&self, edge: crate::chrome::PaneEdge) -> Pixels {
+        match edge {
+            crate::chrome::PaneEdge::Left => self.sidebar_width,
+            crate::chrome::PaneEdge::Right => self.inspector_width,
+        }
+    }
+
+    fn chrome_split_other_width(&self, _edge: crate::chrome::PaneEdge) -> Pixels {
+        // PDF clamps against the centre column only.
+        px(0.)
+    }
+
+    fn chrome_split_spec(&self, edge: crate::chrome::PaneEdge) -> crate::chrome::SplitSpec {
+        use crate::chrome::{PaneEdge, SplitSpec};
+        let (min, max) = match edge {
+            PaneEdge::Left => (PDF_SIDEBAR_MIN, PDF_SIDEBAR_MAX),
+            PaneEdge::Right => (PDF_INSPECTOR_MIN, PDF_INSPECTOR_MAX),
+        };
+        SplitSpec {
+            edge,
+            min,
+            max,
+            center_min: PDF_CENTER_MIN,
+        }
+    }
+
+    fn chrome_center_min(&self) -> Pixels {
+        PDF_CENTER_MIN
+    }
+
+    fn chrome_dragging(&self) -> Option<crate::chrome::PaneEdge> {
+        use crate::chrome::PaneEdge;
+        match self.sidebar_drag {
+            Some(PaneDrag::Sidebar) => Some(PaneEdge::Left),
+            Some(PaneDrag::Inspector) => Some(PaneEdge::Right),
+            None => None,
+        }
+    }
+
+    fn chrome_begin_drag(&mut self, edge: crate::chrome::PaneEdge, cx: &mut Context<Self>) {
+        use crate::chrome::PaneEdge;
+        self.sidebar_drag = Some(match edge {
+            PaneEdge::Left => PaneDrag::Sidebar,
+            PaneEdge::Right => PaneDrag::Inspector,
+        });
+        cx.notify();
+    }
+
+    fn chrome_end_drag(&mut self, cx: &mut Context<Self>) {
+        // Persist once, not on every pointer move.
+        if let Some((edge, width)) = self.pending_split_width.take() {
+            match edge {
+                crate::chrome::PaneEdge::Left => {
+                    crate::settings::set_pdf_sidebar(self.sidebar_open, width.into());
+                }
+                crate::chrome::PaneEdge::Right => {
+                    crate::settings::set_pdf_inspector_width(width.into());
+                }
+            }
+        }
+        self.sidebar_drag = None;
+        cx.notify();
+    }
+
+    fn chrome_set_width(
+        &mut self,
+        edge: crate::chrome::PaneEdge,
+        width: Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::chrome::PaneEdge;
+        match edge {
+            PaneEdge::Left => {
+                self.sidebar_width = width;
+                self.sidebar_restored_width = width;
+            }
+            PaneEdge::Right => {
+                self.inspector_width = width;
+            }
+        }
+        self.pending_split_width = Some((edge, width));
+        cx.notify();
     }
 }
 
@@ -3430,22 +3468,18 @@ impl Render for PdfWindow {
             self.scrollbar = Some(crate::scrollbar::ScrollBar::new(handle));
         }
         let sidebar_width = self.sidebar_width;
-        let glass_dark = matches!(
-            window.appearance(),
-            WindowAppearance::Dark | WindowAppearance::VibrantDark
-        );
-        self.sidebar_glass.sync(
+        let glass_dark = crate::chrome::is_dark(window.appearance());
+        let inspector_width = self.inspector_visible_width;
+        self.chrome.glass.sync(
             if self.sidebar_open {
                 f32::from(sidebar_width)
             } else {
                 0.
             },
+            f32::from(inspector_width),
             window,
             glass_dark,
         );
-        let inspector_width = self.inspector_visible_width;
-        self.inspector_glass
-            .sync(f32::from(inspector_width), window, glass_dark);
         self.navigation.update(cx, |nav, _| nav.set_sidebar_width(sidebar_width));
         // Keep the AI panel's read-only document context fresh.
         let title = self
@@ -3560,13 +3594,7 @@ impl Render for PdfWindow {
         // LibraryWindow keeps this layer transparent when the native glass
         // view is available; an opaque fill here would cover the glass that
         // sits beneath GPUI's surface.
-        let workspace_bg: Hsla = if crate::platform::NativeSidebarGlass::supported() {
-            hsla(0., 0., 0., 0.)
-        } else if dark {
-            rgb(0x1C1C1E).into()
-        } else {
-            rgb(0xF7F7F7).into()
-        };
+        let workspace_bg = crate::chrome::ChromePalette::new(dark).workspace_bg;
         div()
             .id("pdf-workspace")
             .key_context("pdf")
@@ -3679,16 +3707,33 @@ impl Render for PdfWindow {
                     .child(right)
                     .children(self.pages_panel(dark, cx))
                     .children(self.pages_transition_overlay())
-                    .children(self.overlay(window, cx))
+                    .children(
+                        self.sidebar_drag
+                            .map(|_| crate::chrome::resize_overlay::<Self>(cx)),
+                    )
                     .children(scrollbar_el),
             )
             .child(if self.sidebar_open && drag != Some(PaneDrag::Inspector) {
-                self.resize_strip(PaneDrag::Sidebar, dark, cx).into_any_element()
+                crate::chrome::resize_strip::<Self>(
+                    "pdf-sidebar-resize",
+                    crate::chrome::PaneEdge::Left,
+                    self.sidebar_width,
+                    drag == Some(PaneDrag::Sidebar),
+                    crate::chrome::ChromePalette::new(dark).accent,
+                    cx,
+                )
             } else {
                 div().into_any_element()
             })
             .child(if self.inspector_open && drag != Some(PaneDrag::Sidebar) {
-                self.resize_strip(PaneDrag::Inspector, dark, cx).into_any_element()
+                crate::chrome::resize_strip::<Self>(
+                    "pdf-inspector-resize",
+                    crate::chrome::PaneEdge::Right,
+                    self.inspector_width,
+                    drag == Some(PaneDrag::Inspector),
+                    crate::chrome::ChromePalette::new(dark).accent,
+                    cx,
+                )
             } else {
                 div().into_any_element()
             })

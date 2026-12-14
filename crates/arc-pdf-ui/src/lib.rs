@@ -6,6 +6,7 @@ mod about;
 mod ai_panel;
 mod batch;
 mod batch_window;
+mod chrome;
 mod context_menu;
 mod edit_toolbar;
 mod fillsign_toolbar;

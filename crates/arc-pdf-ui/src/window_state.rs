@@ -1,4 +1,4 @@
-//! Local window frame persistence for Library and PDF windows.
+//! Local window frame persistence for the app's windows.
 
 use gpui::{point, px, size, Bounds, Pixels, Window, WindowBounds};
 use serde::{Deserialize, Serialize};
@@ -17,13 +17,15 @@ struct Store {
     library: Option<Frame>,
     pdf: Option<Frame>,
     settings: Option<Frame>,
+    batch: Option<Frame>,
 }
 
 #[derive(Clone, Copy)]
-enum Kind {
+pub enum WindowFrameKey {
     Library,
     Pdf,
     Settings,
+    Batch,
 }
 
 fn store_path() -> Option<PathBuf> {
@@ -63,25 +65,22 @@ fn save(store: &Store) {
     }
 }
 
-fn frame(kind: Kind) -> Option<Frame> {
+fn frame(key: WindowFrameKey) -> Option<Frame> {
     let store = load();
-    match kind {
-        Kind::Library => store.library,
-        Kind::Pdf => store.pdf,
-        Kind::Settings => store.settings,
+    match key {
+        WindowFrameKey::Library => store.library,
+        WindowFrameKey::Pdf => store.pdf,
+        WindowFrameKey::Settings => store.settings,
+        WindowFrameKey::Batch => store.batch,
     }
 }
 
-pub fn library_bounds(min_width: Pixels, min_height: Pixels) -> Option<Bounds<Pixels>> {
-    bounds(frame(Kind::Library), min_width, min_height)
-}
-
-pub fn pdf_bounds(min_width: Pixels, min_height: Pixels) -> Option<Bounds<Pixels>> {
-    bounds(frame(Kind::Pdf), min_width, min_height)
-}
-
-pub fn settings_bounds(min_width: Pixels, min_height: Pixels) -> Option<Bounds<Pixels>> {
-    bounds(frame(Kind::Settings), min_width, min_height)
+pub fn bounds_for(
+    key: WindowFrameKey,
+    min_width: Pixels,
+    min_height: Pixels,
+) -> Option<Bounds<Pixels>> {
+    bounds(frame(key), min_width, min_height)
 }
 
 fn bounds(stored: Option<Frame>, min_width: Pixels, min_height: Pixels) -> Option<Bounds<Pixels>> {
@@ -97,19 +96,7 @@ fn bounds(stored: Option<Frame>, min_width: Pixels, min_height: Pixels) -> Optio
     ))
 }
 
-pub fn remember_library(window: &mut Window) {
-    remember(Kind::Library, window);
-}
-
-pub fn remember_pdf(window: &mut Window) {
-    remember(Kind::Pdf, window);
-}
-
-pub fn remember_settings(window: &mut Window) {
-    remember(Kind::Settings, window);
-}
-
-fn remember(kind: Kind, window: &mut Window) {
+pub fn remember(key: WindowFrameKey, window: &mut Window) {
     let WindowBounds::Windowed(bounds) = window.window_bounds() else {
         return;
     };
@@ -123,10 +110,11 @@ fn remember(kind: Kind, window: &mut Window) {
         return;
     }
     let mut store = load();
-    match kind {
-        Kind::Library => store.library = Some(frame),
-        Kind::Pdf => store.pdf = Some(frame),
-        Kind::Settings => store.settings = Some(frame),
+    match key {
+        WindowFrameKey::Library => store.library = Some(frame),
+        WindowFrameKey::Pdf => store.pdf = Some(frame),
+        WindowFrameKey::Settings => store.settings = Some(frame),
+        WindowFrameKey::Batch => store.batch = Some(frame),
     }
     save(&store);
 }

@@ -22,6 +22,17 @@ const BATCH_WINDOW_SIZE: Size<Pixels> = size(px(1120.), px(680.));
 const BATCH_WINDOW_MIN_SIZE: Size<Pixels> = size(px(900.), px(560.));
 const BATCH_SIDEBAR_WIDTH: Pixels = px(180.);
 const BATCH_INSPECTOR_WIDTH: Pixels = px(280.);
+const BATCH_SIDEBAR_MIN: Pixels = px(140.);
+const BATCH_SIDEBAR_MAX: Pixels = px(320.);
+const BATCH_INSPECTOR_MIN: Pixels = px(220.);
+const BATCH_INSPECTOR_MAX: Pixels = px(420.);
+const BATCH_CENTER_MIN: Pixels = px(400.);
+
+/// Glass-backed panes stay transparent so the native material shows through;
+/// elsewhere use the same translucent neutral wash as LibraryWindow.
+fn panel_background(dark: bool) -> Hsla {
+    crate::chrome::ChromePalette::new(dark).pane_bg
+}
 
 thread_local! {
     static BATCH_WINDOW: RefCell<Option<WindowHandle<BatchWindow>>> = const { RefCell::new(None) };
@@ -67,6 +78,11 @@ pub struct BatchWindow {
     task: BatchTask,
     files: Vec<BatchFile>,
     status: Option<String>,
+    sidebar_width: Pixels,
+    inspector_width: Pixels,
+    drag: Option<crate::chrome::PaneEdge>,
+    /// Native glass behind the left task sidebar and right options panel.
+    chrome: crate::chrome::WindowChrome,
 }
 
 impl BatchWindow {
@@ -78,12 +94,20 @@ impl BatchWindow {
     ) -> Self {
         let task = task.unwrap_or(BatchTask::Ocr);
         let files = collect_files(initial_files, task.extensions());
+        crate::chrome::observe_frame(crate::window_state::WindowFrameKey::Batch, window, cx);
         Self {
             appearance: window.appearance(),
             focus: cx.focus_handle(),
             task,
             files,
             status: None,
+            sidebar_width: BATCH_SIDEBAR_WIDTH,
+            inspector_width: BATCH_INSPECTOR_WIDTH,
+            drag: None,
+            chrome: crate::chrome::WindowChrome {
+                glass: crate::chrome::GlassPanes::right(),
+                ..Default::default()
+            },
         }
     }
 
@@ -193,7 +217,6 @@ impl BatchWindow {
         dark: bool,
         fg: Hsla,
         muted: Hsla,
-        border: Rgba,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let icon_color: Hsla = fg.into();
@@ -203,10 +226,10 @@ impl BatchWindow {
             .flex()
             .items_center()
             .gap(px(8.))
-            .pl(px(92.))
+            // Traffic lights sit over the full-height sidebar, so only the
+            // usual inset is needed here.
+            .pl(px(10.))
             .pr(px(10.))
-            .border_b_1()
-            .border_color(border)
             .title_bar()
             .child(
                 div()
@@ -240,18 +263,20 @@ impl BatchWindow {
         dark: bool,
         fg: Hsla,
         muted: Hsla,
-        border: Rgba,
         accent: Hsla,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let selected_bg = hsla(0.58, 0.9, 0.6, 0.16);
         div()
-            .w(BATCH_SIDEBAR_WIDTH)
+            .w(self.sidebar_width)
             .h_full()
             .flex_none()
-            .bg(if dark { rgb(0x242426) } else { rgb(0xF0F0F2) })
-            .border_r_1()
-            .border_color(border)
+            .flex()
+            .flex_col()
+            .bg(panel_background(dark))
+            // The side pane spans the toolbar row; keep its content clear of
+            // the traffic lights by reserving the same height as the titlebar.
+            .child(div().h(TOOLBAR_HEIGHT).flex_none())
             .child(
                 div()
                     .pt(px(14.))
@@ -407,7 +432,7 @@ impl BatchWindow {
 
         div()
             .flex_1()
-            .min_w(px(400.))
+            .min_w(BATCH_CENTER_MIN)
             .h_full()
             .flex()
             .flex_col()
@@ -439,14 +464,13 @@ impl BatchWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         div()
-            .w(BATCH_INSPECTOR_WIDTH)
+            .w(self.inspector_width)
             .h_full()
             .flex_none()
             .flex()
             .flex_col()
-            .bg(if dark { rgb(0x242426) } else { rgb(0xF0F0F2) })
-            .border_l_1()
-            .border_color(border)
+            .bg(panel_background(dark))
+            .child(div().h(TOOLBAR_HEIGHT).flex_none())
             .child(
                 div()
                     .h(px(44.))
@@ -514,46 +538,134 @@ impl Focusable for BatchWindow {
     }
 }
 
+impl crate::chrome::ChromeHost for BatchWindow {
+    fn chrome_split_width(&self, edge: crate::chrome::PaneEdge) -> Pixels {
+        use crate::chrome::PaneEdge;
+        match edge {
+            PaneEdge::Left => self.sidebar_width,
+            PaneEdge::Right => self.inspector_width,
+        }
+    }
+
+    fn chrome_split_spec(&self, edge: crate::chrome::PaneEdge) -> crate::chrome::SplitSpec {
+        use crate::chrome::{PaneEdge, SplitSpec};
+        match edge {
+            PaneEdge::Left => SplitSpec {
+                edge,
+                min: BATCH_SIDEBAR_MIN,
+                max: BATCH_SIDEBAR_MAX,
+                center_min: BATCH_CENTER_MIN,
+            },
+            PaneEdge::Right => SplitSpec {
+                edge,
+                min: BATCH_INSPECTOR_MIN,
+                max: BATCH_INSPECTOR_MAX,
+                center_min: BATCH_CENTER_MIN,
+            },
+        }
+    }
+
+    fn chrome_center_min(&self) -> Pixels {
+        BATCH_CENTER_MIN
+    }
+
+    fn chrome_dragging(&self) -> Option<crate::chrome::PaneEdge> {
+        self.drag
+    }
+
+    fn chrome_begin_drag(&mut self, edge: crate::chrome::PaneEdge, cx: &mut Context<Self>) {
+        self.drag = Some(edge);
+        cx.notify();
+    }
+
+    fn chrome_end_drag(&mut self, cx: &mut Context<Self>) {
+        self.drag = None;
+        cx.notify();
+    }
+
+    fn chrome_set_width(
+        &mut self,
+        edge: crate::chrome::PaneEdge,
+        width: Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::chrome::PaneEdge;
+        match edge {
+            PaneEdge::Left => self.sidebar_width = width,
+            PaneEdge::Right => self.inspector_width = width,
+        }
+        cx.notify();
+    }
+}
+
 impl Render for BatchWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.appearance = window.appearance();
         let dark = self.is_dark();
-        let fg: Hsla = if dark {
-            rgb(0xE7E7E7).into()
-        } else {
-            rgb(0x1D1D1F).into()
-        };
-        let muted: Hsla = if dark {
-            rgb(0x98989D).into()
-        } else {
-            rgb(0x6E6E73).into()
-        };
-        let border = if dark { rgb(0x3B3B3D) } else { rgb(0xD6D6D8) };
-        let accent: Hsla = if dark {
-            rgb(0x0A84FF).into()
-        } else {
-            rgb(0x007AFF).into()
-        };
+        // The native glass views sit beneath GPUI's surface; sync their frames
+        // before the tree is built, as LibraryWindow and PdfWindow do.
+        let glass_dark = crate::chrome::is_dark(window.appearance());
+        self.chrome.glass.sync(
+            f32::from(self.sidebar_width),
+            f32::from(self.inspector_width),
+            window,
+            glass_dark,
+        );
+        let palette = crate::chrome::ChromePalette::new(dark);
+        let fg = palette.fg;
+        let muted = palette.muted;
+        let border = palette.border;
+        let accent = palette.accent;
+        // The side panes span the full window height, so the titlebar lives
+        // inside the centre column rather than above them.
+        let pane_bg = palette.content_bg;
+        let workspace_bg = palette.workspace_bg;
 
-        div()
+        let mut root = div()
             .id("batch-window")
             .track_focus(&self.focus)
             .key_context("batch")
             .size_full()
+            .relative()
             .flex()
-            .flex_col()
-            .bg(if dark { rgb(0x1C1C1E) } else { rgb(0xF7F7F7) })
+            .flex_row()
+            .bg(workspace_bg)
             .text_color(fg)
-            .child(self.render_titlebar(dark, fg, muted, border, cx))
+            .child(self.render_sidebar(dark, fg, muted, accent, cx))
             .child(
                 div()
+                    .relative()
                     .flex_1()
-                    .min_h_0()
+                    .min_w_0()
+                    .h_full()
                     .flex()
-                    .child(self.render_sidebar(dark, fg, muted, border, accent, cx))
-                    .child(self.render_center(dark, fg, muted, border, accent, cx))
-                    .child(self.render_inspector(dark, fg, muted, border, accent, cx)),
+                    .flex_col()
+                    .bg(pane_bg)
+                    .child(self.render_titlebar(dark, fg, muted, cx))
+                    .child(self.render_center(dark, fg, muted, border, accent, cx)),
             )
+            .child(self.render_inspector(dark, fg, muted, border, accent, cx))
+            .child(crate::chrome::resize_strip::<Self>(
+                "batch-split-left",
+                crate::chrome::PaneEdge::Left,
+                self.sidebar_width,
+                self.drag == Some(crate::chrome::PaneEdge::Left),
+                accent,
+                cx,
+            ))
+            .child(crate::chrome::resize_strip::<Self>(
+                "batch-split-right",
+                crate::chrome::PaneEdge::Right,
+                self.inspector_width,
+                self.drag == Some(crate::chrome::PaneEdge::Right),
+                accent,
+                cx,
+            ));
+
+        if self.drag.is_some() {
+            root = root.child(crate::chrome::resize_overlay::<Self>(cx));
+        }
+        root
     }
 }
 
@@ -589,28 +701,17 @@ pub(crate) fn open_batch_window(
 }
 
 fn window_options(cx: &App) -> WindowOptions {
-    #[allow(unused_mut)]
-    let mut options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, BATCH_WINDOW_SIZE, cx)),
-        window_min_size: Some(BATCH_WINDOW_MIN_SIZE),
-        window_background: if cfg!(target_os = "macos") {
-            WindowBackgroundAppearance::Blurred
-        } else {
-            WindowBackgroundAppearance::Opaque
+    crate::chrome::chrome_window_options(
+        crate::chrome::ChromeOptions {
+            frame: Some(crate::window_state::WindowFrameKey::Batch),
+            title: tr("batch.title").into_owned().into(),
+            default_size: BATCH_WINDOW_SIZE,
+            frame_min: BATCH_WINDOW_MIN_SIZE,
+            window_min_size: Some(BATCH_WINDOW_MIN_SIZE),
+            linux_app_id: Some("arc-pdf-batch"),
         },
-        titlebar: Some(TitlebarOptions {
-            title: Some(tr("batch.title").into_owned().into()),
-            appears_transparent: true,
-            traffic_light_position: Some(point(px(20.), px(14.))),
-        }),
-        ..Default::default()
-    };
-    #[cfg(target_os = "linux")]
-    {
-        options.icon = crate::platform::window_icon();
-        options.app_id = Some("arc-pdf-batch".into());
-    }
-    options
+        cx,
+    )
 }
 
 fn collect_files(paths: Vec<PathBuf>, extensions: &[&str]) -> Vec<BatchFile> {
