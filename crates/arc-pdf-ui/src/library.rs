@@ -16,7 +16,8 @@ use crate::pdf_window::PdfWindow;
 use crate::tooltip::TipExt;
 use crate::recents::RecentEntry;
 use crate::thumbnails::{self, ThumbnailKey, ThumbnailKind};
-use crate::window_state;
+use crate::chrome::{chrome_window_options, observe_frame, ChromeOptions};
+use crate::window_state::WindowFrameKey;
 const LIBRARY_GRID_COLUMNS: usize = 4;
 
 fn with_tooltip(
@@ -38,66 +39,34 @@ use crate::style::{
 /// Window options for documents: draw the toolbar in the macOS titlebar row,
 /// clear of the traffic lights, just like the library window.
 pub fn pdf_window_options(cx: &App) -> WindowOptions {
-    let bounds = window_state::pdf_bounds(px(800.), px(600.))
-        .map(WindowBounds::Windowed)
-        .unwrap_or_else(|| WindowBounds::centered(None, size(px(1200.), px(800.)), cx));
-    #[allow(unused_mut)]
-    let mut options = WindowOptions {
-        window_bounds: Some(bounds),
-        // Same material as the Library and batch windows: in Light mode a
-        // default Opaque background paints the transparent titlebar row black.
-        window_background: if cfg!(target_os = "macos") {
-            WindowBackgroundAppearance::Blurred
-        } else {
-            WindowBackgroundAppearance::Opaque
+    chrome_window_options(
+        ChromeOptions {
+            frame: Some(WindowFrameKey::Pdf),
+            // Hidden natively on macOS; shown on Windows/Linux taskbars.
+            title: crate::APP_NAME.into(),
+            default_size: size(px(1200.), px(800.)),
+            frame_min: size(px(800.), px(600.)),
+            window_min_size: None,
+            linux_app_id: Some("arc-pdf"),
         },
-        titlebar: Some(TitlebarOptions {
-            // The native title is hidden on macOS; this name is what Windows
-            // taskbar and Linux window lists show.
-            title: Some(crate::APP_NAME.into()),
-            appears_transparent: true,
-            traffic_light_position: Some(point(px(20.), px(14.))),
-        }),
-        ..Default::default()
-    };
-    #[cfg(target_os = "linux")]
-    {
-        options.icon = crate::platform::window_icon();
-        options.app_id = Some("arc-pdf".into());
-    }
-    options
+        cx,
+    )
 }
 
 /// Open the library in its own window. Callers that replace the last PDF
 /// window open this first so a window remains while the old one tears down.
 pub fn open_library_window(cx: &mut App) {
-    let bounds = window_state::library_bounds(
-        crate::LIBRARY_MIN_SIZE.width,
-        crate::LIBRARY_MIN_SIZE.height,
-    )
-    .map(WindowBounds::Windowed)
-    .unwrap_or_else(|| WindowBounds::centered(None, crate::LIBRARY_DEFAULT_SIZE, cx));
-    #[allow(unused_mut)]
-    let mut options = WindowOptions {
-        window_bounds: Some(bounds),
-        window_min_size: Some(crate::LIBRARY_MIN_SIZE),
-        window_background: if cfg!(target_os = "macos") {
-            WindowBackgroundAppearance::Blurred
-        } else {
-            WindowBackgroundAppearance::Opaque
+    let options = chrome_window_options(
+        ChromeOptions {
+            frame: Some(WindowFrameKey::Library),
+            title: crate::APP_NAME.into(),
+            default_size: crate::LIBRARY_DEFAULT_SIZE,
+            frame_min: crate::LIBRARY_MIN_SIZE,
+            window_min_size: Some(crate::LIBRARY_MIN_SIZE),
+            linux_app_id: Some("arc-pdf"),
         },
-        titlebar: Some(TitlebarOptions {
-            title: Some(crate::APP_NAME.into()),
-            appears_transparent: true,
-            traffic_light_position: Some(point(px(20.), px(14.))),
-        }),
-        ..Default::default()
-    };
-    #[cfg(target_os = "linux")]
-    {
-        options.icon = crate::platform::window_icon();
-        options.app_id = Some("arc-pdf".into());
-    }
+        cx,
+    );
     cx.open_window(options, |window, cx| {
         cx.new(|cx| LibraryWindow::new(window, cx))
     })
@@ -168,18 +137,14 @@ pub struct LibraryWindow {
     thumbnails: HashMap<ThumbnailKey, Arc<Image>>,
     thumbnail_pending: RefCell<HashSet<ThumbnailKey>>,
     sidebar_drag: bool,
-    #[cfg(target_os = "macos")]
-    glass: crate::platform::NativeSidebarGlass,
+    chrome: crate::chrome::WindowChrome,
 }
 
 impl LibraryWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let appearance = window.appearance();
         window.observe_window_appearance(|_window, _cx| {}).detach();
-        cx.observe_window_bounds(window, |_, window, _| {
-            window_state::remember_library(window);
-        })
-        .detach();
+        observe_frame(WindowFrameKey::Library, window, cx);
 
         Self {
             appearance,
@@ -195,8 +160,7 @@ impl LibraryWindow {
             thumbnails: HashMap::new(),
             thumbnail_pending: RefCell::new(HashSet::new()),
             sidebar_drag: false,
-            #[cfg(target_os = "macos")]
-            glass: crate::platform::NativeSidebarGlass::default(),
+            chrome: Default::default(),
         }
     }
 
@@ -389,17 +353,11 @@ impl LibraryWindow {
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let dark = self.is_dark();
-        #[cfg(target_os = "macos")]
-        let sidebar_bg = if crate::platform::NativeSidebarGlass::supported() {
-            hsla(0.0, 0.0, 0.0, 0.0)
-        } else {
-            hsla(0.0, 0.0, 0.0, if dark { 0.22 } else { 0.12 })
-        };
-        #[cfg(not(target_os = "macos"))]
-        let sidebar_bg = if dark { rgb(0x232325) } else { rgb(0xECECEE) };
-        let fg = if dark { rgb(0xE7E7E7) } else { rgb(0x1D1D1F) };
-        let muted: Hsla = if dark { rgb(0x98989D).into() } else { rgb(0x6E6E73).into() };
-        let accent: Hsla = if dark { rgb(0x0A84FF).into() } else { rgb(0x007AFF).into() };
+        let palette = crate::chrome::ChromePalette::new(dark);
+        let sidebar_bg = palette.pane_bg;
+        let fg = palette.fg;
+        let muted = palette.muted;
+        let accent = palette.accent;
         let selected_bg = if dark {
             hsla(0.60, 0.95, 0.55, 0.15)
         } else {
@@ -970,26 +928,71 @@ impl Focusable for LibraryWindow {
     }
 }
 
+impl crate::chrome::ChromeHost for LibraryWindow {
+    fn chrome_split_width(&self, edge: crate::chrome::PaneEdge) -> Pixels {
+        match edge {
+            crate::chrome::PaneEdge::Left => self.sidebar_width,
+            crate::chrome::PaneEdge::Right => px(0.),
+        }
+    }
+
+    fn chrome_split_spec(&self, edge: crate::chrome::PaneEdge) -> crate::chrome::SplitSpec {
+        crate::chrome::SplitSpec {
+            edge,
+            min: SIDEBAR_MIN,
+            max: SIDEBAR_MAX,
+            center_min: BROWSER_MIN,
+        }
+    }
+
+    fn chrome_center_min(&self) -> Pixels {
+        BROWSER_MIN
+    }
+
+    fn chrome_dragging(&self) -> Option<crate::chrome::PaneEdge> {
+        self.sidebar_drag.then_some(crate::chrome::PaneEdge::Left)
+    }
+
+    fn chrome_begin_drag(&mut self, _edge: crate::chrome::PaneEdge, cx: &mut Context<Self>) {
+        self.sidebar_drag = true;
+        cx.notify();
+    }
+
+    fn chrome_end_drag(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_drag = false;
+        cx.notify();
+    }
+
+    fn chrome_set_width(
+        &mut self,
+        _edge: crate::chrome::PaneEdge,
+        width: Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebar_width = width;
+        cx.notify();
+    }
+}
+
 impl Render for LibraryWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.appearance = window.appearance();
         let dark = self.is_dark();
-        #[cfg(target_os = "macos")]
-        self.glass.sync(
+        let palette = crate::chrome::ChromePalette::new(dark);
+        self.chrome.glass.sync(
             if self.sidebar_open {
                 f32::from(self.sidebar_width)
             } else {
                 0.
             },
+            0.,
             window,
             dark,
         );
 
-        let muted: Hsla = if dark { rgb(0x98989D).into() } else { rgb(0x6E6E73).into() };
-        // quiet-md Theme::bg_body(): the split content plane is the note
-        // itself — pure white in light mode and #1c1c1c in dark mode. The
-        // sidebar keeps the gray window surface, so the two stay distinct.
-        let pane_bg = if dark { rgb(0x1C1C1C) } else { rgb(0xFFFFFF) };
+        let muted = palette.muted;
+        // The content plane stays opaque; the sidebar shows native glass.
+        let pane_bg = palette.content_bg;
 
         let right_pane = div()
             .relative()
@@ -1016,7 +1019,7 @@ impl Render for LibraryWindow {
             .size_full()
             .flex()
             .flex_row()
-            .bg(hsla(0.0, 0.0, 0.0, 0.0))
+            .bg(palette.workspace_bg)
             .when(self.sidebar_open, |d| d.child(self.render_sidebar(cx)))
             .child(right_pane);
 
@@ -1050,78 +1053,19 @@ impl Render for LibraryWindow {
         }
 
         if self.sidebar_open {
-            let resize_accent = if dark { rgb(0x0A84FF) } else { rgb(0x007AFF) };
-            root = root.child(
-                div()
-                    .id("library-sidebar-resize")
-                    .group("library-sidebar-resize")
-                    .absolute()
-                    .top(px(0.))
-                    .bottom(px(0.))
-                    .left(self.sidebar_width - px(6.))
-                    .w(px(15.))
-                    .cursor(CursorStyle::ResizeLeftRight)
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(0.))
-                            .bottom(px(0.))
-                            .left(px(5.))
-                            .w(px(2.))
-                            .rounded(px(1.))
-                            .when(self.sidebar_drag, |line| line.bg(resize_accent))
-                            .group_hover("library-sidebar-resize", move |line| {
-                                line.bg(resize_accent)
-                            }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.sidebar_drag = true;
-                            cx.notify();
-                        }),
-                    ),
-            );
+            let accent = crate::chrome::ChromePalette::new(dark).accent;
+            root = root.child(crate::chrome::resize_strip::<Self>(
+                "library-sidebar-resize",
+                crate::chrome::PaneEdge::Left,
+                self.sidebar_width,
+                self.sidebar_drag,
+                accent,
+                cx,
+            ));
         }
 
         if self.sidebar_drag {
-            root = root.child(
-                deferred(
-                    div()
-                        .id("library-sidebar-resize-overlay")
-                        .absolute()
-                        .inset_0()
-                        .occlude()
-                        .cursor(CursorStyle::ResizeLeftRight)
-                        .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
-                            if ev.pressed_button != Some(MouseButton::Left) {
-                                this.sidebar_drag = false;
-                                cx.notify();
-                                return;
-                            }
-                            let x = ev.position.x;
-                            let max = SIDEBAR_MAX
-                                .min(px(f32::from(window.viewport_size().width)) - BROWSER_MIN);
-                            this.sidebar_width = x.clamp(SIDEBAR_MIN, max.max(SIDEBAR_MIN));
-                            cx.notify();
-                        }))
-                        .on_mouse_up(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.sidebar_drag = false;
-                                cx.notify();
-                            }),
-                        )
-                        .on_mouse_up_out(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.sidebar_drag = false;
-                                cx.notify();
-                            }),
-                        ),
-                )
-                .with_priority(4),
-            );
+            root = root.child(crate::chrome::resize_overlay::<Self>(cx));
         }
 
         root

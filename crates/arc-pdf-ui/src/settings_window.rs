@@ -7,8 +7,9 @@ use gpui::*;
 use gpui::AppContext;
 
 use crate::i18n::tr;
+use crate::chrome::{chrome_window_options, observe_frame, ChromeOptions};
 use crate::settings::{self, DefaultPageZoom};
-use crate::window_state;
+use crate::window_state::WindowFrameKey;
 
 const SETTINGS_MIN_SIZE: Size<Pixels> = size(px(700.), px(480.));
 const SETTINGS_DEFAULT_SIZE: Size<Pixels> = size(px(1000.), px(660.));
@@ -33,33 +34,29 @@ pub struct SettingsWindow {
     section: Section,
     zoom: DefaultPageZoom,
     observed: bool,
+    /// Native glass behind the sidebar, matching the Library window.
+    chrome: crate::chrome::WindowChrome,
 }
 
 impl SettingsWindow {
     pub fn open(cx: &mut App) {
-        let bounds = window_state::settings_bounds(SETTINGS_MIN_SIZE.width, SETTINGS_MIN_SIZE.height)
-            .map(WindowBounds::Windowed)
-            .unwrap_or_else(|| WindowBounds::centered(None, SETTINGS_DEFAULT_SIZE, cx));
-        let options = WindowOptions {
-            window_bounds: Some(bounds),
-            window_min_size: Some(SETTINGS_MIN_SIZE),
-            window_background: if cfg!(target_os = "macos") {
-                WindowBackgroundAppearance::Blurred
-            } else {
-                WindowBackgroundAppearance::Opaque
+        let options = chrome_window_options(
+            ChromeOptions {
+                frame: Some(WindowFrameKey::Settings),
+                title: tr("Preferences…").into_owned().into(),
+                default_size: SETTINGS_DEFAULT_SIZE,
+                frame_min: SETTINGS_MIN_SIZE,
+                window_min_size: Some(SETTINGS_MIN_SIZE),
+                linux_app_id: None,
             },
-            titlebar: Some(TitlebarOptions {
-                title: Some(tr("Preferences…").into_owned().into()),
-                appears_transparent: true,
-                traffic_light_position: Some(point(px(20.), px(14.))),
-            }),
-            ..Default::default()
-        };
+            cx,
+        );
         cx.open_window(options, |_window, cx| {
             cx.new(|_| Self {
                 section: Section::General,
                 zoom: settings::default_page_zoom(),
                 observed: false,
+                chrome: Default::default(),
             })
         })
         .ok();
@@ -81,20 +78,21 @@ impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.observed {
             self.observed = true;
-            cx.observe_window_bounds(window, |_, window, _| {
-                window_state::remember_settings(window);
-            })
-            .detach();
+            observe_frame(WindowFrameKey::Settings, window, cx);
         }
-        let appearance = window.appearance();
-        let dark = matches!(
-            appearance,
-            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        let dark = crate::chrome::is_dark(window.appearance());
+        self.chrome.glass.sync(
+            f32::from(SIDEBAR_WIDTH),
+            0.,
+            window,
+            crate::chrome::is_dark(window.appearance()),
         );
-        let pane_bg = if dark { rgb(0x1C1C1E) } else { rgb(0xF7F7F7) };
+        let palette = crate::chrome::ChromePalette::new(dark);
+        let pane_bg = palette.pane_bg;
+        let content_bg = palette.content_bg;
         let fg = if dark { rgb(0xE7E7E7) } else { rgb(0x1D1D1F) };
         let muted = if dark { rgb(0x98989D) } else { rgb(0x6E6E73) };
-        let border = if dark { rgb(0x3B3B3D) } else { rgb(0xD6D6D8) };
+        let border = palette.border;
         let hover_bg = if dark { rgb(0x2C2C2E) } else { rgb(0xE5E5EA) };
 
         let sidebar = div()
@@ -126,7 +124,7 @@ impl Render for SettingsWindow {
                             .left(px(6.))
                             .w(px(2.))
                             .rounded(px(1.))
-                            .group_hover("settings-split", |line| line.bg(rgb(0x0A84FF))),
+                            .group_hover("settings-split", move |line| line.bg(palette.accent)),
                     ),
             )
             .child(self.sidebar_row(Section::General, dark, cx))
@@ -138,7 +136,7 @@ impl Render for SettingsWindow {
             .min_w_0()
             .flex()
             .flex_col()
-            .bg(pane_bg)
+            .bg(content_bg)
             .child(
                 div()
                     .h(px(52.))
@@ -162,6 +160,7 @@ impl Render for SettingsWindow {
             .size_full()
             .flex()
             .flex_row()
+            .bg(palette.workspace_bg)
             .text_color(fg)
             .child(sidebar)
             .child(detail)
@@ -178,7 +177,13 @@ impl SettingsWindow {
         let selected = self.section == section;
         let hover_bg = if dark { rgb(0x2C2C2E) } else { rgb(0xE5E5EA) };
         let fg = if dark { rgb(0xE7E7E7) } else { rgb(0x1D1D1F) };
-        let accent = rgb(0x0A84FF);
+        let palette = crate::chrome::ChromePalette::new(dark);
+        let accent = palette.accent;
+        let selected_bg: Hsla = if dark {
+            hsla(0.60, 0.95, 0.55, 0.15)
+        } else {
+            hsla(0.60, 0.95, 0.50, 0.15)
+        };
         let id = match section {
             Section::General => "settings-nav-general",
             Section::AiProvider => "settings-nav-ai",
@@ -192,7 +197,7 @@ impl SettingsWindow {
             .gap(px(8.))
             .rounded(px(6.))
             .text_color(fg)
-            .when(selected, |d| d.bg(hover_bg))
+            .when(selected, |d| d.bg(selected_bg).font_weight(FontWeight::SEMIBOLD))
             .when(!selected, |d| d.hover(move |s| s.bg(hover_bg)))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -203,7 +208,7 @@ impl SettingsWindow {
                     .w(px(6.))
                     .h(px(6.))
                     .rounded(px(3.))
-                    .bg(if selected { accent } else { rgb(0x00000000) }),
+                    .bg(if selected { accent } else { hsla(0., 0., 0., 0.) }),
             )
             .child(section.title())
     }
