@@ -7,6 +7,46 @@ use arc_pdf_core::{Rect, TextSelection};
 use arc_pdfium_sys as sys;
 use std::ptr::NonNull;
 
+/// PDFium emits one rect per horizontal fragment of a visual line (spaces,
+/// kerning and mixed fonts all split a line). ArcPDFKit's
+/// `Selection.quadRects()` / `TextHighlightsView.renderSelections()` coalesce
+/// consecutive fragments whose vertical ranges overlap within 1pt into a
+/// single bounding union, so a line is painted as one connected rect. Mirror
+/// that here: both the transient overlay and the committed markup consume
+/// these rects as quads.
+fn merge_line_rects(rects: Vec<Rect>) -> Vec<Rect> {
+    const SAME_LINE_TOLERANCE: f32 = 1.0;
+
+    let mut fragments = rects
+        .into_iter()
+        .filter(|rect| rect.size.width > 0.0 && rect.size.height > 0.0);
+    let Some(mut quad) = fragments.next() else {
+        return Vec::new();
+    };
+
+    let mut merged = Vec::new();
+    for rect in fragments {
+        let quad_min_y = quad.origin.y;
+        let quad_max_y = quad.origin.y + quad.size.height;
+        let rect_min_y = rect.origin.y;
+        let rect_max_y = rect.origin.y + rect.size.height;
+        let same_line = quad_min_y - SAME_LINE_TOLERANCE <= rect_max_y
+            && quad_max_y + SAME_LINE_TOLERANCE >= rect_min_y;
+        if same_line {
+            let min_x = quad.origin.x.min(rect.origin.x);
+            let min_y = quad_min_y.min(rect_min_y);
+            let max_x = (quad.origin.x + quad.size.width).max(rect.origin.x + rect.size.width);
+            let max_y = quad_max_y.max(rect_max_y);
+            quad = Rect::new(min_x, min_y, max_x - min_x, max_y - min_y);
+        } else {
+            merged.push(quad);
+            quad = rect;
+        }
+    }
+    merged.push(quad);
+    merged
+}
+
 /// Owning `FPDF_TEXTPAGE` handle, tied to the borrowed `Page`.
 pub struct TextPage<'page> {
     pub(crate) handle: NonNull<sys::fpdf_textpage_t__>,
@@ -156,8 +196,9 @@ impl<'page> TextPage<'page> {
         (start, end)
     }
 
-    /// Immutable selection snapshot. Line boxes are converted from PDF's
-    /// bottom-left origin to the reader's top-left page space.
+    /// Immutable selection snapshot. PDFium fragments are coalesced into one
+    /// box per visual line, then converted from PDF's bottom-left origin to
+    /// the reader's top-left page space.
     pub fn selection_snapshot(
         &self,
         start: usize,
@@ -184,7 +225,7 @@ impl<'page> TextPage<'page> {
             start,
             count,
             text: self.text(start, count)?,
-            rects,
+            rects: merge_line_rects(rects),
             generation,
         })
     }
@@ -275,5 +316,63 @@ impl TextPage<'_> {
 impl Drop for TextPage<'_> {
     fn drop(&mut self) {
         serial::with_pdfium(|| unsafe { sys::FPDFText_ClosePage(self.handle.as_ptr()) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::merge_line_rects;
+    use arc_pdf_core::Rect;
+
+    #[test]
+    fn merges_fragments_of_one_line_into_a_single_box() {
+        let rects = vec![
+            Rect::new(10.0, 20.0, 12.0, 10.0),
+            Rect::new(27.0, 20.5, 8.0, 10.0),
+            Rect::new(40.0, 19.5, 15.0, 11.0),
+        ];
+        assert_eq!(
+            merge_line_rects(rects),
+            vec![Rect::new(10.0, 19.5, 45.0, 11.0)]
+        );
+    }
+
+    #[test]
+    fn keeps_distinct_lines_separate() {
+        let rects = vec![
+            Rect::new(10.0, 20.0, 12.0, 10.0),
+            Rect::new(27.0, 20.5, 8.0, 10.0),
+            Rect::new(10.0, 40.0, 20.0, 10.0),
+            Rect::new(35.0, 41.0, 6.0, 10.0),
+        ];
+        assert_eq!(
+            merge_line_rects(rects),
+            vec![
+                Rect::new(10.0, 20.0, 25.0, 10.5),
+                Rect::new(10.0, 40.0, 31.0, 11.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn merges_with_one_point_vertical_tolerance_only() {
+        let rects = vec![
+            Rect::new(0.0, 20.0, 10.0, 10.0),
+            Rect::new(15.0, 31.0, 10.0, 10.0),
+            Rect::new(30.0, 43.0, 10.0, 10.0),
+        ];
+        assert_eq!(
+            merge_line_rects(rects),
+            vec![
+                Rect::new(0.0, 20.0, 25.0, 21.0),
+                Rect::new(30.0, 43.0, 10.0, 10.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn drops_degenerate_fragments() {
+        let rects = vec![Rect::new(0.0, 0.0, 0.0, 0.0), Rect::new(5.0, 8.0, 4.0, 6.0)];
+        assert_eq!(merge_line_rects(rects), vec![Rect::new(5.0, 8.0, 4.0, 6.0)]);
     }
 }

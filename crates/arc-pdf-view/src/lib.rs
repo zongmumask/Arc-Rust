@@ -7,6 +7,7 @@ mod page_view;
 mod pdf_view;
 mod text_edit_session;
 mod tool_state;
+pub mod tooltip;
 
 pub use annotation_layer::{AnnotationLayerKey, AnnotationLayerSnapshot, AnnotationRepresentation, AnnotationSelection};
 pub use navigation::{NavigationEvent, NavigationPanel, NavigationPanelState};

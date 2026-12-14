@@ -5,7 +5,8 @@
 
 use gpui::prelude::*;
 use gpui::*;
-use std::time::Duration;
+
+use crate::tooltip::TipExt;
 
 const TEXT_SVG: &[u8] = include_bytes!("../../../assets/svg/fillsign_text.svg");
 const SIGNATURE_SVG: &[u8] = include_bytes!("../../../assets/svg/fillsign_signature.svg");
@@ -85,23 +86,6 @@ pub struct FillSignToolSelected(pub FillSignTool);
 
 impl EventEmitter<FillSignToolSelected> for FillSignToolbar {}
 
-struct ToolbarTooltip {
-    label: SharedString,
-}
-
-impl Render for ToolbarTooltip {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(px(8.))
-            .py(px(4.))
-            .rounded(px(6.))
-            .bg(rgb(0x2C2C2E))
-            .text_color(rgb(0xFFFFFF))
-            .text_size(px(12.))
-            .child(self.label.clone())
-    }
-}
-
 pub struct FillSignToolbar {
     selected: FillSignTool,
 }
@@ -134,11 +118,7 @@ impl FillSignToolbar {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .tooltip_show_delay(Duration::ZERO)
-            .tooltip(move |_, cx| {
-                let label = SharedString::from(tool.tooltip());
-                cx.new(|_| ToolbarTooltip { label }).into()
-            })
+            .tip(tool.tooltip(), None)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, _, cx| this.select(tool, cx)))
             .child(

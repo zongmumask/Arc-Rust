@@ -7,7 +7,7 @@
 
 use super::PdfWindow;
 use crate::batch::BatchTask;
-use crate::style::small_shadow;
+use crate::style::menu_surface;
 use crate::i18n::tr;
 use gpui::*;
 
@@ -64,7 +64,6 @@ impl PdfWindow {
     pub(super) fn render_tools_popover(
         &self,
         dark: bool,
-        border: Rgba,
         muted: Hsla,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -113,22 +112,21 @@ impl PdfWindow {
                 )
         };
 
-        div()
-            .id("pdf-tools-popover")
-            .absolute()
-            .top(px(36.))
-            .right(px(0.))
-            .w(px(440.))
-            .p(px(16.))
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .rounded(px(8.))
-            .bg(if dark { rgb(0x2C2C2E) } else { rgb(0xFFFFFF) })
-            .border_1()
-            .border_color(border)
-            .shadow(small_shadow())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        menu_surface(
+            div()
+                .id("pdf-tools-popover")
+                .absolute()
+                .top(px(36.))
+                .right(px(0.))
+                .w(px(440.))
+                .p(px(16.))
+                .flex()
+                .flex_col()
+                .gap(px(12.)),
+            dark,
+            px(8.),
+        )
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .h(px(22.))

@@ -3,7 +3,10 @@
 //! First migration slice: the three-pane workspace shell. Sidebar and
 //! inspector are structural placeholders; the center pane hosts the reader.
 
+mod annotation_panel;
 mod history;
+mod image_edit;
+mod text_format_panel;
 mod tools;
 
 use arc_pdf_core::{
@@ -12,7 +15,9 @@ use arc_pdf_core::{
 };
 
 use crate::style::{
-    small_shadow, toolbar_icon_button, toolbar_toggle_button, TitleBarExt, HEADER_CONTENT_INSET,
+    floating_panel, floating_panel_header, floating_panel_hint, floating_panel_value, menu_surface,
+    small_shadow,
+    toolbar_icon_button, toolbar_toggle_button, TitleBarExt, HEADER_CONTENT_INSET,
     PDF_AI_SVG, PDF_CHEVRON_SVG, PDF_EDIT_SVG, PDF_FILLSIGN_SVG, PDF_HOME_SVG, PDF_MARKUP_SVG,
     PDF_PAGES_SVG, PDF_SHARE_SVG, PDF_SIDEBAR_SVG, PDF_TOOLS_SVG, TOOLBAR_HEIGHT, TRAFFIC_LIGHTS_W,
 };
@@ -48,6 +53,12 @@ const PAGES_TOOLBAR_MORE_ICON: Pixels = px(13.);
 const PAGES_TOOLBAR_HOVER_BG: Hsla = hsla(0., 0., 0.667, 0.2);
 const PAGES_TOOLBAR_CLEAR_BG: Hsla = hsla(0., 0., 0., 0.);
 
+// PagesViewController.view.layer.backgroundColor = ThemeColor.primaryColor.
+// Shared by the grid and the titlebar so pages mode reads as one surface.
+fn pages_background(dark: bool) -> Rgba {
+    if dark { rgb(0x1C1C1E) } else { rgb(0xF7F7F7) }
+}
+
 const PAGES_INSERT_SVG: &[u8] = include_bytes!("../../../assets/svg/pages_insert.svg");
 const PAGES_APPEND_SVG: &[u8] = include_bytes!("../../../assets/svg/pages_append.svg");
 const PAGES_ROTATE_SVG: &[u8] = include_bytes!("../../../assets/svg/pages_rotate.svg");
@@ -74,29 +85,6 @@ const ANNOT_FILL_SVG: &[u8] = include_bytes!("../../../assets/svg/panel_fill.svg
 const ANNOT_THICKNESS_SVG: &[u8] = include_bytes!("../../../assets/svg/shape_thickness.svg");
 const ANNOT_DELETE_SVG: &[u8] = include_bytes!("../../../assets/svg/markup_delete.svg");
 
-/// Desktop 1–15 SVGs, renamed to semantic names but kept in the exact visual
-/// order of macOS `TextFormatPanelController` (align×4, B/I/Sup/Sub,
-/// line/paragraph/character spacing, then the four z-order buttons).
-const TF_ICON_SVGS: [&[u8]; 15] = [
-    include_bytes!("../../../assets/svg/tf_align_left.svg"),      // 1
-    include_bytes!("../../../assets/svg/tf_align_center.svg"),    // 2
-    include_bytes!("../../../assets/svg/tf_align_right.svg"),     // 3
-    include_bytes!("../../../assets/svg/tf_align_justify.svg"),   // 4
-    include_bytes!("../../../assets/svg/tf_bold.svg"),            // 5
-    include_bytes!("../../../assets/svg/tf_italic.svg"),          // 6
-    include_bytes!("../../../assets/svg/tf_superscript.svg"),     // 7
-    include_bytes!("../../../assets/svg/tf_subscript.svg"),       // 8
-    include_bytes!("../../../assets/svg/tf_line_spacing.svg"),    // 9
-    include_bytes!("../../../assets/svg/tf_paragraph_after.svg"), // 10
-    include_bytes!("../../../assets/svg/tf_character_spacing.svg"), // 11
-    include_bytes!("../../../assets/svg/tf_bring_to_front.svg"),  // 12
-    include_bytes!("../../../assets/svg/tf_bring_forward.svg"),   // 13
-    include_bytes!("../../../assets/svg/tf_send_backward.svg"),   // 14
-    include_bytes!("../../../assets/svg/tf_send_to_back.svg"),    // 15
-];
-
-/// macOS `Constants.hoverBackgroundColor`: lightGray at 20% alpha.
-const TF_HOVER_BG: Hsla = hsla(0., 0., 0.667, 0.2);
 
 const PAGES_ASPECT: f32 = 1.414;
 const PAGES_FLIGHT_DURATION: Duration = Duration::from_millis(300);
@@ -117,10 +105,14 @@ use arc_pdf_view::{
     PageResourcesReleased, PdfView, SelectionChanged, SelectionCommitted, ToolKind, WorkMode,
 };
 use crate::i18n::tr;
+use self::annotation_panel::AnnotationPanelState;
+use self::text_format_panel::TextFormatState;
+use crate::tooltip::{TipExt, TipSide};
 use arc_pdf_runtime::PdfiumActor;
 use gpui::prelude::*;
 use gpui::*;
 use std::collections::HashMap;
+use std::future::Future;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -146,74 +138,7 @@ actions!(
     ]
 );
 
-/// Live formatting state for the right-side text format inspector.
-/// Mirrors the fields of macOS `TextFormatPanelController` that are not
-/// already stored in `TextModel` (font name/size/spacing live there).
-#[derive(Clone, Debug)]
-struct TextFormatState {
-    alignment: TextAlignment,
-    bold: bool,
-    italic: bool,
-    superscript: bool,
-    subscript: bool,
-    line_spacing: f32,
-    paragraph_after: f32,
-    character_spacing: f32,
-}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TextAlignment { Left, Center, Right, Justify }
-
-/// Actions behind the 12 icon buttons of the text-format panel.
-#[derive(Clone, Copy)]
-enum TfAction {
-    Align(TextAlignment),
-    Bold,
-    Italic,
-    Superscript,
-    Subscript,
-    BringToFront,
-    BringForward,
-    SendBackward,
-    SendToBack,
-}
-
-/// One click of a `StepperInputView`, mirroring the macOS min/max/increment.
-#[derive(Clone, Copy)]
-enum TfStep {
-    FontSize(f32),
-    LineSpacing(f32),
-    ParagraphAfter(f32),
-    CharacterSpacing(f32),
-}
-
-impl Default for TextFormatState {
-    fn default() -> Self {
-        Self {
-            alignment: TextAlignment::Left,
-            bold: false,
-            italic: false,
-            superscript: false,
-            subscript: false,
-            line_spacing: 1.0,
-            paragraph_after: 0.0,
-            character_spacing: 0.0,
-        }
-    }
-}
-
-/// State for the anchored panel opened by clicking an existing annotation.
-/// Mirrors macOS `AnnotationSelectSession` plus the subtype-specific panels.
-#[derive(Clone, Debug)]
-struct AnnotationPanelState {
-    snapshot: arc_pdf_engine::AnnotationSnapshot,
-    bounds: Bounds<Pixels>,
-    note_draft: String,
-    note_editing: bool,
-    /// Matches Swift `StickyNoteSession`: an empty note is removed when its
-    /// panel closes without committed content.
-    is_empty_note_session: bool,
-}
 
 /// Mirrors macOS `PDFSidebarMode` (PDFSidebarPanelController.swift:14-17).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -370,23 +295,6 @@ impl PagesToolbarAction {
     }
 }
 
-struct PagesToolbarTooltip {
-    label: SharedString,
-}
-
-impl Render for PagesToolbarTooltip {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(px(8.))
-            .py(px(4.))
-            .rounded(px(6.))
-            .bg(rgb(0x2C2C2E))
-            .text_size(px(12.))
-            .text_color(rgb(0xFFFFFF))
-            .child(self.label.clone())
-    }
-}
-
 /// Pane width animation, mirroring a short ease-out slide.
 #[derive(Clone, Copy)]
 struct PaneAnimation {
@@ -497,6 +405,36 @@ pub struct PdfWindow {
 }
 
 impl PdfWindow {
+    /// Run an async PDFium operation and apply its result to the live window.
+    /// Encodes the repeated weak-entity upgrade + `update_entity` boilerplate;
+    /// `done` owns whatever reload / history / notify tail the caller needs.
+    fn spawn_actor_op<T, Fut, Done>(cx: &mut Context<Self>, future: Fut, done: Done)
+    where
+        T: Send + 'static,
+        Fut: Future<Output = T> + Send + 'static,
+        Done: FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    {
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let value = future.await;
+            if let Some(this) = weak.upgrade() {
+                cx.update_entity(&this, |window: &mut Self, cx| done(window, value, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Shared completion for annotation mutations: repaint AP layers, refresh
+    /// undo state and notify. Kept as a function item so callers can pass it
+    /// directly to [`Self::spawn_actor_op`].
+    fn annotation_op_done<T>(window: &mut Self, _: T, cx: &mut Context<Self>) {
+        window
+            .reader
+            .update(cx, |reader, cx| reader.reload_annotations(cx));
+        window.refresh_history_status(cx);
+        cx.notify();
+    }
+
     pub fn observe_window_bounds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.observe_window_bounds(window, |_, window, _| {
             window_state::remember_pdf(window);
@@ -550,222 +488,6 @@ impl PdfWindow {
         });
     }
 
-    fn open_annotation_panel(
-        &mut self,
-        snapshot: arc_pdf_engine::AnnotationSnapshot,
-        bounds: Option<Bounds<Pixels>>,
-        cx: &mut Context<Self>,
-    ) {
-        let note_draft = snapshot.contents.clone();
-        // Bounds may be missing for a page outside the current viewport; the
-        // panel still opens using a small fallback anchor.
-        let bounds = bounds.unwrap_or_else(|| {
-            Bounds::new(
-                point(px(24.), px(80.)),
-                size(
-                    px(snapshot.rect.size.width.max(24.)),
-                    px(snapshot.rect.size.height.max(24.)),
-                ),
-            )
-        });
-        let is_note = snapshot.subtype == arc_pdf_engine::AnnotationSubtype::Text;
-        let is_empty_note_session = is_note && snapshot.contents.trim().is_empty();
-        self.annotation_panel = Some(AnnotationPanelState {
-            snapshot,
-            bounds,
-            note_draft,
-            // macOS NotePanelController.viewDidAppear makes textView the first
-            // responder, so a newly opened note is immediately editable.
-            note_editing: is_note,
-            is_empty_note_session,
-        });
-        cx.notify();
-    }
-
-    fn close_annotation_panel(&mut self, cx: &mut Context<Self>) {
-        let Some(panel) = self.annotation_panel.take() else {
-            return;
-        };
-
-        // Swift `NotePanelController.viewDidDisappear` saves non-empty content;
-        // Swift `StickyNoteSession.cleanup` deletes an annotation whose panel
-        // was left empty.
-        if panel.snapshot.subtype == arc_pdf_engine::AnnotationSubtype::Text {
-            if panel.note_draft.trim().is_empty() && panel.is_empty_note_session {
-                let page = panel.snapshot.page;
-                let index = panel.snapshot.index;
-                let actor = self.actor.clone();
-                let weak = cx.entity().downgrade();
-                cx.spawn(async move |_, cx| {
-                    let _ = actor.remove_annotation(page, index).await;
-                    if let Some(this) = weak.upgrade() {
-                        cx.update_entity(&this, |window: &mut Self, cx| {
-                            window
-                                .reader
-                                .update(cx, |reader, cx| reader.reload_annotations(cx));
-                            window.refresh_history_status(cx);
-                            cx.notify();
-                        });
-                    }
-                })
-                .detach();
-            } else if !panel.note_draft.is_empty() && panel.note_draft != panel.snapshot.contents {
-                let mut state = Self::annotation_state_from_snapshot(&panel.snapshot);
-                state.contents = panel.note_draft.clone();
-                self.commit_annotation_state(state, cx);
-            }
-        }
-
-        self.selected_annotation = None;
-        cx.notify();
-    }
-
-    fn annotation_state_from_snapshot(
-        snapshot: &arc_pdf_engine::AnnotationSnapshot,
-    ) -> AnnotationState {
-        AnnotationState {
-            page: snapshot.page,
-            index: snapshot.index,
-            subtype_raw: snapshot.subtype.as_raw(),
-            rect: snapshot.rect,
-            color: snapshot.color,
-            alpha: snapshot.alpha,
-            fill_color: snapshot.fill_color,
-            fill_alpha: snapshot.fill_alpha,
-            border_width: snapshot.border_width,
-            contents: snapshot.contents.clone(),
-            title: snapshot.title.clone(),
-            name: snapshot.name.clone(),
-            date_format: snapshot.date_format.clone(),
-            quads: snapshot.quads.clone(),
-            shape_type: snapshot.shape_type.clone(),
-        }
-    }
-
-    fn sync_panel_snapshot(&mut self, state: &AnnotationState) {
-        if let Some(panel) = self.annotation_panel.as_mut() {
-            panel.snapshot.subtype = arc_pdf_engine::AnnotationSubtype::from_raw(state.subtype_raw);
-            panel.snapshot.rect = state.rect;
-            panel.snapshot.color = state.color;
-            panel.snapshot.alpha = state.alpha;
-            panel.snapshot.fill_color = state.fill_color;
-            panel.snapshot.fill_alpha = state.fill_alpha;
-            panel.snapshot.border_width = state.border_width;
-            panel.snapshot.contents = state.contents.clone();
-            panel.snapshot.title = state.title.clone();
-            panel.snapshot.name = state.name.clone();
-            panel.snapshot.date_format = state.date_format.clone();
-            panel.snapshot.quads = state.quads.clone();
-            panel.snapshot.shape_type = state.shape_type.clone();
-        }
-    }
-
-    fn commit_annotation_state(&mut self, state: AnnotationState, cx: &mut Context<Self>) {
-        let actor = self.actor.clone();
-        let weak = cx.entity().downgrade();
-        cx.spawn(async move |_, cx| {
-            let _ = actor
-                .update_annotation(state.page, state.index, state.clone())
-                .await;
-            if let Some(this) = weak.upgrade() {
-                cx.update_entity(&this, |window: &mut Self, cx| {
-                    window.reader.update(cx, |reader, cx| reader.reload_annotations(cx));
-                    window.refresh_history_status(cx);
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
-    fn patch_annotation(
-        &mut self,
-        patch: impl FnOnce(&mut AnnotationState),
-        cx: &mut Context<Self>,
-    ) {
-        let Some(panel) = self.annotation_panel.as_ref() else {
-            return;
-        };
-        let mut state = Self::annotation_state_from_snapshot(&panel.snapshot);
-        patch(&mut state);
-        self.sync_panel_snapshot(&state);
-        self.commit_annotation_state(state, cx);
-    }
-
-    fn apply_annotation_color(&mut self, color: (f32, f32, f32), cx: &mut Context<Self>) {
-        self.patch_annotation(
-            |state| {
-                state.color = color;
-                state.alpha = 1.0;
-            },
-            cx,
-        );
-    }
-
-    fn apply_annotation_fill(&mut self, color: Option<(f32, f32, f32)>, cx: &mut Context<Self>) {
-        self.patch_annotation(
-            |state| {
-                state.fill_color = color;
-                state.fill_alpha = if color.is_some() { 1.0 } else { 0.0 };
-            },
-            cx,
-        );
-    }
-
-    fn apply_markup_subtype(&mut self, subtype: MarkupSubtype, cx: &mut Context<Self>) {
-        self.patch_annotation(|state| state.subtype_raw = subtype.as_raw(), cx);
-    }
-
-    fn adjust_annotation_border_width(&mut self, delta: f32, cx: &mut Context<Self>) {
-        self.patch_annotation(
-            |state| state.border_width = (state.border_width + delta).clamp(0.5, 30.0),
-            cx,
-        );
-    }
-
-    fn commit_annotation_note(&mut self, cx: &mut Context<Self>) {
-        let Some(contents) = self
-            .annotation_panel
-            .as_ref()
-            .map(|panel| panel.note_draft.clone())
-        else {
-            return;
-        };
-        self.patch_annotation(
-            |state| {
-                state.contents = contents;
-            },
-            cx,
-        );
-        if let Some(panel) = self.annotation_panel.as_mut() {
-            panel.note_editing = false;
-            panel.is_empty_note_session = false;
-        }
-        cx.notify();
-    }
-
-    fn delete_selected_annotation(&mut self, cx: &mut Context<Self>) {
-        let Some(panel) = self.annotation_panel.as_ref() else {
-            return;
-        };
-        let page = panel.snapshot.page;
-        let index = panel.snapshot.index;
-        let actor = self.actor.clone();
-        let weak = cx.entity().downgrade();
-        self.annotation_panel = None;
-        self.selected_annotation = None;
-        cx.spawn(async move |_, cx| {
-            let _ = actor.remove_annotation(page, index).await;
-            if let Some(this) = weak.upgrade() {
-                cx.update_entity(&this, |window: &mut Self, cx| {
-                    window.reader.update(cx, |reader, cx| reader.reload_annotations(cx));
-                    window.refresh_history_status(cx);
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
 
     pub fn new(path: PathBuf, cx: &mut Context<Self>) -> Self {
         let (sidebar_open, sidebar_width_pt) = crate::settings::pdf_sidebar();
@@ -1599,284 +1321,6 @@ impl PdfWindow {
         }
     }
 
-    fn image_at(&self, event: &EditActionRequested) -> Option<(arc_pdf_core::PageId, usize)> {
-        let page = arc_pdf_core::PageId(event.page as u32);
-        let point = Vec2::new(event.x, event.y);
-        self.image_objects.iter().find_map(|(key, edit)| {
-            if key.0 != page
-                || point.x < edit.rect.origin.x
-                || point.x > edit.rect.origin.x + edit.rect.size.width
-                || point.y < edit.rect.origin.y
-                || point.y > edit.rect.origin.y + edit.rect.size.height
-            {
-                return None;
-            }
-            Some(*key)
-        })
-    }
-
-    /// Axis-aligned bounds of a page object's unit-square matrix, including
-    /// rotation and flips.
-    fn object_rect(matrix: arc_pdf_engine::ObjectMatrix) -> Rect {
-        let xs = [
-            matrix.e,
-            matrix.e + matrix.a,
-            matrix.e + matrix.c,
-            matrix.e + matrix.a + matrix.c,
-        ];
-        let ys = [
-            matrix.f,
-            matrix.f + matrix.b,
-            matrix.f + matrix.d,
-            matrix.f + matrix.b + matrix.d,
-        ];
-        let left = xs.iter().copied().fold(f32::INFINITY, f32::min);
-        let top = ys.iter().copied().fold(f32::INFINITY, f32::min);
-        let right = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let bottom = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        Rect::new(left, top, right - left, bottom - top)
-    }
-
-    fn move_image(&mut self, event: &EditActionRequested, cx: &mut Context<Self>) {
-        let Some((start, before)) = self.image_drag else {
-            return;
-        };
-        let Some(key) = self.selected_image else {
-            return;
-        };
-        let delta = Vec2::new(event.x - start.x, event.y - start.y);
-        let candidate = arc_pdf_engine::translated(before, delta);
-        let unsnapped = Self::object_rect(candidate);
-        let snapped = self.reader.read(cx).snap_edit_rect(event.page, unsnapped);
-        let correction = Vec2::new(
-            snapped.origin.x - unsnapped.origin.x,
-            snapped.origin.y - unsnapped.origin.y,
-        );
-        let after = arc_pdf_engine::translated(candidate, correction);
-        let rect = Self::object_rect(after);
-        let actor = self.actor.clone();
-        let reader = self.reader.downgrade();
-        let weak = cx.entity().downgrade();
-        cx.spawn(async move |_, cx| {
-            let _ = actor.set_object_matrix(key.0, key.1, after).await;
-            if let (Some(this), Some(reader)) = (weak.upgrade(), reader.upgrade()) {
-                cx.update_entity(&this, |window: &mut Self, cx| {
-                    if let Some(edit) = window.image_objects.get_mut(&key) {
-                        edit.rect = rect;
-                        edit.matrix = after;
-                    }
-                    cx.notify();
-                });
-                cx.update_entity(&reader, |view, cx| view.begin_content_reload(cx));
-            }
-        })
-        .detach();
-    }
-
-    fn transform_selected_image(
-        &mut self,
-        transform: impl FnOnce(arc_pdf_engine::ObjectMatrix) -> arc_pdf_engine::ObjectMatrix,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(key) = self.selected_image else {
-            return;
-        };
-        let Some(edit) = self.image_objects.get(&key).cloned() else {
-            return;
-        };
-        let after = transform(edit.matrix);
-        if after == edit.matrix {
-            return;
-        }
-        let rect = Self::object_rect(after);
-        let actor = self.actor.clone();
-        let reader = self.reader.downgrade();
-        let weak = cx.entity().downgrade();
-        cx.spawn(async move |_, cx| {
-            let _ = actor.set_object_matrix(key.0, key.1, after).await;
-            if let (Some(this), Some(reader)) = (weak.upgrade(), reader.upgrade()) {
-                cx.update_entity(&this, |window: &mut Self, cx| {
-                    if let Some(edit) = window.image_objects.get_mut(&key) {
-                        edit.rect = rect;
-                        edit.matrix = after;
-                    }
-                    cx.notify();
-                });
-                cx.update_entity(&reader, |view, cx| view.begin_content_reload(cx));
-            }
-        })
-        .detach();
-    }
-
-    fn remove_selected_image(&mut self, cx: &mut Context<Self>) {
-        let Some(key) = self.selected_image.take() else {
-            return;
-        };
-        let Some(edit) = self.image_objects.get(&key).cloned() else {
-            return;
-        };
-        self.image_drag = None;
-        let actor = self.actor.clone();
-        let reader = self.reader.downgrade();
-        let weak = cx.entity().downgrade();
-        cx.spawn(async move |_, cx| {
-            let _ = actor.remove_object(edit, key.1).await;
-            if let (Some(this), Some(reader)) = (weak.upgrade(), reader.upgrade()) {
-                cx.update_entity(&this, |window: &mut Self, cx| {
-                    window.image_objects.remove(&key);
-                    cx.notify();
-                });
-                cx.update_entity(&reader, |view, cx| view.begin_content_reload(cx));
-            }
-        })
-        .detach();
-    }
-
-    fn reorder_selected_image(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let Some(key) = self.selected_image else {
-            return;
-        };
-        let to = (key.1 as isize + delta).max(0) as usize;
-        if to == key.1 {
-            return;
-        }
-        let rekeyed: Vec<_> = self
-            .image_objects
-            .iter()
-            .filter(|(other, _)| other.0 == key.0)
-            .map(|(other, edit)| {
-                let index = other.1;
-                let next = if index == key.1 {
-                    to
-                } else if key.1 < index && index <= to {
-                    index - 1
-                } else if to <= index && index < key.1 {
-                    index + 1
-                } else {
-                    index
-                };
-                ((key.0, next), edit.clone())
-            })
-            .collect();
-        for (other, _) in rekeyed.iter() {
-            self.image_objects.remove(other);
-        }
-        for (other, edit) in rekeyed {
-            self.image_objects.insert(other, edit);
-        }
-        self.selected_image = Some((key.0, to));
-        self.image_drag = None;
-        let actor = self.actor.clone();
-        let reader = self.reader.downgrade();
-        let weak = cx.entity().downgrade();
-        cx.spawn(async move |_, cx| {
-            let _ = actor.reorder_object(key.0, key.1, to).await;
-            if let (Some(this), Some(reader)) = (weak.upgrade(), reader.upgrade()) {
-                cx.update_entity(&this, |_, cx| cx.notify());
-                cx.update_entity(&reader, |view, cx| view.begin_content_reload(cx));
-            }
-        })
-        .detach();
-    }
-
-    /// Image tool click: pick a JPEG/PNG, then insert it as a page object at
-    /// the clicked position with a default 160x120pt frame.
-    fn begin_image_edit(&mut self, event: &EditActionRequested, cx: &mut Context<Self>) {
-        let prompt = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Choose an image".into()),
-            extensions: Some(vec!["jpg".into(), "jpeg".into(), "png".into()]),
-        });
-        let actor = self.actor.clone();
-        let weak = cx.entity().downgrade();
-        let reader = self.reader.downgrade();
-        let page = arc_pdf_core::PageId(event.page as u32);
-        let rect = Rect::new(event.x - 80.0, event.y - 60.0, 160.0, 120.0);
-        cx.spawn(async move |_, cx| {
-            let Ok(Ok(Some(paths))) = prompt.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let edit = arc_pdf_engine::ImageEdit {
-                page,
-                path,
-                rect,
-                matrix: arc_pdf_engine::matrix_for_rect(rect),
-            };
-            let Ok(Ok(Some(index))) = actor.create_image(edit.clone()).await else {
-                return;
-            };
-            if let (Some(this), Some(reader)) = (weak.upgrade(), reader.upgrade()) {
-                cx.update_entity(&this, |window: &mut Self, cx| {
-                    window.image_objects.insert((page, index), edit);
-                    cx.notify();
-                });
-                cx.update_entity(&reader, |view, cx| view.begin_content_reload(cx));
-            }
-        })
-        .detach();
-    }
-
-    /// Link tool click: capture the page point and open the URL draft panel.
-    /// Typing updates the buffer; Enter creates the annotation, Esc cancels.
-    fn begin_link_edit(&mut self, event: &EditActionRequested, cx: &mut Context<Self>) {
-        if self.link_url.is_empty() {
-            self.link_url = "https://".to_string();
-        }
-        self.pending_link = Some((arc_pdf_core::PageId(event.page as u32), Vec2::new(event.x, event.y)));
-        self.link_panel_open = true;
-        cx.notify();
-    }
-
-    fn cancel_link_edit(&mut self, cx: &mut Context<Self>) {
-        if !self.link_panel_open && self.pending_link.is_none() {
-            return;
-        }
-        self.link_panel_open = false;
-        self.pending_link = None;
-        self.link_url.clear();
-        cx.notify();
-    }
-
-    fn commit_link_edit(&mut self, cx: &mut Context<Self>) {
-        let Some((page, point)) = self.pending_link.take() else {
-            self.link_panel_open = false;
-            return;
-        };
-        let url = std::mem::take(&mut self.link_url);
-        self.link_panel_open = false;
-        cx.notify();
-        if url.is_empty() || url == "https://" {
-            return;
-        }
-        let actor = self.actor.clone();
-        let weak = cx.entity().downgrade();
-        let reader = self.reader.downgrade();
-        let edit = AnnotationEdit {
-            page,
-            kind: AnnotationKind::Link,
-            rect: Rect::new(point.x - 60.0, point.y - 10.0, 120.0, 20.0),
-            points: Vec::new(),
-            color: (0.2, 0.45, 0.95),
-            opacity: 1.0,
-            line_width: 1.0,
-            contents: url,
-        };
-        cx.spawn(async move |_, cx| {
-            let _ = actor.create_annotation(edit).await;
-            if let Some(reader) = reader.upgrade() {
-                cx.update_entity(&reader, |view, cx| view.begin_content_reload(cx));
-            }
-            if let Some(this) = weak.upgrade() {
-                cx.update_entity(&this, |_, cx| cx.notify());
-            }
-        })
-        .detach();
-    }
 
     /// End the active text-edit session. Every keystroke already applied its
     /// change and registered one undo action, so leaving edit mode only closes
@@ -2348,13 +1792,6 @@ impl PdfWindow {
         widths.into_iter().sum::<f32>() + gaps + pill_padding
     }
 
-    fn pages_toolbar_tooltip(label: String) -> impl Fn(&mut Window, &mut App) -> AnyView {
-        move |_, cx| {
-            let label = SharedString::from(label.clone());
-            cx.new(|_| PagesToolbarTooltip { label }).into()
-        }
-    }
-
     fn pages_toolbar_action_button(
         &self,
         action: PagesToolbarAction,
@@ -2366,15 +1803,13 @@ impl PdfWindow {
         let label = tr(action.title_key()).into_owned();
         let hover_group: SharedString = format!("pages-toolbar-{}", action.id()).into();
         let text_color = if enabled { icon_color } else { muted };
-        div()
+        let button = div()
             .group(hover_group.clone())
             .id(action.id())
             .h_full()
             .px(px(6.))
             .flex()
             .items_center()
-            .tooltip_show_delay(Duration::ZERO)
-            .tooltip(Self::pages_toolbar_tooltip(label.clone()))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(enabled, |button| {
                 button.cursor_pointer().on_click(cx.listener(
@@ -2403,9 +1838,11 @@ impl PdfWindow {
                         div()
                             .text_size(PAGES_TOOLBAR_LABEL_SIZE)
                             .text_color(text_color)
-                            .child(label),
+                            .child(label.clone()),
                     ),
-            )
+            );
+        // Same arrow bubble as the window toolbar, centred on this button.
+        button.tip_label(label, TipSide::Below)
     }
 
     fn pages_toolbar_more_button(
@@ -2436,10 +1873,7 @@ impl PdfWindow {
                     })
                     .group_hover(hover_group, |style| style.bg(PAGES_TOOLBAR_HOVER_BG))
                     .cursor_pointer()
-                    .tooltip_show_delay(Duration::ZERO)
-                    .tooltip(Self::pages_toolbar_tooltip(
-                        tr("toolbar.more").into_owned(),
-                    ))
+                    .tip_label(tr("toolbar.more").into_owned(), TipSide::Below)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.pages_more_open = !this.pages_more_open;
@@ -2464,21 +1898,20 @@ impl PdfWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let visible = self.pages_toolbar_visible_collapsible();
-        div()
-            .id("pages-toolbar-more-menu")
-            .absolute()
-            .top(px(46.))
-            .right(px(0.))
-            .min_w(px(168.))
-            .p(px(4.))
-            .flex()
-            .flex_col()
-            .rounded(px(6.))
-            .bg(if dark { rgb(0x2C2C2E) } else { rgb(0xFFFFFF) })
-            .border_1()
-            .border_color(if dark { rgb(0x3B3B3D) } else { rgb(0xD6D6D8) })
-            .shadow(small_shadow())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        menu_surface(
+            div()
+                .id("pages-toolbar-more-menu")
+                .absolute()
+                .top(px(46.))
+                .right(px(0.))
+                .min_w(px(168.))
+                .p(px(4.))
+                .flex()
+                .flex_col(),
+            dark,
+            px(6.),
+        )
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .children(
                 PagesToolbarAction::COLLAPSIBLE[visible..]
                     .iter()
@@ -2665,20 +2098,17 @@ impl PdfWindow {
             return;
         };
         let actor = self.actor.clone();
-        let weak = cx.entity().downgrade();
-        cx.spawn(async move |_, cx| {
-            let ok = matches!(actor.rotate_page(index).await, Ok(Ok(true)));
-            if let Some(this) = weak.upgrade() {
-                cx.update_entity(&this, |window: &mut Self, cx| {
-                    if ok {
-                        window.reload_page_structure(cx);
-                    } else {
-                        window.set_pages_error("pageOperation.error.operationFailed", cx);
-                    }
-                });
-            }
-        })
-        .detach();
+        Self::spawn_actor_op(
+            cx,
+            async move { matches!(actor.rotate_page(index).await, Ok(Ok(true))) },
+            |window, ok, cx| {
+                if ok {
+                    window.reload_page_structure(cx);
+                } else {
+                    window.set_pages_error("pageOperation.error.operationFailed", cx);
+                }
+            },
+        );
     }
 
     fn delete_selected_page(&mut self, cx: &mut Context<Self>) {
@@ -2690,20 +2120,17 @@ impl PdfWindow {
             return;
         }
         let actor = self.actor.clone();
-        let weak = cx.entity().downgrade();
-        cx.spawn(async move |_, cx| {
-            let ok = matches!(actor.delete_page(index).await, Ok(Ok(true)));
-            if let Some(this) = weak.upgrade() {
-                cx.update_entity(&this, |window: &mut Self, cx| {
-                    if ok {
-                        window.reload_page_structure(cx);
-                    } else {
-                        window.set_pages_error("pageOperation.error.operationFailed", cx);
-                    }
-                });
-            }
-        })
-        .detach();
+        Self::spawn_actor_op(
+            cx,
+            async move { matches!(actor.delete_page(index).await, Ok(Ok(true))) },
+            |window, ok, cx| {
+                if ok {
+                    window.reload_page_structure(cx);
+                } else {
+                    window.set_pages_error("pageOperation.error.operationFailed", cx);
+                }
+            },
+        );
     }
 
     /// Kept for the upcoming drag-reorder path; PagesToolbarController itself
@@ -2719,21 +2146,18 @@ impl PdfWindow {
             return;
         }
         let actor = self.actor.clone();
-        let weak = cx.entity().downgrade();
-        cx.spawn(async move |_, cx| {
-            let ok = matches!(actor.move_page(from, to as usize).await, Ok(Ok(true)));
-            if let Some(this) = weak.upgrade() {
-                cx.update_entity(&this, |window: &mut Self, cx| {
-                    if ok {
-                        window.page_selection.select_single(to as usize);
-                        window.reload_page_structure(cx);
-                    } else {
-                        window.set_pages_error("pageOperation.error.operationFailed", cx);
-                    }
-                });
-            }
-        })
-        .detach();
+        Self::spawn_actor_op(
+            cx,
+            async move { matches!(actor.move_page(from, to as usize).await, Ok(Ok(true))) },
+            move |window, ok, cx| {
+                if ok {
+                    window.page_selection.select_single(to as usize);
+                    window.reload_page_structure(cx);
+                } else {
+                    window.set_pages_error("pageOperation.error.operationFailed", cx);
+                }
+            },
+        );
     }
 
     fn set_fillsign_tool(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -2803,24 +2227,27 @@ impl PdfWindow {
 
     fn begin_form_field(&mut self, page: arc_pdf_core::PageId, point: Vec2, cx: &mut Context<Self>) {
         let actor = self.actor.clone();
-        let weak = cx.entity().downgrade();
-        cx.spawn(async move |_, cx| {
-            let Ok(Ok(Some(info))) = actor.form_field_at(page, point).await else {
-                return;
-            };
-            if let Some(this) = weak.upgrade() {
-                cx.update_entity(&this, |window: &mut Self, cx| {
-                    window.active_form_field = Some(FormFieldFocus {
-                        page,
-                        point,
-                        value: info.value,
-                        rect: info.rect,
-                    });
-                    cx.notify();
+        Self::spawn_actor_op(
+            cx,
+            async move {
+                match actor.form_field_at(page, point).await {
+                    Ok(Ok(Some(info))) => Some(info),
+                    _ => None,
+                }
+            },
+            move |window, info, cx| {
+                let Some(info) = info else {
+                    return;
+                };
+                window.active_form_field = Some(FormFieldFocus {
+                    page,
+                    point,
+                    value: info.value,
+                    rect: info.rect,
                 });
-            }
-        })
-        .detach();
+                cx.notify();
+            },
+        );
     }
 
     /// Write the focused widget's current value through the PDFium bridge.
@@ -2829,55 +2256,59 @@ impl PdfWindow {
             return;
         };
         let actor = self.actor.clone();
-        let weak = cx.entity().downgrade();
-        cx.spawn(async move |_, cx| {
-            let Ok(Ok(_)) = actor
-                .set_form_field_value(field.page, field.point, field.value.clone())
-                .await
-            else {
-                return;
-            };
-            let snapshot = actor.edit_snapshot().await.ok().and_then(Result::ok);
-            if let Some(this) = weak.upgrade() {
-                cx.update_entity(&this, |window: &mut Self, cx| {
-                    if let Some(snapshot) = snapshot {
-                        window.reader.update(cx, |reader, cx| {
-                            reader.set_content_generation(snapshot.content_generation, cx);
-                        });
-                    }
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+        Self::spawn_actor_op(
+            cx,
+            async move {
+                let Ok(Ok(_)) = actor
+                    .set_form_field_value(field.page, field.point, field.value.clone())
+                    .await
+                else {
+                    return None;
+                };
+                Some(actor.edit_snapshot().await.ok().and_then(Result::ok))
+            },
+            |window, result, cx| {
+                let Some(snapshot) = result else {
+                    return;
+                };
+                if let Some(snapshot) = snapshot {
+                    window.reader.update(cx, |reader, cx| {
+                        reader.set_content_generation(snapshot.content_generation, cx);
+                    });
+                }
+                cx.notify();
+            },
+        );
     }
 
     /// Write one committed Fill & Sign edit through the actor, then refresh the
     /// generation snapshot so tiles and annotation layers repaint.
     fn commit_fillsign_edit(&mut self, edit: arc_pdf_core::FillSignEdit, cx: &mut Context<Self>) {
         let actor = self.actor.clone();
-        let weak = cx.entity().downgrade();
-        cx.spawn(async move |_, cx| {
-            let Ok(Ok(Some(_))) = actor.create_fill_sign(edit).await else {
-                return;
-            };
-            let snapshot = actor.edit_snapshot().await.ok().and_then(Result::ok);
-            if let Some(this) = weak.upgrade() {
-                cx.update_entity(&this, |window: &mut Self, cx| {
-                    window.fillsign_draft = None;
-                    window.active_form_field = None;
-                    if let Some(snapshot) = snapshot {
-                        window.reader.update(cx, |reader, cx| {
-                            reader.set_content_generation(snapshot.content_generation, cx);
-                        });
-                        window.can_undo = snapshot.can_undo;
-                        window.can_redo = snapshot.can_redo;
-                    }
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+        Self::spawn_actor_op(
+            cx,
+            async move {
+                let Ok(Ok(Some(_))) = actor.create_fill_sign(edit).await else {
+                    return None;
+                };
+                Some(actor.edit_snapshot().await.ok().and_then(Result::ok))
+            },
+            |window, result, cx| {
+                let Some(snapshot) = result else {
+                    return;
+                };
+                window.fillsign_draft = None;
+                window.active_form_field = None;
+                if let Some(snapshot) = snapshot {
+                    window.reader.update(cx, |reader, cx| {
+                        reader.set_content_generation(snapshot.content_generation, cx);
+                    });
+                    window.can_undo = snapshot.can_undo;
+                    window.can_redo = snapshot.can_redo;
+                }
+                cx.notify();
+            },
+        );
     }
 
     fn toggle_title_menu(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -3180,1024 +2611,24 @@ impl PdfWindow {
             )
     }
 
-    /// Right-inspector content in Edit mode, mirroring macOS
-    /// `TextFormatPanelController` (7 control groups, 16pt content inset).
-    /// Desktop 1–15 icon, tinted the way `createIconButton` tints its NSImage.
-    fn tf_icon(index: usize, color: Hsla, size: Pixels) -> Svg {
-        svg().data(TF_ICON_SVGS[index - 1]).size(size).text_color(color)
-    }
 
-    /// Apply one `StepperInputView` increment with the Swift min/max values.
-    fn tf_apply_step(&mut self, step: TfStep, cx: &mut Context<Self>) {
-        match step {
-            TfStep::FontSize(delta) => {
-                let size = (self.text_size_of_caret() + delta).clamp(6.0, 200.0);
-                self.set_text_font_size(size, cx);
-            }
-            TfStep::LineSpacing(delta) => {
-                self.text_format.line_spacing =
-                    (self.text_format.line_spacing + delta).clamp(0.5, 10.0);
-            }
-            TfStep::ParagraphAfter(delta) => {
-                self.text_format.paragraph_after =
-                    (self.text_format.paragraph_after + delta).clamp(0.0, 200.0);
-            }
-            TfStep::CharacterSpacing(delta) => {
-                self.text_format.character_spacing =
-                    (self.text_format.character_spacing + delta).clamp(-100.0, 200.0);
-            }
-        }
-        cx.notify();
-    }
 
-    /// 56×28 `StatefulIconButton`, matching the Swift equal-spacer icon rows.
-    fn tf_icon_button(
-        id: &'static str,
-        icon: usize,
-        active: bool,
-        action: TfAction,
-        fg: Hsla,
-        accent: Hsla,
-        surface: Hsla,
-        border: Hsla,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        div()
-            .id(SharedString::from(id))
-            .w(px(56.))
-            .h(px(28.))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(6.))
-            .bg(if active { accent } else { surface })
-            .border_1()
-            .border_color(border)
-            .cursor_pointer()
-            // StatefulIconButton paints a 20% light-gray rounded wash on hover
-            // (and when selected); keep the accent visible for active toggles.
-            .hover(move |style| style.bg(if active { accent } else { TF_HOVER_BG }))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                match action {
-                    TfAction::Align(alignment) => this.text_format.alignment = alignment,
-                    TfAction::Bold => this.text_format.bold = !this.text_format.bold,
-                    TfAction::Italic => this.text_format.italic = !this.text_format.italic,
-                    TfAction::Superscript => {
-                        this.text_format.superscript = !this.text_format.superscript;
-                        if this.text_format.superscript {
-                            this.text_format.subscript = false;
-                        }
-                    }
-                    TfAction::Subscript => {
-                        this.text_format.subscript = !this.text_format.subscript;
-                        if this.text_format.subscript {
-                            this.text_format.superscript = false;
-                        }
-                    }
-                    // Z-order has no PDF-engine command yet; the macOS panel
-                    // exposes the four controls, so keep them present.
-                    TfAction::BringToFront
-                    | TfAction::BringForward
-                    | TfAction::SendBackward
-                    | TfAction::SendToBack => {}
-                }
-                cx.notify();
-            }))
-            .child(Self::tf_icon(
-                icon,
-                if active { hsla(0., 0., 1., 1.) } else { fg },
-                px(20.),
-            ))
-            .into_any_element()
-    }
-
-    /// `StepperInputView`: 80×28/30 field with a paired up/down stepper.
-    fn tf_stepper(
-        id: &'static str,
-        value: String,
-        height: Pixels,
-        up: TfStep,
-        down: TfStep,
-        fg: Hsla,
-        surface: Hsla,
-        border: Hsla,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let up_id: SharedString = format!("{id}-up").into();
-        let down_id: SharedString = format!("{id}-down").into();
-        div()
-            .w(px(80.))
-            .h(height)
-            .flex()
-            .items_center()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(border)
-            .bg(surface)
-            .child(
-                div()
-                    .flex_1()
-                    .pl(px(8.))
-                    .text_size(px(13.))
-                    .text_color(fg)
-                    .child(SharedString::from(value)),
-            )
-            .child(
-                div()
-                    .w(px(16.))
-                    .h_full()
-                    .mr(px(4.))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .id(up_id)
-                            .h(px(10.))
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(8.))
-                            .text_color(fg)
-                            .rounded(px(2.))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(TF_HOVER_BG))
-                            .on_click(cx.listener(move |this, _, _, cx| this.tf_apply_step(up, cx)))
-                            .child("▲"),
-                    )
-                    .child(
-                        div()
-                            .id(down_id)
-                            .h(px(10.))
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(8.))
-                            .text_color(fg)
-                            .rounded(px(2.))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(TF_HOVER_BG))
-                            .on_click(cx.listener(move |this, _, _, cx| this.tf_apply_step(down, cx)))
-                            .child("▼"),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    /// One 32pt spacing row: 16pt icon, 6pt gap, 13pt label, 80×28 stepper.
-    fn tf_spacing_row(
-        &self,
-        id: &'static str,
-        icon: usize,
-        label: &'static str,
-        value: String,
-        up: TfStep,
-        down: TfStep,
-        fg: Hsla,
-        muted: Hsla,
-        surface: Hsla,
-        border: Hsla,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        div()
-            .h(px(32.))
-            .w_full()
-            .flex()
-            .items_center()
-            .child(Self::tf_icon(icon, muted, px(16.)))
-            .gap(px(6.))
-            .child(div().text_size(px(13.)).text_color(fg).child(label))
-            .child(
-                div().flex_1().child(Self::tf_stepper(
-                    id, value, px(28.), up, down, fg, surface, border, cx,
-                )),
-            )
-            .into_any_element()
-    }
-
-    /// Strict transcription of macOS `TextFormatPanelController.setupLayout`:
-    /// 16pt outer inset, 12pt between ordinary sections, 16pt around dividers,
-    /// and the same control sizes / icon order.
-    fn render_text_format_panel(&self, dark: bool, cx: &mut Context<Self>) -> AnyElement {
-        let fg: Hsla = if dark { rgb(0xE7E7E7).into() } else { rgb(0x1D1D1F).into() };
-        let muted: Hsla = if dark { rgb(0x98989D).into() } else { rgb(0x6B7380).into() };
-        let border: Hsla = if dark { rgb(0x434343).into() } else { rgb(0xC9CDD4).into() };
-        let accent: Hsla = if dark { rgb(0x0A84FF).into() } else { rgb(0x007AFF).into() };
-        let surface: Hsla = if dark { rgb(0x2E2E2E).into() } else { rgb(0xFFFFFF).into() };
-        let separator: Hsla = if dark { rgb(0x3B3B3D).into() } else { rgb(0xD6D6D8).into() };
-
-        // TextFormatPanelController.updatePanelState(): font comes from the
-        // character at the caret, falling back to a placeholder.
-        let (font_name, font_size) = self
-            .text_session
-            .as_ref()
-            .and_then(|session| {
-                let character = session.current().characters.get(self.text_caret)?;
-                Some((character.font_name.clone(), character.font_size))
-            })
-            .unwrap_or_else(|| ("—".into(), 12.0));
-        let fmt = self.text_format.clone();
-
-        let heading = |title: &'static str, height: Pixels| {
-            div()
-                .h(height)
-                .flex()
-                .items_center()
-                .text_size(px(12.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(muted)
-                .child(title)
-        };
-        // 9pt wrapper + global 12pt gap gives the Swift 16pt around a divider.
-        let divider = || {
-            div()
-                .h(px(9.))
-                .w_full()
-                .flex()
-                .items_center()
-                .child(div().h(px(1.)).w_full().bg(separator))
-        };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .px(px(16.))
-            .pt(px(16.))
-            .pb(px(36.))
-            .gap(px(12.))
-            // Section 2: Format heading (20pt, 12pt medium, hardcoded gray).
-            .child(heading("Format", px(20.)))
-            // Section 3: font dropdown + 80×30 stepper, 8pt gap.
-            .child(
-                div()
-                    .h(px(30.))
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .id("tf-font-select")
-                            .flex_1()
-                            .h(px(30.))
-                            .px(px(8.))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(border)
-                            .bg(surface)
-                            .text_size(px(13.))
-                            .text_color(fg)
-                            .hover(|style| style.bg(TF_HOVER_BG))
-                            .child(SharedString::from(font_name))
-                            .child(svg().data(PDF_CHEVRON_SVG).size(px(12.)).text_color(muted)),
-                    )
-                    .child(Self::tf_stepper(
-                        "tf-font-size",
-                        format!("{:.0}", font_size),
-                        px(30.),
-                        TfStep::FontSize(1.),
-                        TfStep::FontSize(-1.),
-                        fg,
-                        surface,
-                        border,
-                        cx,
-                    )),
-            )
-            // Section 4: ColorSwatchRowView.defaultFormatPanel (24pt circles).
-            .child(
-                div()
-                    .h(px(40.))
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .children(
-                        [
-                            hsla(0.07, 0., 0., 1.),
-                            hsla(0.60, 0., 0., 1.),
-                            hsla(0.92, 0.27, 0.27, 1.),
-                            hsla(0.20, 0.60, 0.95, 1.),
-                            hsla(0.18, 0.75, 0.45, 1.),
-                            hsla(0.98, 0.75, 0.15, 1.),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, color)| {
-                            div()
-                                .id(SharedString::from(format!("tf-color-{i}")))
-                                .w(px(24.))
-                                .h(px(24.))
-                                .rounded_full()
-                                .border_1()
-                                .border_color(border)
-                                .bg(color)
-                                .cursor_pointer()
-                                .hover(move |style| style.border_color(accent))
-                        })
-                        .chain(std::iter::once(
-                            div()
-                                .id("tf-color-custom")
-                                .w(px(24.))
-                                .h(px(24.))
-                                .rounded_full()
-                                .border_1()
-                                .border_color(border)
-                                .bg(hsla(0.55, 0.35, 0.95, 1.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(8.))
-                                .text_color(rgb(0xFFFFFF))
-                                .cursor_pointer()
-                                .hover(|style| style.border_color(accent))
-                                .child("⌄"),
-                        )),
-                    ),
-            )
-            // Section 5: alignment icons 1–4, 56×28 with equal spacers.
-            .child(
-                div()
-                    .h(px(32.))
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .children([
-                        Self::tf_icon_button(
-                            "tf-align-left", 1, fmt.alignment == TextAlignment::Left,
-                            TfAction::Align(TextAlignment::Left), fg, accent, surface, border, cx,
-                        ),
-                        Self::tf_icon_button(
-                            "tf-align-center", 2, fmt.alignment == TextAlignment::Center,
-                            TfAction::Align(TextAlignment::Center), fg, accent, surface, border, cx,
-                        ),
-                        Self::tf_icon_button(
-                            "tf-align-right", 3, fmt.alignment == TextAlignment::Right,
-                            TfAction::Align(TextAlignment::Right), fg, accent, surface, border, cx,
-                        ),
-                        Self::tf_icon_button(
-                            "tf-align-justify", 4, fmt.alignment == TextAlignment::Justify,
-                            TfAction::Align(TextAlignment::Justify), fg, accent, surface, border, cx,
-                        ),
-                    ]),
-            )
-            // Section 6: B / I / superscript / subscript, icons 5–8.
-            .child(
-                div()
-                    .h(px(32.))
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .children([
-                        Self::tf_icon_button(
-                            "tf-bold", 5, fmt.bold, TfAction::Bold,
-                            fg, accent, surface, border, cx,
-                        ),
-                        Self::tf_icon_button(
-                            "tf-italic", 6, fmt.italic, TfAction::Italic,
-                            fg, accent, surface, border, cx,
-                        ),
-                        Self::tf_icon_button(
-                            "tf-superscript", 7, fmt.superscript, TfAction::Superscript,
-                            fg, accent, surface, border, cx,
-                        ),
-                        Self::tf_icon_button(
-                            "tf-subscript", 8, fmt.subscript, TfAction::Subscript,
-                            fg, accent, surface, border, cx,
-                        ),
-                    ]),
-            )
-            .child(divider())
-            // Sections 7–9: spacing rows, icons 9–11.
-            .child(self.tf_spacing_row(
-                "tf-line-spacing", 9, "Line Spacing",
-                format!("{:.1}", fmt.line_spacing),
-                TfStep::LineSpacing(0.1), TfStep::LineSpacing(-0.1),
-                fg, muted, surface, border, cx,
-            ))
-            .child(self.tf_spacing_row(
-                "tf-paragraph-spacing", 10, "Paragraph After Spacing",
-                format!("{:.0}", fmt.paragraph_after),
-                TfStep::ParagraphAfter(1.), TfStep::ParagraphAfter(-1.),
-                fg, muted, surface, border, cx,
-            ))
-            .child(self.tf_spacing_row(
-                "tf-character-spacing", 11, "Character Spacing",
-                format!("{:.1}", fmt.character_spacing),
-                TfStep::CharacterSpacing(0.1), TfStep::CharacterSpacing(-0.1),
-                fg, muted, surface, border, cx,
-            ))
-            .child(divider())
-            // Arrange Objects: 17pt heading, 10pt gap, icons 12–15.
-            .child(
-                div().w_full()
-                    .child(heading("Arrange Objects", px(17.)))
-                    .child(
-                        div()
-                            .mt(px(10.))
-                            .h(px(28.))
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .children([
-                                Self::tf_icon_button(
-                                    "tf-bring-front", 12, false, TfAction::BringToFront,
-                                    fg, accent, surface, border, cx,
-                                ),
-                                Self::tf_icon_button(
-                                    "tf-bring-forward", 13, false, TfAction::BringForward,
-                                    fg, accent, surface, border, cx,
-                                ),
-                                Self::tf_icon_button(
-                                    "tf-send-backward", 14, false, TfAction::SendBackward,
-                                    fg, accent, surface, border, cx,
-                                ),
-                                Self::tf_icon_button(
-                                    "tf-send-back", 15, false, TfAction::SendToBack,
-                                    fg, accent, surface, border, cx,
-                                ),
-                            ]),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    fn panel_button(id: &'static str, label: &'static str) -> Stateful<Div> {
-        div()
-            .id(id)
-            .px(px(8.))
-            .py(px(4.))
-            .rounded(px(4.))
-            .bg(hsla(0.0, 0.0, 0.55, 0.35))
-            .cursor_pointer()
-            .hover(|style| style.bg(hsla(0.0, 0.0, 0.75, 0.45)))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(label)
-    }
-
-    fn annotation_color_row(
-        &self,
-        prefix: &str,
-        _border: Hsla,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        self.annotation_color_row_with_ring(prefix, hsla(0.0, 0.0, 0.667, 0.5), cx)
-    }
-
-    fn annotation_color_row_with_ring(
-        &self,
-        prefix: &str,
-        selection_ring: Hsla,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        // macOS `Constants.defaultColors` (annotationPanel swatch row).
-        const COLORS: [(f32, f32, f32); 6] = [
-            (1.0, 0.835, 0.333),  // #FFD543
-            (1.0, 0.604, 0.180),  // #FF9A2E
-            (1.0, 0.376, 0.376),  // #FF6060
-            (0.502, 0.804, 0.231), // #80CD3B
-            (0.792, 0.671, 0.976), // #CAABF9
-            (0.110, 0.761, 1.0),  // #1CC2FF
-        ];
-        let current = self
-            .annotation_panel
-            .as_ref()
-            .map(|panel| panel.snapshot.color);
-        // ColorSwatchRowView.configure uses a 0.01 sRGB tolerance; a colour
-        // that matches no preset selects the custom swatch instead.
-        let selected_index = current.and_then(|c| {
-            COLORS.iter().position(|v| {
-                (c.0 - v.0).abs() < 0.01
-                    && (c.1 - v.1).abs() < 0.01
-                    && (c.2 - v.2).abs() < 0.01
-            })
-        });
-        let custom_color = if selected_index.is_none() { current } else { None };
-        let hex = |c: (f32, f32, f32)| -> u32 {
-            (((c.0 * 255.).round() as u32) << 16)
-                | (((c.1 * 255.).round() as u32) << 8)
-                | ((c.2 * 255.).round() as u32)
-        };
-        // macOS selection ring: 3pt outside the 22pt circle, not inside it.
-        // NotePanel uses white; other annotation panels use lightGray @ 0.5.
-        let outside_ring = || {
-            div()
-                .absolute()
-                .left(px(-3.))
-                .top(px(-3.))
-                .w(px(28.))
-                .h(px(28.))
-                .rounded_full()
-                .border(px(3.))
-                .border_color(selection_ring)
-        };
-        // ColorSwatchRowView(.annotationPanel): 6 preset circles + custom color
-        // button, horizontal padding 12, equal spacers between items.
-        let row = div().flex().flex_row().items_center().h(px(40.)).px(px(12.));
-        let mut row = row;
-        let add_swatch = |row: Div, index: usize, color: (f32, f32, f32)| -> Div {
-            let id: SharedString = format!("{prefix}-{index}").into();
-            let value = color;
-            let mut item = div()
-                .id(ElementId::Name(id))
-                .w(px(22.))
-                .h(px(22.))
-                .relative()
-                .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.apply_annotation_color(value, cx);
-                }));
-            if selected_index == Some(index) {
-                item = item.child(outside_ring());
-            }
-            item = item.child(
-                div()
-                    .absolute()
-                    .left(px(0.))
-                    .top(px(0.))
-                    .w(px(22.))
-                    .h(px(22.))
-                    .rounded_full()
-                    .bg(rgb(hex(value))),
-            );
-            row.child(item)
-        };
-        for (index, color) in COLORS.iter().enumerate() {
-            row = add_swatch(row, index, *color);
-            // Equal spacer between items (macOS uses flexible spacers).
-            row = row.child(div().flex_1().h(px(1.)));
-        }
-        // Custom color button: unselected shows the rainbow gradient; a chosen
-        // custom color shows a solid circle, the selection ring and the arrow.
-        // Clicking currently keeps the existing colour; a native NSColorPanel
-        // is outside GPUI's scope.
-        let mut custom = div()
-            .id(ElementId::Name(format!("{prefix}-custom").into()))
-            .w(px(22.))
-            .h(px(22.))
-            .relative()
-            .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        if let Some(color) = custom_color {
-            custom = custom
-                .child(outside_ring())
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(0.))
-                        .top(px(0.))
-                        .w(px(22.))
-                        .h(px(22.))
-                        .rounded_full()
-                        .bg(rgb(hex(color))),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(0.))
-                        .top(px(0.))
-                        .w(px(22.))
-                        .h(px(22.))
-                        .child(svg().data(ANNOT_COLOR_ARROW_SVG).size(px(22.))),
-                );
-        } else {
-            custom = custom.child(
-                div()
-                    .absolute()
-                    .left(px(0.))
-                    .top(px(0.))
-                    .w(px(22.))
-                    .h(px(22.))
-                    .child(svg().data(ANNOT_COLOR_WHEEL_SVG).size(px(22.))),
-            );
-        }
-        row.child(custom)
-    }
-
-    /// Anchored editing panel opened by a left click on an existing
-    /// annotation. Mirrors macOS `AnnotationSelectSession` + the markup, note
-    /// and shape panels it dispatches to.
-    fn render_annotation_panel(
-        &self,
-        window: &mut Window,
-        dark: bool,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let panel = self.annotation_panel.as_ref()?;
-        let subtype = panel.snapshot.subtype;
-        let is_markup = matches!(
-            subtype,
-            arc_pdf_engine::AnnotationSubtype::Highlight
-                | arc_pdf_engine::AnnotationSubtype::Underline
-                | arc_pdf_engine::AnnotationSubtype::Squiggly
-                | arc_pdf_engine::AnnotationSubtype::Strikeout
-        );
-        let is_shape = matches!(
-            subtype,
-            arc_pdf_engine::AnnotationSubtype::Square
-                | arc_pdf_engine::AnnotationSubtype::Circle
-                | arc_pdf_engine::AnnotationSubtype::Line
-        );
-        let is_note = subtype == arc_pdf_engine::AnnotationSubtype::Text;
-        if !is_markup && !is_shape && !is_note {
-            return None;
-        }
-
-        let bounds = self
-            .reader
-            .read(cx)
-            .annotation_bounds_for_snapshot(&panel.snapshot)
-            .unwrap_or(panel.bounds);
-        let vp = window.viewport_size();
-        // macOS `BaseAnchoredPanelController.show`: marginOffset = 7 + 12 when
-        // an annotation is selected. Vertical clearance uses toolbar 42 + 10.
-        const MARGIN: Pixels = px(19.);
-        const BUTTON_W: Pixels = px(32.);
-        const BUTTON_H: Pixels = px(40.);
-        let (width, height) = if is_note {
-            (px(272.), px(268.))
-        } else if is_shape {
-            (px(248.), px(80.))
-        } else {
-            // macOS markup edit panel width is driven by the toolbar's
-            // intrinsic size: 5×32 + (1 + 8 + 8 divider) + 2×32 + 16 insets ≈ 257.
-            (px(257.), px(80.))
-        };
-        let center_x = bounds.origin.x + bounds.size.width / 2.;
-        let left = (center_x - width / 2.)
-            .max(MARGIN)
-            .min((vp.width - width - MARGIN).max(MARGIN));
-        let place_above = bounds.origin.y + bounds.size.height + MARGIN + height
-            > vp.height - px(52.);
-        let top = if place_above {
-            (bounds.origin.y - height - MARGIN).max(MARGIN)
-        } else {
-            bounds.origin.y + bounds.size.height + MARGIN
-        };
-
-        // macOS MaterialBackgroundView: tertiaryColor (#EFEFEF / #323232),
-        // cornerRadius 10, NO border, shadow radius 4 / opacity 0.35.
-        let bg = if dark {
-            rgb(0x32_3232)
-        } else {
-            rgb(0xEF_EFEF)
-        };
-        let fg = if dark { rgb(0xFFFFFF) } else { rgb(0x000000) };
-        let border = if dark {
-            hsla(0.0, 0.0, 1.0, 0.5) // divider tint: white @ 0.5
-        } else {
-            hsla(0.0, 0.0, 0.0, 0.5) // divider tint: black @ 0.5
-        };
-        // NotePanelController.configViews paints the panel with the annotation
-        // color, independent of light/dark appearance.
-        let note_bg = {
-            let (r, g, b) = panel.snapshot.color;
-            rgb(
-                (((r.clamp(0.0, 1.0) * 255.0).round() as u32) << 16)
-                    | (((g.clamp(0.0, 1.0) * 255.0).round() as u32) << 8)
-                    | ((b.clamp(0.0, 1.0) * 255.0).round() as u32),
-            )
-        };
-        let icon_button = |id: &'static str, data: &'static [u8]| {
-            div()
-                .id(ElementId::Name(id.into()))
-                .w(BUTTON_W)
-                .h(BUTTON_H)
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .rounded(px(6.))
-                .hover(|style| style.bg(hsla(0.0, 0.0, 0.667, 0.2)))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(svg().data(data).size(px(20.)).text_color(fg))
-        };
-        let mut root = div()
-            .id("annotation-panel")
-            .absolute()
-            .left(left)
-            .top(top)
-            .w(width)
-            .h(height)
-            .flex()
-            .flex_col()
-            .pt(px(6.))
-            .rounded(px(10.))
-            .bg(if is_note { note_bg } else { bg })
-            .shadow(vec![BoxShadow {
-                color: hsla(0.0, 0.0, 0.0, 0.35),
-                offset: point(px(0.), px(0.)),
-                blur_radius: px(10.),
-                spread_radius: px(0.),
-                inset: false,
-            }])
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-
-        if is_markup {
-            root = root.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .h(px(40.))
-                    .px(px(8.))
-                    .gap(px(2.))
-                    .child(
-                        icon_button("annot-highlight", ANNOT_HIGHLIGHT_SVG).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.apply_markup_subtype(MarkupSubtype::Highlight, cx)
-                            }),
-                        ),
-                    )
-                    .child(
-                        icon_button("annot-underline", ANNOT_UNDERLINE_SVG).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.apply_markup_subtype(MarkupSubtype::Underline, cx)
-                            }),
-                        ),
-                    )
-                    .child(
-                        icon_button("annot-squiggly", ANNOT_SQUIGGLY_SVG).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.apply_markup_subtype(MarkupSubtype::Squiggly, cx)
-                            }),
-                        ),
-                    )
-                    .child(
-                        icon_button("annot-strikeout", ANNOT_STRIKEOUT_SVG).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.apply_markup_subtype(MarkupSubtype::Strikeout, cx)
-                            }),
-                        ),
-                    )
-                    .child(
-                        icon_button("annot-note", ANNOT_NOTE_SVG).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                if let Some(panel) = this.annotation_panel.as_mut() {
-                                    panel.note_editing = true;
-                                }
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(div().w(px(1.)).h(px(12.)).mx(px(8.)).bg(border))
-                    .child(
-                        icon_button("annot-lookup", ANNOT_LOOKUP_SVG).on_click(cx.listener(
-                            |this, _, _, _cx| {
-                                let text = this
-                                    .annotation_panel
-                                    .as_ref()
-                                    .map(|panel| panel.snapshot.contents.clone())
-                                    .unwrap_or_default();
-                                if !text.is_empty() {
-                                    crate::platform::native_lookup(&text);
-                                }
-                            },
-                        )),
-                    )
-                    .child(
-                        icon_button("annot-translate", ANNOT_TRANSLATE_SVG).on_click(cx.listener(
-                            |this, _, _, _cx| {
-                                let text = this
-                                    .annotation_panel
-                                    .as_ref()
-                                    .map(|panel| panel.snapshot.contents.clone())
-                                    .unwrap_or_default();
-                                if !text.is_empty() {
-                                    crate::platform::native_translate(&text);
-                                }
-                            },
-                        )),
-                    ),
-            )
-            .child(self.annotation_color_row("annot-markup-color", border, cx));
-        } else if is_shape {
-            root = root
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(4.))
-                        .child(
-                            icon_button("annot-border", ANNOT_BORDER_SVG).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.apply_annotation_color((0.0, 0.48, 1.0), cx)
-                                }),
-                            ),
-                        )
-                        .child(
-                            icon_button("annot-fill", ANNOT_FILL_SVG).on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.apply_annotation_fill(Some((1.0, 0.95, 0.55)), cx)
-                                },
-                            )),
-                        )
-                        .child(
-                            icon_button("annot-thickness", ANNOT_THICKNESS_SVG).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.adjust_annotation_border_width(1.0, cx)
-                                }),
-                            ),
-                        )
-                        .child(div().w(px(1.)).h(px(12.)).mx(px(8.)).bg(border))
-                        .child(
-                            icon_button("annot-shape-note", ANNOT_NOTE_SVG).on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    if let Some(panel) = this.annotation_panel.as_mut() {
-                                        panel.note_editing = true;
-                                    }
-                                    cx.notify();
-                                },
-                            )),
-                        ),
-                )
-                .child(self.annotation_color_row("annot-shape-color", border, cx));
-        } else {
-            let author = if panel.snapshot.title.trim().is_empty() {
-                "Admin".to_string()
-            } else {
-                panel.snapshot.title.clone()
-            };
-            let mut note_content = div().flex().items_start().gap(px(1.));
-            if !panel.note_draft.is_empty() {
-                note_content = note_content.child(panel.note_draft.clone());
-            }
-            if panel.note_editing {
-                note_content = note_content.child(
-                    div()
-                        .w(px(1.5))
-                        .h(px(18.))
-                        .bg(rgb(0x3B_82F6))
-                        .flex_shrink_0(),
-                );
-            }
-            root = root
-                .child(self.annotation_color_row_with_ring(
-                    "annot-note-color",
-                    hsla(0.0, 0.0, 1.0, 1.0),
-                    cx,
-                ))
-                .child(
-                    div()
-                        .mt(px(6.))
-                        .mx(px(16.))
-                        .w(px(240.))
-                        .h(px(180.))
-                        .p(px(10.))
-                        .rounded(px(6.))
-                        .bg(rgb(0xFF_FFFF))
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .h(px(20.))
-                                .text_sm()
-                                .text_color(rgb(0x1E_1E1E))
-                                .child(author),
-                        )
-                        .child(div().mt(px(2.)).h(px(0.5)).bg(hsla(0.0, 0.0, 0.0, 0.12)))
-                        .child(
-                            div()
-                                .id("annot-note-text")
-                                .mt(px(10.))
-                                .flex_1()
-                                .text_sm()
-                                .text_color(rgb(0x1E_1E1E))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(panel) = this.annotation_panel.as_mut() {
-                                        panel.note_editing = true;
-                                    }
-                                    cx.notify();
-                                }))
-                                .child(note_content),
-                        ),
-                )
-                .child(
-                    div()
-                        .mt(px(10.))
-                        .px(px(16.))
-                        .pb(px(8.))
-                        .flex()
-                        .justify_end()
-                        .child(
-                            div()
-                                .id("annot-delete")
-                                .w(px(18.))
-                                .h(px(18.))
-                                .cursor_pointer()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.delete_selected_annotation(cx)
-                                }))
-                                .child(
-                                    svg()
-                                        .data(ANNOT_DELETE_SVG)
-                                        .size(px(18.))
-                                        .text_color(rgb(0xFF_FFFF)),
-                                ),
-                        ),
-                );
-        }
-        Some(root.into_any_element())
-    }
-
-    fn link_edit_panel(&self) -> Option<AnyElement> {
-        if !self.link_panel_open {
-            return None;
-        }
-        let (page, _) = self.pending_link?;
-        Some(
-            div()
-                .id("pdf-link-edit-panel")
-                .absolute()
-                .bottom(px(16.))
-                .left(px(16.))
-                .max_w(px(420.))
-                .p(px(10.))
-                .bg(hsla(0.0, 0.0, 0.14, 0.96))
-                .border_1()
-                .border_color(rgb(0x44_888888))
-                .rounded(px(6.))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(0x99_cccccc))
-                        .child(format!("New link · p.{}", page.0 + 1)),
-                )
-                .child(
-                    div()
-                        .mt(px(6.))
-                        .max_w(px(380.))
-                        .truncate()
-                        .text_sm()
-                        .child(self.link_url.clone()),
-                )
-                .child(
-                    div()
-                        .mt(px(4.))
-                        .text_xs()
-                        .text_color(rgb(0x99_999999))
-                        .child("Type URL · Enter creates the link · Esc cancels"),
-                )
-                .into_any_element(),
-        )
-    }
 
     fn fillsign_draft_panel(&self) -> Option<AnyElement> {
         let draft = self.fillsign_draft.as_ref()?;
         Some(
-            div()
-                .id("pdf-fillsign-draft-panel")
-                .absolute()
-                .bottom(px(16.))
-                .left(px(16.))
-                .max_w(px(420.))
-                .p(px(10.))
-                .bg(hsla(0.0, 0.0, 0.14, 0.96))
-                .border_1()
-                .border_color(rgb(0x44_888888))
-                .rounded(px(6.))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(0x99_cccccc))
-                        .child(format!(
-                            "{} · p.{}",
-                            draft.tool.label(),
-                            draft.page.0 + 1
-                        )),
-                )
-                .child(
-                    div()
-                        .mt(px(6.))
-                        .max_w(px(380.))
-                        .truncate()
-                        .text_sm()
-                        .child(if draft.text.is_empty() {
-                            "Type content…".to_string()
-                        } else {
-                            draft.text.clone()
-                        }),
-                )
-                .child(
-                    div()
-                        .mt(px(4.))
-                        .text_xs()
-                        .text_color(rgb(0x99_999999))
-                        .child("Type · Enter places · Esc cancels"),
-                )
+            floating_panel("pdf-fillsign-draft-panel", rgb(0x44_888888), px(420.))
+                .child(floating_panel_header(format!(
+                    "{} · p.{}",
+                    draft.tool.label(),
+                    draft.page.0 + 1
+                )))
+                .child(floating_panel_value(if draft.text.is_empty() {
+                    "Type content…".to_string()
+                } else {
+                    draft.text.clone()
+                }))
+                .child(floating_panel_hint("Type · Enter places · Esc cancels"))
                 .into_any_element(),
         )
     }
@@ -4205,47 +2636,19 @@ impl PdfWindow {
     fn form_field_panel(&self) -> Option<AnyElement> {
         let field = self.active_form_field.as_ref()?;
         Some(
-            div()
-                .id("pdf-form-field-panel")
-                .absolute()
-                .bottom(px(16.))
-                .left(px(16.))
-                .max_w(px(420.))
-                .p(px(10.))
-                .bg(hsla(0.0, 0.0, 0.14, 0.96))
-                .border_1()
-                .border_color(rgb(0x44_3b82f6))
-                .rounded(px(6.))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(0x99_cccccc))
-                        .child(format!(
-                            "Form field · p.{} · {:.0}×{:.0}",
-                            field.page.0 + 1,
-                            field.rect.size.width,
-                            field.rect.size.height
-                        )),
-                )
-                .child(
-                    div()
-                        .mt(px(6.))
-                        .max_w(px(380.))
-                        .truncate()
-                        .text_sm()
-                        .child(if field.value.is_empty() {
-                            "Type to fill…".to_string()
-                        } else {
-                            field.value.clone()
-                        }),
-                )
-                .child(
-                    div()
-                        .mt(px(4.))
-                        .text_xs()
-                        .text_color(rgb(0x99_999999))
-                        .child("Type fills live · Enter commits · Esc ends"),
-                )
+            floating_panel("pdf-form-field-panel", rgb(0x44_3b82f6), px(420.))
+                .child(floating_panel_header(format!(
+                    "Form field · p.{} · {:.0}×{:.0}",
+                    field.page.0 + 1,
+                    field.rect.size.width,
+                    field.rect.size.height
+                )))
+                .child(floating_panel_value(if field.value.is_empty() {
+                    "Type to fill…".to_string()
+                } else {
+                    field.value.clone()
+                }))
+                .child(floating_panel_hint("Type fills live · Enter commits · Esc ends"))
                 .into_any_element(),
         )
     }
@@ -4392,7 +2795,7 @@ impl PdfWindow {
             .inset_0()
             .flex()
             .flex_col()
-            .bg(if dark { rgb(0x1C1C1E) } else { rgb(0xF7F7F7) })
+            .bg(pages_background(dark))
             .text_color(fg)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -4511,100 +2914,6 @@ impl PdfWindow {
         Some(overlay.into_any_element())
     }
 
-    fn image_edit_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let key = self.selected_image?;
-        let edit = self.image_objects.get(&key)?;
-        Some(
-            div()
-                .id("pdf-image-edit-panel")
-                .absolute()
-                .bottom(px(16.))
-                .left(px(16.))
-                .max_w(px(460.))
-                .p(px(10.))
-                .bg(hsla(0.0, 0.0, 0.14, 0.96))
-                .border_1()
-                .border_color(rgb(0x44_888888))
-                .rounded(px(6.))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(0x99_cccccc))
-                        .child(format!(
-                            "Image edit · p.{} #{} · {:.0},{:.0} {:.0}x{:.0}",
-                            key.0.0 + 1,
-                            key.1,
-                            edit.rect.origin.x,
-                            edit.rect.origin.y,
-                            edit.rect.size.width,
-                            edit.rect.size.height,
-                        )),
-                )
-                .child(
-                    div()
-                        .mt(px(6.))
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(6.))
-                        .child(
-                            Self::panel_button("pdf-image-rotate-left", "Rotate left").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.transform_selected_image(
-                                        |matrix| arc_pdf_engine::rotate(matrix, false),
-                                        cx,
-                                    );
-                                }),
-                            ),
-                        )
-                        .child(
-                            Self::panel_button("pdf-image-rotate-right", "Rotate right").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.transform_selected_image(
-                                        |matrix| arc_pdf_engine::rotate(matrix, true),
-                                        cx,
-                                    );
-                                }),
-                            ),
-                        )
-                        .child(
-                            Self::panel_button("pdf-image-flip-h", "Flip H").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.transform_selected_image(
-                                        |matrix| arc_pdf_engine::flip(matrix, true),
-                                        cx,
-                                    );
-                                }),
-                            ),
-                        )
-                        .child(
-                            Self::panel_button("pdf-image-flip-v", "Flip V").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.transform_selected_image(
-                                        |matrix| arc_pdf_engine::flip(matrix, false),
-                                        cx,
-                                    );
-                                }),
-                            ),
-                        )
-                        .child(
-                            Self::panel_button("pdf-image-forward", "Forward").on_click(
-                                cx.listener(|this, _, _, cx| this.reorder_selected_image(1, cx)),
-                            ),
-                        )
-                        .child(
-                            Self::panel_button("pdf-image-backward", "Backward").on_click(
-                                cx.listener(|this, _, _, cx| this.reorder_selected_image(-1, cx)),
-                            ),
-                        )
-                        .child(
-                            Self::panel_button("pdf-image-delete", "Delete").on_click(
-                                cx.listener(|this, _, _, cx| this.remove_selected_image(cx)),
-                            ),
-                        ),
-                )
-                .into_any_element(),
-        )
-    }
 
     fn overlay(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let _drag = self.sidebar_drag?;
@@ -4684,12 +2993,12 @@ impl PdfWindow {
             .pr(px(10.))
             .child(div().flex_1())
             .child(
-                crate::tooltip::tip(toolbar_icon_button("pdf-sidebar-collapse", PDF_SIDEBAR_SVG, dark, icon_color), crate::tooltip::tip_label("Hide sidebar", Some("⌘ + ⌥ + B")))
+                toolbar_icon_button("pdf-sidebar-collapse", PDF_SIDEBAR_SVG, dark, icon_color).tip("Hide sidebar", Some("⌘ + ⌥ + B"))
                     .no_drag()
                     .on_click(cx.listener(Self::toggle_sidebar)),
             )
             .child(
-                crate::tooltip::tip(toolbar_icon_button("pdf-ai", PDF_AI_SVG, dark, icon_color), crate::tooltip::tip_label("Toggle AI Chat", None))
+                toolbar_icon_button("pdf-ai", PDF_AI_SVG, dark, icon_color).tip("Toggle AI Chat", None)
                     .no_drag()
                     .on_click(cx.listener(Self::toggle_ai_panel)),
             )
@@ -4708,7 +3017,6 @@ impl PdfWindow {
         } else {
             rgb(0x6E6E73).into()
         };
-        let border = if dark { rgb(0x3B3B3D) } else { rgb(0xD6D6D8) };
         let title = self
             .path
             .file_name()
@@ -4752,18 +3060,18 @@ impl PdfWindow {
             .text_color(icon_color)
             .when(!self.sidebar_open, |d| {
                 d.child(
-                    crate::tooltip::tip(toolbar_icon_button("pdf-sidebar-toggle", PDF_SIDEBAR_SVG, dark, icon_color), crate::tooltip::tip_label("Toggle Navigator", Some("⌘ + ⌥ + B")))
+                    toolbar_icon_button("pdf-sidebar-toggle", PDF_SIDEBAR_SVG, dark, icon_color).tip("Toggle Navigator", Some("⌘ + ⌥ + B"))
                         .no_drag()
                         .on_click(cx.listener(Self::toggle_sidebar)),
                 )
                 .child(
-                    crate::tooltip::tip(toolbar_icon_button("pdf-ai", PDF_AI_SVG, dark, icon_color), crate::tooltip::tip_label("Toggle AI Chat", None))
+                    toolbar_icon_button("pdf-ai", PDF_AI_SVG, dark, icon_color).tip("Toggle AI Chat", None)
                         .no_drag()
                         .on_click(cx.listener(Self::toggle_ai_panel)),
                 )
             })
             .child(
-                crate::tooltip::tip(toolbar_icon_button("pdf-home", PDF_HOME_SVG, dark, icon_color), crate::tooltip::tip_label("Show Library", None))
+                toolbar_icon_button("pdf-home", PDF_HOME_SVG, dark, icon_color).tip("Show Library", None)
                     .no_drag()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.close_tools_popover(cx);
@@ -4823,20 +3131,20 @@ impl PdfWindow {
                                 })),
                         ))
                         .child(
-                            div()
-                                .absolute()
-                                .top(px(32.))
-                                .left(px(0.))
-                                .w(px(190.))
-                                .flex()
-                                .flex_col()
-                                .p(px(4.))
-                                .rounded(px(6.))
-                                .bg(if dark { rgb(0x2C2C2E) } else { rgb(0xFFFFFF) })
-                                .border_1()
-                                .border_color(border)
-                                .shadow(small_shadow())
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            menu_surface(
+                                div()
+                                    .id("pdf-title-menu")
+                                    .absolute()
+                                    .top(px(32.))
+                                    .left(px(0.))
+                                    .w(px(190.))
+                                    .flex()
+                                    .flex_col()
+                                    .p(px(4.)),
+                                dark,
+                                px(6.),
+                            )
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .when(!status.is_empty(), |d| {
                                     d.child(
                                         div()
@@ -4885,7 +3193,7 @@ impl PdfWindow {
             )
             .child(div().flex_1().min_w_0())
             .child(
-                crate::tooltip::tip(toolbar_icon_button("pdf-share", PDF_SHARE_SVG, dark, icon_color), crate::tooltip::tip_label("Share", None))
+                toolbar_icon_button("pdf-share", PDF_SHARE_SVG, dark, icon_color).tip("Share", None)
                     .no_drag()
                     .opacity(0.5),
             )
@@ -4897,7 +3205,6 @@ impl PdfWindow {
     fn render_workmode_group(
         &self,
         dark: bool,
-        border: Rgba,
         muted: Hsla,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -4908,46 +3215,46 @@ impl PdfWindow {
             .items_center()
             .gap(px(8.))
             .child(
-                crate::tooltip::tip(toolbar_toggle_button(
+                toolbar_toggle_button(
                     "pdf-markup",
                     PDF_MARKUP_SVG,
                     dark,
                     icon_color,
                     work_mode == WorkMode::Markup,
-                ), crate::tooltip::tip_label("Comment", None))
+                ).tip("Comment", None)
                 .no_drag()
                 .on_click(cx.listener(Self::set_markup_tool)),
             )
             .child(
-                crate::tooltip::tip(toolbar_toggle_button(
+                toolbar_toggle_button(
                     "pdf-edit",
                     PDF_EDIT_SVG,
                     dark,
                     icon_color,
                     work_mode == WorkMode::Edit,
-                ), crate::tooltip::tip_label("Edit PDF content", None))
+                ).tip("Edit PDF content", None)
                 .no_drag()
                 .on_click(cx.listener(Self::set_edit_tool)),
             )
             .child(
-                crate::tooltip::tip(toolbar_toggle_button(
+                toolbar_toggle_button(
                     "pdf-fillsign",
                     PDF_FILLSIGN_SVG,
                     dark,
                     icon_color,
                     work_mode == WorkMode::FillSign,
-                ), crate::tooltip::tip_label("Fill & Sign", None))
+                ).tip("Fill & Sign", None)
                 .no_drag()
                 .on_click(cx.listener(Self::set_fillsign_tool)),
             )
             .child(
-                crate::tooltip::tip(toolbar_toggle_button(
+                toolbar_toggle_button(
                     "pdf-pages",
                     PDF_PAGES_SVG,
                     dark,
                     icon_color,
                     self.pages_view_active,
-                ), crate::tooltip::tip_label("Show All Pages", None))
+                ).tip("Show All Pages", None)
                 .no_drag()
                 .on_click(cx.listener(Self::set_pages_view)),
             )
@@ -4955,13 +3262,13 @@ impl PdfWindow {
                 div()
                     .relative()
                     .child(
-                        crate::tooltip::tip(toolbar_toggle_button(
+                        toolbar_toggle_button(
                             "pdf-tools",
                             PDF_TOOLS_SVG,
                             dark,
                             icon_color,
                             self.tools_popover_open,
-                        ), crate::tooltip::tip_label("tools", None))
+                        ).tip("tools", None)
                         .no_drag()
                         .on_click(cx.listener(Self::toggle_tools)),
                     )
@@ -4977,7 +3284,7 @@ impl PdfWindow {
                                     this.close_tools_popover(cx);
                                 })),
                         ))
-                        .child(self.render_tools_popover(dark, border, muted, cx))
+                        .child(self.render_tools_popover(dark, muted, cx))
                     }),
             )
 
@@ -4995,9 +3302,17 @@ impl PdfWindow {
     ) -> impl IntoElement {
         let center_x = sidebar_width + center_width / 2.;
         // quiet-md Theme::bg_body(): the content plane extends through the
-        // top chrome so the PDF canvas and toolbar read as one surface.
-        let content_bg = if dark { rgb(0x1C1C1C) } else { rgb(0xFFFFFF) };
-        let border: Rgba = if dark { rgb(0x3B3B3D) } else { rgb(0xD6D6D8) };
+        // top chrome so the PDF canvas and toolbar read as one surface. In
+        // pages mode the grid's background reaches the window edge (Swift
+        // adds PagesViewController.view over the whole content view), so the
+        // chrome must use the same fill instead of the reader's white plane.
+        let content_bg = if self.pages_view_active {
+            pages_background(dark)
+        } else if dark {
+            rgb(0x1C1C1C)
+        } else {
+            rgb(0xFFFFFF)
+        };
         let muted: Hsla = if dark {
             rgb(0x98989D).into()
         } else {
@@ -5017,9 +3332,13 @@ impl PdfWindow {
                     .absolute()
                     .top(px(0.))
                     .bottom(px(0.))
-                    .left(sidebar_width)
-                    .w(center_width)
-                    .bg(content_bg),
+                    .bg(content_bg)
+                    .when(self.pages_view_active, |fill| {
+                        fill.left(px(0.)).right(px(0.))
+                    })
+                    .when(!self.pages_view_active, |fill| {
+                        fill.left(sidebar_width).w(center_width)
+                    }),
             )
             .when(self.sidebar_width > px(0.), |d| d.child(self.render_sidebar_header(dark, cx)))
             .child(self.render_toolbar(dark, cx))
@@ -5030,7 +3349,7 @@ impl PdfWindow {
                     .absolute()
                     .left(center_x - px(91.))
                     .top(px(11.))
-                    .child(self.render_workmode_group(dark, border, muted, cx)),
+                    .child(self.render_workmode_group(dark, muted, cx)),
             )
     }
 }

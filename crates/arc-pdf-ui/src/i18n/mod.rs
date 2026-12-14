@@ -84,6 +84,12 @@ mod tests {
             "Default Page Zoom"
         );
         assert_eq!(lookup("Save", "en").as_ref(), "Save");
+        assert_eq!(lookup("pages.insertPage", "en").as_ref(), "Insert Page");
+        assert_eq!(lookup("pages.appendFile", "en").as_ref(), "Append File");
+        assert_eq!(lookup("pages.rotate", "en").as_ref(), "Rotate");
+        assert_eq!(lookup("pages.paste", "en").as_ref(), "Paste");
+        assert_eq!(lookup("pages.extract", "en").as_ref(), "Extract");
+        assert_eq!(lookup("pages.exit", "en").as_ref(), "Exit");
     }
 
     #[test]
