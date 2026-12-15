@@ -10,6 +10,9 @@ mod inspector_panel;
 mod text_format_panel;
 mod tools;
 mod vector_edit;
+mod watermark;
+
+use self::watermark::WatermarkWorkspaceState;
 
 use arc_pdf_core::{
     AnnotationEdit, AnnotationKind, AnnotationState, GlyphInfo, MarkupStyle, MarkupSubtype,
@@ -397,6 +400,8 @@ pub struct PdfWindow {
     pages_drag: Option<(usize, usize)>,
     /// Mirrors `toolsPopover?.isShown`: transient launcher, not a work mode.
     tools_popover_open: bool,
+    /// Full-screen watermark workspace launched from Tools → Watermark.
+    watermark: WatermarkWorkspaceState,
     sidebar_width: Pixels,
     inspector_width: Pixels,
     sidebar_drag: Option<PaneDrag>,
@@ -938,6 +943,7 @@ impl PdfWindow {
             page_clipboard_count: 0,
             pages_drag: None,
             tools_popover_open: false,
+            watermark: WatermarkWorkspaceState::new(cx),
             sidebar_width: if sidebar_open { px(sidebar_width_pt) } else { px(0.) },
             inspector_width: px(crate::settings::pdf_inspector_width()),
             sidebar_drag: None,
@@ -1250,6 +1256,10 @@ impl PdfWindow {
         self.close_annotation_panel(cx);
         if self.tools_popover_open {
             self.close_tools_popover(cx);
+            return;
+        }
+        if self.watermark.active {
+            self.close_watermark_workspace(cx);
             return;
         }
         if self.pages_view_active {
@@ -4301,6 +4311,7 @@ impl Render for PdfWindow {
                     )
                     .child(right)
                     .children(self.pages_panel(dark, cx))
+                    .children(self.watermark_panel(window, dark, cx))
                     .children(self.pages_transition_overlay())
                     .children(
                         self.sidebar_drag

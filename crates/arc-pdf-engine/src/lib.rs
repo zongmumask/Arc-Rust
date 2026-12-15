@@ -44,7 +44,10 @@ pub use annotation::{
 };
 pub use bookmark::{Bookmark, Destination};
 pub use document::Document;
-pub use commands::{current_document, with_current_document, WatermarkSnapshot};
+pub use commands::{
+    apply_watermark_group, current_document, remove_watermark_group, with_current_document,
+    WatermarkSnapshot,
+};
 pub use edit::{apply_watermark, remove_watermark};
 pub use editor::{DirtyState, DocumentEditor, PendingSession, SaveOutcome};
 pub use error::{EngineError, Result};
@@ -77,7 +80,10 @@ pub use text_edit::{
     apply_text_model, apply_text_model_and_generate_content, extract_text_model, paragraph_at,
     paragraph_caret_at, paragraphs_in, ParagraphSnapshot, TextEditSnapshot, TextModelCommand,
 };
-pub use watermark::{add_text_watermark, remove_watermarks, watermarks, WatermarkInfo};
+pub use watermark::{
+    add_text_watermark, add_watermark, remove_watermark_by_guid, remove_watermarks,
+    watermark_image, watermark_image_png, watermarks, SourceBitmap, WatermarkInfo,
+};
 
 static INIT: Once = Once::new();
 

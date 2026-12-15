@@ -233,6 +233,7 @@ dependencies = [
  "arc-pdfium-ext",
  "arc-pdfium-sys",
  "core-text",
+ "image",
  "log",
  "tempfile",
  "thiserror 2.0.21",
@@ -270,6 +271,7 @@ dependencies = [
  "arc-pdf-engine",
  "arc-pdf-runtime",
  "arc-pdf-view",
+ "base64 0.22.1",
  "futures",
  "gpui",
  "image",
@@ -280,6 +282,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sys-locale",
+ "uuid",
 ]
 
 [[package]]

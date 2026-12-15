@@ -1,5 +1,6 @@
-use arc_pdf_core::{GlyphInfo, PageId};
+use arc_pdf_core::{GlyphInfo, PageId, WatermarkContentType, WatermarkDefinition, WatermarkSourceKind};
 use arc_pdf_engine::*;
+use image::ImageEncoder;
 use std::path::PathBuf;
 
 
@@ -204,6 +205,95 @@ use std::path::PathBuf;
 
         remove_watermarks(&page).expect("remove watermark");
         assert!(watermarks(&page).is_empty(), "watermark should be removed");
+    }
+
+    #[test]
+    fn watermark_remove_by_guid_preserves_other_envelopes() {
+        let runtime = PdfiumRuntime::init();
+        let doc = runtime.open_document(&fixture()).expect("open fixture");
+        let page = doc.page(PageId(0)).expect("load page");
+        let first = WatermarkDefinition {
+            id: "keep-me".to_string(),
+            text: Some("KEEP".to_string()),
+            ..Default::default()
+        };
+        let second = WatermarkDefinition {
+            id: "remove-me".to_string(),
+            text: Some("REMOVE".to_string()),
+            ..Default::default()
+        };
+        add_text_watermark(&page, &first).expect("add first watermark");
+        add_text_watermark(&page, &second).expect("add second watermark");
+        assert_eq!(watermarks(&page).len(), 2);
+
+        remove_watermark_by_guid(&page, "remove-me").expect("remove by guid");
+        let remaining = watermarks(&page);
+        assert_eq!(remaining.len(), 1, "only the matching envelope should be removed");
+        assert_eq!(remaining[0].guid, "keep-me");
+    }
+
+    #[test]
+    fn watermark_group_undo_redo_round_trip() {
+        let runtime = PdfiumRuntime::init();
+        let doc = runtime.open_document(&fixture()).expect("open fixture");
+        let pages: Vec<_> = (0..doc.page_count().min(2)).map(|index| PageId(index as u32)).collect();
+        let snapshots: Vec<_> = pages.iter().map(|page| WatermarkSnapshot {
+            page: *page,
+            definition: WatermarkDefinition {
+                id: "group-watermark".to_string(),
+                text: Some("GROUP".to_string()),
+                ..Default::default()
+            },
+        }).collect();
+        let _ = with_current_document(&doc, || apply_watermark_group(&snapshots))
+            .expect("apply group");
+        for page in &pages {
+            let loaded = doc.page(*page).expect("load page");
+            assert!(watermarks(&loaded).iter().any(|info| info.guid == "group-watermark"));
+        }
+        let _ = with_current_document(&doc, || remove_watermark_group(&snapshots))
+            .expect("undo group");
+        for page in &pages {
+            let loaded = doc.page(*page).expect("load page");
+            let remaining = watermarks(&loaded);
+            assert!(remaining.is_empty(), "group undo should clear every page: page={page:?} remaining={remaining:?}");
+        }
+        let _ = with_current_document(&doc, || apply_watermark_group(&snapshots))
+            .expect("redo group");
+        for page in &pages {
+            let loaded = doc.page(*page).expect("load page");
+            assert!(watermarks(&loaded).iter().any(|info| info.guid == "group-watermark"));
+        }
+    }
+
+    #[test]
+    fn image_watermark_write_read_and_remove_round_trip() {
+        let runtime = PdfiumRuntime::init();
+        let doc = runtime.open_document(&fixture()).expect("open fixture");
+        let page = doc.page(PageId(0)).expect("load page");
+        let mut source = image::RgbaImage::new(16, 12);
+        for (x, y, pixel) in source.enumerate_pixels_mut() {
+            *pixel = image::Rgba([(x * 16) as u8, (y * 20) as u8, 200, 128]);
+        }
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(source.as_raw(), 16, 12, image::ExtendedColorType::Rgba8)
+            .expect("encode test image");
+        let definition = WatermarkDefinition {
+            id: "image-watermark".to_string(),
+            content_type: WatermarkContentType::File,
+            source_data: Some(png),
+            source_kind: Some(WatermarkSourceKind::Image),
+            opacity: 0.6,
+            ..Default::default()
+        };
+        add_watermark(&page, &definition).expect("add image watermark");
+        let read = watermarks(&page);
+        assert_eq!(read.len(), 1);
+        assert!(read[0].is_image, "image envelope should be tagged as image");
+        assert!(watermark_image_png(&page, 0).expect("read image").is_some());
+        remove_watermark_by_guid(&page, "image-watermark").expect("remove image watermark");
+        assert!(watermarks(&page).is_empty());
     }
 
     #[test]
