@@ -286,6 +286,33 @@ impl NavigationPanelState {
         self.thumbnails.get(index)?.image.clone()
     }
 
+    /// Page moves preserve rendered pixels, so rekey cached thumbnails to the
+    /// new order instead of clearing them. Clearing here is what made every
+    /// Pages tile fall back to its placeholder after a drag.
+    pub fn reload_after_page_move(
+        &mut self,
+        pdf_view: &Entity<crate::PdfView>,
+        from: usize,
+        to: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.pdf_view = Some(pdf_view.clone());
+        self.page_count = pdf_view.read(cx).page_count();
+        self.current_page = to.min(self.page_count.saturating_sub(1));
+        if from != to && from < self.thumbnails.len() && to < self.thumbnails.len() {
+            let mut thumbnail = self.thumbnails.remove(from);
+            // The old guard still carries the source page id; drop it so any
+            // later request builds a guard for the new index.
+            thumbnail.guard = None;
+            thumbnail.in_flight = false;
+            self.thumbnails.insert(to, thumbnail);
+        }
+        for index in 0..self.page_count {
+            self.request_thumbnail(index, cx);
+        }
+        cx.notify();
+    }
+
     /// Called by the PDF window on every frame; only stores the real pane width.
     pub fn set_sidebar_width(&mut self, width: Pixels) {
         self.sidebar_width = width;

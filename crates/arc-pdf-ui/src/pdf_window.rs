@@ -92,6 +92,36 @@ const PAGES_ASPECT: f32 = 1.414;
 const PAGES_FLIGHT_DURATION: Duration = Duration::from_millis(300);
 const PAGES_CROSSFADE_DURATION: Duration = Duration::from_millis(80);
 const PAGES_BACKGROUND_FADE_DURATION: Duration = Duration::from_millis(150);
+/// Near-critically damped spring for collection-view reorder shifts.
+const PAGES_REORDER_SPRING: SpringConfig = SpringConfig::new(420.0, 42.0, 1.0);
+
+/// Thumbnail that follows the pointer during a Pages reorder drag. GPUI paints
+/// the active drag view above every deferred layer, so this stays above the
+/// grid while the grid itself previews the reordered positions.
+struct PagesDragPreview {
+    image: Option<Arc<RenderImage>>,
+    width: Pixels,
+    height: Pixels,
+}
+
+impl Render for PagesDragPreview {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .w(self.width)
+            .h(self.height)
+            .rounded(px(6.))
+            .shadow(small_shadow())
+            .child(if let Some(image) = self.image.clone() {
+                img(ImageSource::Render(image))
+                    .w_full()
+                    .h_full()
+                    .object_fit(ObjectFit::Contain)
+                    .into_any_element()
+            } else {
+                div().into_any_element()
+            })
+    }
+}
 
 use crate::edit_toolbar::{EditTool, EditToolSelected, EditToolbar};
 use crate::fillsign_toolbar::{FillSignToolSelected, FillSignToolbar};
@@ -363,7 +393,7 @@ pub struct PdfWindow {
     /// ArcPDFKit `PageClipboard`.
     page_clipboard: Vec<u8>,
     page_clipboard_count: usize,
-    /// Active thumbnail drag: (source index, current target index).
+    /// Active thumbnail drag: (source page index, current target slot).
     pages_drag: Option<(usize, usize)>,
     /// Mirrors `toolsPopover?.isShown`: transient launcher, not a work mode.
     tools_popover_open: bool,
@@ -1758,6 +1788,7 @@ impl PdfWindow {
         // finishes, so the toolbar stays on while the grid flies out.
         self.pages_closing = true;
         self.pages_more_open = false;
+        self.pages_drag = None;
         self.begin_pages_transition(PagesTransitionKind::Dismiss, cx);
         self.reader
             .update(cx, |reader, cx| reader.set_pages_view_active(false, cx));
@@ -1831,6 +1862,46 @@ impl PdfWindow {
                 item_width,
                 px(item_width.as_f32() * PAGES_ASPECT),
             ),
+        }
+    }
+
+    /// Page order shown while dragging: the source page is removed and
+    /// inserted at the current target slot, so neighbouring pages shift just
+    /// like macOS' collection view reorder preview.
+    fn pages_display_order(&self, page_count: usize) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..page_count).collect();
+        if let Some((source, target)) = self.pages_drag {
+            if source < order.len() && target < order.len() {
+                let page = order.remove(source);
+                order.insert(target, page);
+            }
+        }
+        order
+    }
+
+    /// Map the pointer position inside the grid to the target reorder slot.
+    fn update_page_drag_from_point(
+        &mut self,
+        source: usize,
+        position: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let page_count = self.reader.read(cx).page_count();
+        if page_count == 0 {
+            return;
+        }
+        let (item_width, item_height) = self.pages_grid_metrics();
+        let stride_x = (item_width + PAGES_GAP).as_f32();
+        let stride_y = (item_height + PAGES_GAP).as_f32();
+        let x = (position.x - bounds.origin.x).as_f32() - PAGES_INSET_X.as_f32();
+        let y = (position.y - bounds.origin.y).as_f32() - PAGES_INSET_Y.as_f32();
+        let col = (x / stride_x).floor().max(0.) as usize;
+        let row = (y / stride_y).floor().max(0.) as usize;
+        let target = (row * PAGES_COLUMNS + col).min(page_count - 1);
+        if self.pages_drag != Some((source, target)) {
+            self.pages_drag = Some((source, target));
+            cx.notify();
         }
     }
 
@@ -1966,6 +2037,7 @@ impl PdfWindow {
                             this.pages_view_active = false;
                             this.pages_closing = false;
                             this.page_selection.clear();
+                            this.pages_drag = None;
                             this.pages_error = None;
                         }
                         cx.notify();
@@ -2440,6 +2512,26 @@ impl PdfWindow {
     /// `.pagesStructureDidChange`: new page count, fresh thumbnails and a new
     /// generation so every tile is re-rendered.
     fn reload_page_structure(&mut self, cx: &mut Context<Self>) {
+        self.reload_page_structure_with(None, cx);
+    }
+
+    /// A move only changes page order, not page pixels. Rekey the existing
+    /// thumbnails instead of clearing them, which keeps the Pages grid stable
+    /// after a drag instead of flashing every tile back to its placeholder.
+    fn reload_page_structure_after_reorder(
+        &mut self,
+        from: usize,
+        to: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.reload_page_structure_with(Some((from, to)), cx);
+    }
+
+    fn reload_page_structure_with(
+        &mut self,
+        reorder: Option<(usize, usize)>,
+        cx: &mut Context<Self>,
+    ) {
         let actor = self.actor.clone();
         let weak = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
@@ -2464,9 +2556,13 @@ impl PdfWindow {
                         }
                     });
                     window.navigation.update(cx, |navigation, cx| {
-                        navigation.observe_pdf_view(&reader, cx);
-                        for index in 0..page_count {
-                            navigation.request_thumbnail(index, cx);
+                        if let Some((from, to)) = reorder {
+                            navigation.reload_after_page_move(&reader, from, to, cx);
+                        } else {
+                            navigation.observe_pdf_view(&reader, cx);
+                            for index in 0..page_count {
+                                navigation.request_thumbnail(index, cx);
+                            }
                         }
                     });
                     window.page_selection.clamp(page_count);
@@ -2530,21 +2626,6 @@ impl PdfWindow {
         );
     }
 
-    fn begin_page_drag(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.pages_drag = Some((index, index));
-        cx.notify();
-    }
-
-    fn update_page_drag_target(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some((source, current)) = self.pages_drag else {
-            return;
-        };
-        if current != index {
-            self.pages_drag = Some((source, index));
-            cx.notify();
-        }
-    }
-
     fn commit_page_drag(&mut self, cx: &mut Context<Self>) {
         let Some((from, to)) = self.pages_drag.take() else {
             return;
@@ -2560,7 +2641,7 @@ impl PdfWindow {
             move |window, ok, cx| {
                 if ok {
                     window.page_selection.select_single(to);
-                    window.reload_page_structure(cx);
+                    window.reload_page_structure_after_reorder(from, to, cx);
                 } else {
                     window.set_pages_error("pageOperation.error.operationFailed", cx);
                 }
@@ -2584,7 +2665,7 @@ impl PdfWindow {
             move |window, ok, cx| {
                 if ok {
                     window.page_selection.select_single(to as usize);
-                    window.reload_page_structure(cx);
+                    window.reload_page_structure_after_reorder(from, to as usize, cx);
                 } else {
                     window.set_pages_error("pageOperation.error.operationFailed", cx);
                 }
@@ -3101,19 +3182,27 @@ impl PdfWindow {
             .relative()
             .w(content_width)
             .h(content_height);
-        for index in 0..page_count {
-            let selected = self.page_selection.is_selected(index);
-            let thumbnail = navigation.thumbnail_image(index);
+        let display_order = self.pages_display_order(page_count);
+        for (slot, &page_index) in display_order.iter().enumerate() {
+            let selected = self.page_selection.is_selected(page_index);
+            let thumbnail = navigation.thumbnail_image(page_index);
             let border_image = thumbnail.clone();
-            let col = index % PAGES_COLUMNS;
-            let row = index / PAGES_COLUMNS;
+            let col = slot % PAGES_COLUMNS;
+            let row = slot / PAGES_COLUMNS;
             let left = PAGES_INSET_X.as_f32()
                 + col as f32 * (item_width.as_f32() + PAGES_GAP.as_f32());
             let top = PAGES_INSET_Y.as_f32()
                 + row as f32 * (item_height.as_f32() + PAGES_GAP.as_f32());
+            let original_col = page_index % PAGES_COLUMNS;
+            let original_row = page_index / PAGES_COLUMNS;
+            let original_left = px(PAGES_INSET_X.as_f32()
+                + original_col as f32 * (item_width.as_f32() + PAGES_GAP.as_f32()));
+            let original_top = px(PAGES_INSET_Y.as_f32()
+                + original_row as f32 * (item_height.as_f32() + PAGES_GAP.as_f32()));
+            let dragging_source = self.pages_drag.is_some_and(|(source, _)| source == page_index);
             grid = grid.child(
                 div()
-                    .id(("pages-page", index))
+                    .id(("pages-page", page_index))
                     .absolute()
                     .left(px(left))
                     .top(px(top))
@@ -3123,48 +3212,31 @@ impl PdfWindow {
                     .flex_col()
                     .items_center()
                     .cursor_pointer()
+                    .opacity(if dragging_source { 0.35 } else { 1.0 })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |window, event: &MouseDownEvent, _, cx| {
                             if event.modifiers.platform {
-                                window.page_selection.toggle(index);
+                                window.page_selection.toggle(page_index);
                             } else if event.modifiers.shift {
-                                let anchor = window.page_selection.last_selected().unwrap_or(index);
-                                window.page_selection.select_range(anchor, index);
+                                let anchor = window.page_selection.last_selected().unwrap_or(page_index);
+                                window.page_selection.select_range(anchor, page_index);
                             } else {
-                                window.page_selection.select_single(index);
-                                window.begin_page_drag(index, cx);
+                                window.page_selection.select_single(page_index);
                             }
                             cx.stop_propagation();
                             cx.notify();
                         }),
                     )
-                    .on_mouse_move(cx.listener(move |window, _: &MouseMoveEvent, _, cx| {
-                        window.update_page_drag_target(index, cx);
-                    }))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(move |window, _, _, cx| {
-                            window.commit_page_drag(cx);
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .when(self.pages_drag.is_some_and(|(_, target)| target == index), |tile| {
-                        tile.child(
-                            div()
-                                .absolute()
-                                .left(px(-5.))
-                                .top(px(0.))
-                                .w(px(3.))
-                                .h(thumbnail_height)
-                                .bg(accent)
-                                .rounded(px(2.))
-                                .with_animation(
-                                    ("pages-drag-marker", index),
-                                    Animation::new(Duration::from_millis(150)),
-                                    |marker, delta| marker.opacity(delta),
-                                ),
-                        )
+                    .on_drag(page_index, {
+                        let ghost = thumbnail.clone();
+                        move |_, _, _, cx| {
+                            cx.new(|_| PagesDragPreview {
+                                image: ghost.clone(),
+                                width: item_width,
+                                height: thumbnail_height,
+                            })
+                        }
                     })
                     .child(
                         div()
@@ -3190,7 +3262,7 @@ impl PdfWindow {
                                     .gap(px(4.))
                                     .text_size(px(11.))
                                     .text_color(muted)
-                                    .child(format!("{}", index + 1))
+                                    .child(format!("{}", page_index + 1))
                                     .child(tr("pages.title").into_owned())
                                     .into_any_element()
                             })
@@ -3223,10 +3295,35 @@ impl PdfWindow {
                             .justify_center()
                             .text_size(px(13.))
                             .text_color(if selected { fg } else { muted })
-                            .child(format!("{}", index + 1)),
+                            .child(format!("{}", page_index + 1)),
+                    )
+                    .with_spring(
+                        ("pages-page-shift", page_index),
+                        SpringAnimation::new(PAGES_REORDER_SPRING)
+                            .to(1.0_f32)
+                            .from(0.0_f32),
+                        move |tile, delta| {
+                            let animated_left = original_left.as_f32()
+                                + (left - original_left.as_f32()) * delta;
+                            let animated_top = original_top.as_f32()
+                                + (top - original_top.as_f32()) * delta;
+                            tile.left(px(animated_left)).top(px(animated_top))
+                        },
                     ),
             );
         }
+        grid = grid.on_drag_move::<usize>(cx.listener(
+            |window, event: &DragMoveEvent<usize>, _, cx| {
+                if let Some(source) = event.dragged_item().downcast_ref::<usize>() {
+                    window.update_page_drag_from_point(
+                        *source,
+                        event.event.position,
+                        event.bounds,
+                        cx,
+                    );
+                }
+            },
+        ));
 
         let fade = self
             .pages_transition
@@ -3241,7 +3338,18 @@ impl PdfWindow {
             .bg(pages_background(dark))
             .text_color(fg)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|window, _, _, cx| {
+                    if window.pages_drag.is_some() {
+                        window.commit_page_drag(cx);
+                    }
+                    cx.stop_propagation();
+                }),
+            )
+            .on_drop::<usize>(cx.listener(|window, _, _, cx| {
+                window.commit_page_drag(cx);
+            }))
             .when(self.pages_error.is_some(), |panel| {
                 panel.child(
                     div()
@@ -3727,7 +3835,10 @@ impl PdfWindow {
                                     this.close_tools_popover(cx);
                                 })),
                         ))
-                        .child(self.render_tools_popover(dark, muted, cx))
+                        .child(
+                            deferred(self.render_tools_popover(dark, muted, cx))
+                                .with_priority(1),
+                        )
                     }),
             )
 
