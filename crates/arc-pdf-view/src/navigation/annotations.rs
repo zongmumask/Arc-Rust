@@ -10,10 +10,11 @@ use arc_pdf_engine::{
 };
 use arc_pdf_runtime::RenderGuard;
 use gpui::{
-    canvas, div, img, px, svg, AnyElement, AppContext, BlendMode, ClickEvent, Context, FillOptions,
-    FillRule, ImageSource, InteractiveElement, IntoElement, LineCap, LineJoin, ObjectFit,
-    ParentElement, Path, PathBuilder, PathStyle, Pixels, Point, RenderImage, Styled, StyledImage,
-    StatefulInteractiveElement, StrokeOptions, Window,
+    canvas, div, img, px, radians, svg, AnimationExt, AnyElement, AppContext, ClickEvent, Context,
+    FillOptions, FillRule, ImageSource, InteractiveElement, IntoElement, LineCap, LineJoin,
+    ObjectFit, ParentElement, Path, PathBuilder, PathStyle, Pixels, Point, RenderImage,
+    SpringAnimation, SpringConfig, Styled, StyledImage, StatefulInteractiveElement, StrokeOptions,
+    Transformation, Window,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -31,8 +32,13 @@ const ICON_RECTANGLE: &[u8] = include_bytes!("../../../../assets/svg/shape_recta
 const ICON_LINE: &[u8] = include_bytes!("../../../../assets/svg/shape_line.svg");
 const ICON_ARROW: &[u8] = include_bytes!("../../../../assets/svg/shape_arrow.svg");
 const ICON_EXPORT: &[u8] = include_bytes!("../../../../assets/svg/export.svg");
-const ICON_CHEVRON_DOWN: &[u8] = include_bytes!("../../../../assets/svg/chevron_down.svg");
-const ICON_CHEVRON_FORWARD: &[u8] = include_bytes!("../../../../assets/svg/chevron_forward_2.svg");
+const ICON_SECTION_CHEVRON: &[u8] =
+    include_bytes!("../../../../assets/svg/section_chevron_down.svg");
+
+/// Near-critically damped spring for section expand/collapse.
+const ANNOT_GROUP_SPRING: SpringConfig = SpringConfig::new(420.0, 42.0, 1.0);
+/// Shared by the header layout and the selection scroll-position estimate.
+const ANNOT_HEADER_HEIGHT: f32 = 36.0;
 
 /// Stable identity used by selection state and preview caches.
 pub(crate) type AnnotationKey = (usize, usize);
@@ -138,7 +144,7 @@ impl super::NavigationPanelState {
                 cx.spawn(async move |this, cx| {
                     let result = future.await;
                     if let Some(this) = this.upgrade() {
-                        cx.update_entity(&this, |panel: &mut Self, _| {
+                        cx.update_entity(&this, |panel: &mut Self, cx| {
                             panel.annotation_preview_inflight.remove(&key);
                             if let Ok(Ok(Some(raster))) = result {
                                 panel.annotation_previews.insert(
@@ -148,6 +154,7 @@ impl super::NavigationPanelState {
                                     )),
                                 );
                             }
+                            cx.notify();
                         });
                     }
                 })
@@ -170,7 +177,7 @@ impl super::NavigationPanelState {
         cx.spawn(async move |this, cx| {
             let result = future.await;
             if let Some(this) = this.upgrade() {
-                cx.update_entity(&this, |panel: &mut Self, _| {
+                cx.update_entity(&this, |panel: &mut Self, cx| {
                     panel.annotation_preview_inflight.remove(&key);
                     match result {
                         Ok(Ok(Some(geometry))) => {
@@ -208,6 +215,7 @@ impl super::NavigationPanelState {
                             error
                         ),
                     }
+                    cx.notify();
                 });
             }
         })
@@ -228,14 +236,17 @@ impl super::NavigationPanelState {
         };
         let mut y = 0.0f32;
         for group in groups {
-            y += 30.0;
+            y += ANNOT_HEADER_HEIGHT;
             if !group.expanded {
                 continue;
             }
             for item in &group.annots {
                 let row_height = annotation_row_height(window, item, width);
                 if (group.page, item.index) == target {
-                    let current = self.annotation_scroll_handle.offset().y.as_f32();
+                    // GPUI reports a negative Y offset when scrolled down, so
+                    // work in positive document-space scroll-top here and
+                    // negate it again when setting the offset.
+                    let current = -self.annotation_scroll_handle.offset().y.as_f32();
                     let viewport = height.as_f32();
                     let next = if y < current {
                         y
@@ -246,7 +257,7 @@ impl super::NavigationPanelState {
                     };
                     if (next - current).abs() > 0.5 {
                         self.annotation_scroll_handle
-                            .set_offset(gpui::point(px(0.), px(next.max(0.))));
+                            .set_offset(gpui::point(px(0.), px(-next.max(0.))));
                     }
                     return;
                 }
@@ -282,7 +293,12 @@ impl super::NavigationPanelState {
     ) -> AnyElement {
         let groups = self.filtered_annotation_groups();
         let width = self.sidebar_width.as_f32() - 20.0;
-        self.ensure_selected_annotation_visible(window, &groups, width, height);
+        // Scrolling itself triggers a render in GPUI, so only move the scroll
+        // offset when selection actually changed. Otherwise the selected row
+        // keeps pinning the viewport and the list cannot reach either end.
+        if std::mem::take(&mut self.pending_annotation_scroll) {
+            self.ensure_selected_annotation_visible(window, &groups, width, height);
+        }
         for group in &groups {
             if !group.expanded {
                 continue;
@@ -483,13 +499,11 @@ impl super::NavigationPanelState {
     ) -> AnyElement {
         let page = group.page;
         let expanded = group.expanded;
-        let chevron = if expanded {
-            ICON_CHEVRON_DOWN
-        } else {
-            ICON_CHEVRON_FORWARD
-        };
-        let mut column = div()
-            .size_full()
+        // Height must follow the rows. `size_full()` gave every group a full
+        // viewport height (blank gaps between sections) and shrank rows when a
+        // group was taller than the viewport (items overlapping the next header).
+        let column = div()
+            .w_full()
             .flex()
             .flex_col()
             .child(
@@ -497,7 +511,7 @@ impl super::NavigationPanelState {
                     .id(("annotation-header", page))
                     .relative()
                     .w_full()
-                    .h(px(30.))
+                    .h(px(ANNOT_HEADER_HEIGHT))
                     .px(px(10.))
                     .flex()
                     .items_center()
@@ -527,9 +541,22 @@ impl super::NavigationPanelState {
                     )
                     .child(
                         svg()
-                            .data(chevron)
-                            .size(px(18.))
-                            .text_color(colors.text),
+                            .data(ICON_SECTION_CHEVRON)
+                            .size(px(14.))
+                            .text_color(colors.text)
+                            .with_spring(
+                                ("annotation-section-chevron", page),
+                                SpringAnimation::new(ANNOT_GROUP_SPRING)
+                                    .to(if expanded { 0.0_f32 } else { 1.0 }),
+                                move |chevron, progress| {
+                                    chevron.with_transformation(Transformation::rotate(
+                                        radians(
+                                            -std::f32::consts::FRAC_PI_2
+                                                * progress.clamp(0.0, 1.0),
+                                        ),
+                                    ))
+                                },
+                            ),
                     )
                     .child(
                         div()
@@ -541,14 +568,34 @@ impl super::NavigationPanelState {
                             .bg(colors.border),
                     ),
             );
-        if expanded {
-            for item in group.annots {
-                column = column.child(self.render_annotation_row(
-                    window, item, width, colors, cx,
-                ));
-            }
+        // Keep the rows mounted while collapsing so the spring has content to
+        // reveal; the clipped container supplies the height transition.
+        let content_height: f32 = group
+            .annots
+            .iter()
+            .map(|item| annotation_row_height(window, item, width))
+            .sum();
+        let mut rows = div().id(("annotation-rows", page)).w_full().overflow_hidden();
+        for item in group.annots {
+            rows = rows.child(self.render_annotation_row(window, item, width, colors, cx));
         }
-        column.into_any_element()
+        // The spring state is keyed by a per-page id, so a quick second click
+        // reverses from the current position instead of restarting the animation.
+        let rows = rows.with_spring(
+            ("annotation-rows-height", page),
+            SpringAnimation::new(ANNOT_GROUP_SPRING).to(if expanded { 1.0_f32 } else { 0.0 }),
+            move |rows, progress| {
+                let progress = progress.clamp(0.0, 1.0);
+                if progress >= 1.0 {
+                    // Let the settled section size to its real rows so small
+                    // estimation errors never clip the last item.
+                    rows.h_auto()
+                } else {
+                    rows.h(px(content_height * progress))
+                }
+            },
+        );
+        column.child(rows).into_any_element()
     }
 
     fn render_annotation_row(
@@ -586,6 +633,7 @@ impl super::NavigationPanelState {
             .cursor_pointer()
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 this.selected_annotation = Some(key);
+                this.pending_annotation_scroll = true;
                 cx.emit(NavigationEvent::SelectAnnotation {
                     page: key.0,
                     index: key.1,
@@ -711,12 +759,13 @@ fn wrapped_height(window: &Window, text: &str, width: f32, font_size: f32) -> f3
             None,
         )
         .unwrap_or_default();
-    // `shape_text` returns one WrappedLine per source line; visual rows are in
-    // `wrap_boundaries`. Using `lines.len()` treated a wrapped paragraph as a
-    // single line, which made the colour indicator only one line tall.
+    // `shape_text` returns one WrappedLine per source line; its visual rows are
+    // `wrap_boundaries.len() + 1` (see GPUI's `WrappedLine::size`). Counting only
+    // the boundaries made wrapped notes one line too short, so their fixed-height
+    // rows overflowed into the next item or section header.
     let visual_lines: usize = lines
         .iter()
-        .map(|line| line.wrap_boundaries().len().max(1))
+        .map(|line| line.wrap_boundaries().len() + 1)
         .sum();
     let line_height = if font_size == 12.0 { 16.0 } else { font_size * 1.4 };
     (visual_lines.max(1) as f32) * line_height
@@ -729,18 +778,22 @@ fn annotation_row_height(window: &Window, item: &AnnotationSnapshot, width: f32)
     } else {
         12.0 + 32.0 + contents_height
     };
+    // These constants must match the rendered rows exactly: the inner content
+    // height plus the row wrapper's py(3) + border_1() (8px). A 2px per-row
+    // shortfall made the collapse animation jump when it switched from the
+    // interpolated height to `h_auto()`.
     match item.subtype {
-        AnnotationSubtype::Text => 50.0 + contents_height,
+        AnnotationSubtype::Text => 52.0 + contents_height,
         AnnotationSubtype::Ink
         | AnnotationSubtype::Stamp
         | AnnotationSubtype::Line
         | AnnotationSubtype::Square
         | AnnotationSubtype::Circle
         | AnnotationSubtype::Polygon
-        | AnnotationSubtype::PolyLine => 149.0 + note_height,
+        | AnnotationSubtype::PolyLine => 151.0 + note_height,
         _ => {
             let markup_height = wrapped_height(window, &item.markup_text, width - 57.0, 12.0);
-            49.0 + markup_height + note_height
+            51.0 + markup_height + note_height
         }
     }
 }
@@ -1130,11 +1183,9 @@ fn render_ink_row(
         ICON_PEN
     };
     let preview = match panel.annotation_previews.get(&key) {
-        Some(AnnotationPreview::Vector(geometry)) => vector_thumbnail(
-            geometry.clone(),
-            color_swatch(item.color, item.alpha),
-            item.alpha < 0.999,
-        ),
+        Some(AnnotationPreview::Vector(geometry)) => {
+            vector_thumbnail(geometry.clone(), color_swatch(item.color, item.alpha))
+        }
         _ => div().w_full().h_full().into_any_element(),
     };
     render_preview_row(icon, preview, item, note_height, colors)
@@ -1173,7 +1224,7 @@ fn render_shape_row(
     };
     let preview = match panel.annotation_previews.get(&key) {
         Some(AnnotationPreview::Vector(geometry)) => {
-            vector_thumbnail(geometry.clone(), color_swatch(item.color, item.alpha), false)
+            vector_thumbnail(geometry.clone(), color_swatch(item.color, item.alpha))
         }
         _ => div().w_full().h_full().into_any_element(),
     };
@@ -1219,7 +1270,7 @@ fn strokes_bounds(strokes: &[Vec<Vec2>]) -> Option<(f32, f32, f32, f32)> {
 
 fn transform_for(
     bounds: (f32, f32, f32, f32),
-    side: f32,
+    view_size: (f32, f32),
     pad: f32,
     origin: Point<Pixels>,
     force_scale: Option<f32>,
@@ -1227,22 +1278,26 @@ fn transform_for(
     let (min_x, min_y, max_x, max_y) = bounds;
     let width = (max_x - min_x).max(0.0);
     let height = (max_y - min_y).max(0.0);
-    let area = (side - pad * 2.0).max(1.0);
+    // Match macOS: fit inside the whole preview view (minus padding), then
+    // centre the fitted geometry in that view instead of a square anchored at
+    // the cell's leading edge.
+    let screen_width = (view_size.0 - pad * 2.0).max(1.0);
+    let screen_height = (view_size.1 - pad * 2.0).max(1.0);
     let scale = force_scale.unwrap_or_else(|| {
         if width <= 0.0 && height <= 0.0 {
             1.0
         } else if width <= 0.0 {
-            area / height.max(1.0)
+            screen_height / height.max(1.0)
         } else if height <= 0.0 {
-            area / width.max(1.0)
+            screen_width / width.max(1.0)
         } else {
-            (area / width).min(area / height)
+            (screen_width / width).min(screen_height / height)
         }
     });
     ThumbTransform {
         scale,
-        dx: (side - width * scale) / 2.0 - min_x * scale,
-        dy: (side - height * scale) / 2.0 + max_y * scale,
+        dx: (view_size.0 - width * scale) / 2.0 - min_x * scale,
+        dy: (view_size.1 - height * scale) / 2.0 + max_y * scale,
         origin_x: origin.x.as_f32(),
         origin_y: origin.y.as_f32(),
     }
@@ -1289,12 +1344,14 @@ fn append_path_ops(
 fn vector_thumbnail(
     geometry: Arc<AnnotationVectorSnapshot>,
     fallback: gpui::Rgba,
-    multiply: bool,
 ) -> AnyElement {
     canvas(
         move |_, _, _| (),
         move |bounds, _, window, _| {
-            let side = bounds.size.width.as_f32().min(bounds.size.height.as_f32());
+            let view_width = bounds.size.width.as_f32();
+            let view_height = bounds.size.height.as_f32();
+            let view_size = (view_width, view_height);
+            let side = view_width.min(view_height);
             let mut paths: Vec<(Path, gpui::Rgba)> = Vec::new();
             match &geometry.geometry {
                 arc_pdf_engine::VectorGeometry::Ink {
@@ -1312,12 +1369,12 @@ fn vector_thumbnail(
                         || (raw_width < *line_width && raw_height < *line_width);
                     let transform = transform_for(
                         stroke_bounds,
-                        side,
+                        view_size,
                         4.0,
                         bounds.origin,
                         is_dot.then_some(1.0),
                     );
-                    let max_line_width = (side * 0.25).max(4.0);
+                    let max_line_width = (view_height * 0.25).max(4.0);
                     let effective_width = if is_dot {
                         (*line_width).max(4.0)
                     } else {
@@ -1366,11 +1423,17 @@ fn vector_thumbnail(
                     }
                 }
                 arc_pdf_engine::VectorGeometry::Paths { bbox, paths: source } => {
+                    // Shape previews keep the square footprint used by macOS,
+                    // but shift that square to the middle of the wider cell.
+                    let centered_origin = gpui::point(
+                        px(bounds.origin.x.as_f32() + (view_width - side) / 2.0),
+                        bounds.origin.y,
+                    );
                     let transform = transform_for(
                         (bbox.origin.x, bbox.origin.y, bbox.origin.x + bbox.size.width, bbox.origin.y + bbox.size.height),
-                        side,
+                        (side, side),
                         6.0,
-                        bounds.origin,
+                        centered_origin,
                         None,
                     );
                     let fallback_rgb = Rgb {
@@ -1428,15 +1491,11 @@ fn vector_thumbnail(
                 }
                 arc_pdf_engine::VectorGeometry::Empty => {}
             }
-            let paint = |window: &mut Window| {
-                for (path, color) in paths.clone() {
-                    window.paint_path(path, color);
-                }
-            };
-            if multiply {
-                window.with_blend_mode(BlendMode::Multiply, paint);
-            } else {
-                paint(window);
+            // Thumbnails sit on a transparent cell with nothing to show through,
+            // so use normal source-over. Multiply blends against the framebuffer's
+            // black RGB where there is no background and turns translucent ink grey.
+            for (path, color) in paths {
+                window.paint_path(path, color);
             }
         },
     )
