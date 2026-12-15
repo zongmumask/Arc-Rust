@@ -176,9 +176,10 @@ impl ToolState {
         if let Some(session) = &self.session {
             self.tool = match session.command {
                 EditCommand::EditText(_) => ToolKind::Text,
-                EditCommand::AddWatermark(_) | EditCommand::RemoveWatermark(_, _) => {
-                    ToolKind::Watermark
-                }
+                EditCommand::AddWatermark(_)
+                | EditCommand::RemoveWatermark(_, _)
+                | EditCommand::AddWatermarkGroup(_)
+                | EditCommand::RemoveWatermarkGroup(_) => ToolKind::Watermark,
             };
         }
         let old_tool = self.tool;

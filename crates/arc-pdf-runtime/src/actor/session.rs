@@ -5,12 +5,12 @@
 //! handle crosses the actor boundary.
 
 use arc_pdf_engine::{
-    annotation_state_at, apply_watermark, create_annotation, create_fill_sign, create_image,
-    create_text_markup, current_document, delete_page, delete_pages, export_pages,
-    insert_blank_page, insert_page, insert_pages_from_bytes, move_ink_annotation,
-    remove_annotation, remove_object, remove_text_markup, remove_watermark, reorder_object,
-    reorder_pages, set_page_rotation, transform_object, update_annotation, Command, CommitPayload,
-    EngineError, PdfSession, Result, TextEditSnapshot,
+    annotation_state_at, apply_watermark, apply_watermark_group, create_annotation,
+    create_fill_sign, create_image, create_text_markup, current_document, delete_page,
+    delete_pages, export_pages, insert_blank_page, insert_page, insert_pages_from_bytes,
+    move_ink_annotation, remove_annotation, remove_object, remove_text_markup, remove_watermark,
+    remove_watermark_group, reorder_object, reorder_pages, set_page_rotation, transform_object,
+    update_annotation, Command, CommitPayload, EngineError, PdfSession, Result, TextEditSnapshot,
 };
 
 use super::edit::{EditCommand, MarkupEdit};
@@ -27,6 +27,9 @@ impl WatermarkSession {
         let guid = match &command {
             EditCommand::AddWatermark(edit) => edit.definition.id.clone(),
             EditCommand::RemoveWatermark(_, guid) => guid.clone(),
+            EditCommand::AddWatermarkGroup(edits) | EditCommand::RemoveWatermarkGroup(edits) => {
+                edits.first().map(|edit| edit.definition.id.clone()).unwrap_or_default()
+            }
             EditCommand::EditText(edit) => {
                 if edit.is_empty() {
                     String::new()
@@ -73,6 +76,14 @@ impl PdfSession for WatermarkSession {
                         ..Default::default()
                     },
                 })?;
+            }
+            EditCommand::AddWatermarkGroup(edits) => {
+                let snapshots: Vec<_> = edits.iter().map(|edit| edit.to_engine()).collect();
+                apply_watermark_group(&snapshots)?;
+            }
+            EditCommand::RemoveWatermarkGroup(edits) => {
+                let snapshots: Vec<_> = edits.iter().map(|edit| edit.to_engine()).collect();
+                remove_watermark_group(&snapshots)?;
             }
             EditCommand::EditText(edit) => {
                 let snapshot = TextEditSnapshot {
@@ -766,8 +777,8 @@ pub fn commands_for(command: &EditCommand) -> (Box<dyn Command>, Box<dyn Command
             snapshot.commands()
         }
         _ => (
-            Box::new(ReplayCommand(command.clone())),
             Box::new(ReplayCommand(command.inverse())),
+            Box::new(ReplayCommand(command.clone())),
         ),
     }
 }
@@ -780,6 +791,8 @@ impl Command for ReplayCommand {
         match self.0 {
             EditCommand::AddWatermark(_) => "Add watermark",
             EditCommand::RemoveWatermark(_, _) => "Remove watermark",
+            EditCommand::AddWatermarkGroup(_) => "Add watermark group",
+            EditCommand::RemoveWatermarkGroup(_) => "Remove watermark group",
             EditCommand::EditText(_) => "Edit text",
         }
     }
@@ -794,6 +807,9 @@ impl Command for ReplayCommand {
                     ..Default::default()
                 },
             },
+            EditCommand::AddWatermarkGroup(edits) | EditCommand::RemoveWatermarkGroup(edits) => {
+                unreachable!("group replay uses the batch helper: {edits:?}")
+            }
             EditCommand::EditText(edit) => {
                 let snapshot = TextEditSnapshot {
                     page: edit.page(),
@@ -806,10 +822,18 @@ impl Command for ReplayCommand {
         };
         match &self.0 {
             EditCommand::AddWatermark(_) => {
-                apply_watermark(&snapshot)?;
+                let _ = apply_watermark(&snapshot)?;
             }
             EditCommand::RemoveWatermark(_, _) => {
-                remove_watermark(&snapshot)?;
+                let _ = remove_watermark(&snapshot)?;
+            }
+            EditCommand::AddWatermarkGroup(edits) => {
+                let snapshots: Vec<_> = edits.iter().map(|edit| edit.to_engine()).collect();
+                let _ = apply_watermark_group(&snapshots)?;
+            }
+            EditCommand::RemoveWatermarkGroup(edits) => {
+                let snapshots: Vec<_> = edits.iter().map(|edit| edit.to_engine()).collect();
+                let _ = remove_watermark_group(&snapshots)?;
             }
             EditCommand::EditText(_) => unreachable!("text edits return above"),
         }

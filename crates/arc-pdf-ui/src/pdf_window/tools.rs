@@ -51,12 +51,11 @@ impl PdfWindow {
         self.dispatch_tools_task(task, cx);
     }
 
-    fn dispatch_tools_task(&mut self, task: BatchTask, _cx: &mut Context<Self>) {
+    fn dispatch_tools_task(&mut self, task: BatchTask, cx: &mut Context<Self>) {
         match task {
-            // ArcPDFKit exposes the watermark primitives, but the Rust window
-            // still needs the WatermarkViewController workspace before this
-            // can open a real editor.
-            BatchTask::Watermark => {}
+            // macOS `toolsGridDidSelect` opens the full-screen watermark
+            // workspace directly instead of the batch window.
+            BatchTask::Watermark => self.open_watermark_workspace(cx),
             // BatchWindowController has no Rust equivalent yet; OCR and Merge
             // both launch it from the macOS grid.
             BatchTask::Ocr | BatchTask::Merge => {}

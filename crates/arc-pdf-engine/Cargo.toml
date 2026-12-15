@@ -10,6 +10,7 @@ description = "PDFium wrapper: documents, text, annotations and reversible edits
 arc-pdf-core = { path = "../../crates/arc-pdf-core" }
 arc-pdfium-sys = { path = "../../ffi/arc-pdfium-sys" }
 arc-pdfium-ext = { path = "../../ffi/arc-pdfium-ext" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 log.workspace = true
 thiserror.workspace = true
 

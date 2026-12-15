@@ -1059,10 +1059,21 @@ fn handle(
 fn snapshot_of(editor: &DocumentEditor) -> EditSnapshot {
     let document = editor.document();
     let mut guids = Vec::new();
+    let mut watermarks = Vec::new();
+    let mut watermark_pages = Vec::new();
+    let mut watermark_sources = Vec::new();
     for index in 0..document.page_count() {
         if let Ok(page) = document.page(PageId(index as u32)) {
-            for info in arc_pdf_engine::watermarks(&page) {
-                guids.push(info.guid);
+            for (slot, info) in arc_pdf_engine::watermarks(&page).into_iter().enumerate() {
+                let source = if info.is_image {
+                    arc_pdf_engine::watermark_image_png(&page, slot as i32).ok().flatten()
+                } else {
+                    None
+                };
+                guids.push(info.guid.clone());
+                watermarks.push(info);
+                watermark_pages.push(PageId(index as u32));
+                watermark_sources.push(source);
             }
         }
     }
@@ -1071,6 +1082,9 @@ fn snapshot_of(editor: &DocumentEditor) -> EditSnapshot {
         content_generation: editor.content_generation(),
         annotation_count: document.annotation_snapshots().len(),
         watermark_guids: guids,
+        watermarks,
+        watermark_pages,
+        watermark_sources,
         can_undo: editor.can_undo(),
         can_redo: editor.can_redo(),
     }

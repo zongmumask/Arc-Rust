@@ -52,6 +52,12 @@ impl TextEdit {
 pub enum EditCommand {
     AddWatermark(Box<WatermarkEdit>),
     RemoveWatermark(PageId, String),
+    /// One logical watermark applied to several pages; undo removes the whole
+    /// group, mirroring macOS `WatermarkManager.apply`.
+    AddWatermarkGroup(Vec<WatermarkEdit>),
+    /// One logical watermark removed from several pages. Each edit carries the
+    /// full definition so redo restores it faithfully.
+    RemoveWatermarkGroup(Vec<WatermarkEdit>),
     EditText(Box<TextEdit>),
 }
 
@@ -61,6 +67,9 @@ impl EditCommand {
         match self {
             Self::AddWatermark(edit) => edit.definition.id.is_empty(),
             Self::RemoveWatermark(_, guid) => guid.is_empty(),
+            Self::AddWatermarkGroup(edits) | Self::RemoveWatermarkGroup(edits) => {
+                edits.is_empty() || edits.iter().any(|edit| edit.definition.id.is_empty())
+            }
             Self::EditText(edit) => edit.is_empty(),
         }
     }
@@ -79,6 +88,8 @@ impl EditCommand {
                     ..Default::default()
                 },
             })),
+            Self::AddWatermarkGroup(edits) => Self::RemoveWatermarkGroup(edits.clone()),
+            Self::RemoveWatermarkGroup(edits) => Self::AddWatermarkGroup(edits.clone()),
             Self::EditText(edit) => Self::EditText(Box::new(TextEdit {
                 before: edit.after.clone(),
                 after: edit.before.clone(),
@@ -109,6 +120,13 @@ pub struct EditSnapshot {
     pub content_generation: arc_pdf_core::ContentGeneration,
     pub annotation_count: usize,
     pub watermark_guids: Vec<String>,
+    /// Full reconstructed watermark envelopes, used by the watermark
+    /// workspace's Manage list and reverse lookup.
+    pub watermarks: Vec<arc_pdf_engine::WatermarkInfo>,
+    /// Page id for each entry in `watermarks`, in the same order.
+    pub watermark_pages: Vec<PageId>,
+    /// PNG source bytes for image watermarks, parallel to `watermarks`.
+    pub watermark_sources: Vec<Option<Vec<u8>>>,
     /// History availability for the per-document UndoManager, mirroring Swift's
     /// `canUndo` / `canRedo` menu validation.
     pub can_undo: bool,
