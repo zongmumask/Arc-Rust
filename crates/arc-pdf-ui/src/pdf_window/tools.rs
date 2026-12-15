@@ -7,9 +7,11 @@
 
 use super::PdfWindow;
 use crate::batch::BatchTask;
-use crate::style::menu_surface;
+use crate::style::{menu_surface, TOOLBAR_BUTTON_SIZE};
 use crate::i18n::tr;
 use gpui::*;
+
+const TOOLS_POPOVER_WIDTH: Pixels = px(440.);
 
 impl PdfWindow {
     /// Mirrors `PDFWindowController.toggleTools`: if shown, dismiss; otherwise
@@ -75,6 +77,7 @@ impl PdfWindow {
         };
         let hover_bg = hsla(0.58, 0.9, 0.6, 0.12);
         let hover_border = hsla(0.58, 0.9, 0.6, 0.45);
+        let popover_left = (TOOLBAR_BUTTON_SIZE - TOOLS_POPOVER_WIDTH) / 2.;
         let task_cell = |task: BatchTask| {
             div()
                 .id(task.id())
@@ -117,8 +120,8 @@ impl PdfWindow {
                 .id("pdf-tools-popover")
                 .absolute()
                 .top(px(36.))
-                .right(px(0.))
-                .w(px(440.))
+                .left(popover_left)
+                .w(TOOLS_POPOVER_WIDTH)
                 .p(px(16.))
                 .flex()
                 .flex_col()
