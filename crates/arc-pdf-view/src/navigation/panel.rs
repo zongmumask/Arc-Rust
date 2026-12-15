@@ -176,6 +176,9 @@ pub struct NavigationPanelState {
     pub(crate) annotations_loaded: bool,
     pub(crate) annotation_expanded: HashSet<usize>,
     pub(crate) selected_annotation: Option<AnnotationKey>,
+    /// One-shot request: scroll the annotation list to the selection only when
+    /// selection actually changes, never on ordinary scroll-triggered renders.
+    pub(crate) pending_annotation_scroll: bool,
     pub(crate) annotation_previews: HashMap<AnnotationKey, AnnotationPreview>,
     pub(crate) annotation_preview_inflight: HashSet<AnnotationKey>,
     pub(crate) annotation_export_open: bool,
@@ -213,6 +216,7 @@ impl NavigationPanelState {
             annotations_loaded: false,
             annotation_expanded: HashSet::new(),
             selected_annotation: None,
+            pending_annotation_scroll: false,
             annotation_previews: HashMap::new(),
             annotation_preview_inflight: HashSet::new(),
             annotation_export_open: false,
@@ -252,11 +256,13 @@ impl NavigationPanelState {
         self.annotation_subscriptions
             .push(cx.subscribe(pdf_view, |this, _, event: &AnnotationSelected, cx| {
                 this.selected_annotation = Some((event.0.page.0 as usize, event.0.index));
+                this.pending_annotation_scroll = true;
                 cx.notify();
             }));
         self.annotation_subscriptions
             .push(cx.subscribe(pdf_view, |this, _, _: &AnnotationSelectionCleared, cx| {
                 this.selected_annotation = None;
+                this.pending_annotation_scroll = false;
                 cx.notify();
             }));
         self.annotation_subscriptions
@@ -271,6 +277,7 @@ impl NavigationPanelState {
         self.annotations_loaded = false;
         self.annotation_expanded.clear();
         self.selected_annotation = None;
+        self.pending_annotation_scroll = false;
         self.annotation_previews.clear();
         self.annotation_preview_inflight.clear();
         self.outline_loaded = false;
