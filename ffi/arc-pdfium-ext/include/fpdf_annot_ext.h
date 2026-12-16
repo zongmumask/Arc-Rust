@@ -9,6 +9,18 @@
 extern "C" {
 #endif
 
+// Returns a bitmask of annotation subtypes present on |page_index|, without
+// loading the page (no FPDF_LoadPage / ParseContent). Bit N is set when the
+// page has at least one annotation whose subtype equals (FPDF_ANNOTATION_SUBTYPE)N
+// (i.e. the FPDF_ANNOT_* constants). Only the page dictionary and its /Annots
+// array are read, so this is cheap even when scanning every page of a large
+// document. Callers decide which subtypes they care about via the mask.
+// Returns UINT32_MAX for an invalid |doc| or out-of-range |page_index|, and 0
+// when the page has no annotations.
+// Must be called on the same thread as other FPDF calls for |doc|.
+FPDF_EXPORT uint32_t FPDF_CALLCONV
+FPDFDoc_GetAnnotSubtypeMaskForPage(FPDF_DOCUMENT doc, int page_index);
+
 // Create a stamp annotation with image data
 // Parameters:
 //  - page: handle to a page

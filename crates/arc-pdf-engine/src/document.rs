@@ -2,6 +2,7 @@
 
 use super::{serial, Bookmark, EngineError, FormHandler, LayerRegistry, Page, Result};
 use arc_pdf_core::{ContentGeneration, PageId};
+use arc_pdfium_ext as ext;
 use arc_pdfium_sys as sys;
 use std::path::Path;
 use std::ptr::NonNull;
@@ -145,11 +146,30 @@ impl Document {
     pub fn annotation_snapshots(&self) -> Vec<super::AnnotationSnapshot> {
         let mut result = Vec::new();
         for index in 0..self.page_count() {
+            // Read /Annots from the page dictionary first, exactly like
+            // Arc-macOS: pages without a displayable subtype must never reach
+            // FPDF_LoadPage, which reparses the whole page object graph.
+            let subtype_mask = serial::with_pdfium(|| unsafe {
+                ext::FPDFDoc_GetAnnotSubtypeMaskForPage(
+                    self.handle.as_ptr() as ext::FPDF_DOCUMENT,
+                    index as std::os::raw::c_int,
+                )
+            });
+            if subtype_mask == u32::MAX
+                || subtype_mask & super::annotation::DISPLAYABLE_ANNOTATION_SUBTYPE_MASK == 0
+            {
+                continue;
+            }
             let id = PageId(index as u32);
             let Ok(page) = self.page(id) else {
                 continue;
             };
             for (index, annot) in page.annotations().into_iter().enumerate() {
+                // Keep the original page-annotation index for edit lookups,
+                // but only expose the subtypes the list is designed to show.
+                if !annot.subtype.is_listed() {
+                    continue;
+                }
                 let state = super::annotation_state_at(&page, index);
                 let title = state
                     .as_ref()

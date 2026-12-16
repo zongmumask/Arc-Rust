@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 #include "constants/annotation_common.h"
@@ -67,6 +68,41 @@ RetainPtr<CPDF_Dictionary> GetMutableAnnotDictSafe(FPDF_ANNOTATION annot) {
 }
 
 }  // namespace
+
+uint32_t FPDF_CALLCONV FPDFDoc_GetAnnotSubtypeMaskForPage(FPDF_DOCUMENT doc,
+                                                          int page_index) {
+  CPDF_Document* document = CPDFDocumentFromFPDFDocument(doc);
+  if (!document || page_index < 0 || page_index >= document->GetPageCount()) {
+    return std::numeric_limits<uint32_t>::max();
+  }
+
+  RetainPtr<const CPDF_Dictionary> page_dict =
+      document->GetPageDictionary(page_index);
+  if (!page_dict) {
+    return std::numeric_limits<uint32_t>::max();
+  }
+
+  RetainPtr<const CPDF_Array> annots = page_dict->GetArrayFor("Annots");
+  if (!annots) {
+    return 0;
+  }
+
+  uint32_t mask = 0;
+  for (size_t i = 0; i < annots->size(); ++i) {
+    RetainPtr<const CPDF_Dictionary> annot_dict = annots->GetDictAt(i);
+    if (!annot_dict) {
+      continue;
+    }
+    // Match PDFium's own FPDFAnnot_GetSubtype(): CPDF_Annot::Subtype values
+    // are laid out identically to FPDF_ANNOT_* constants.
+    const auto subtype = static_cast<uint32_t>(CPDF_Annot::StringToAnnotSubtype(
+        annot_dict->GetNameFor(pdfium::annotation::kSubtype)));
+    if (subtype < 32) {
+      mask |= (uint32_t{1} << subtype);
+    }
+  }
+  return mask;
+}
 
 RetainPtr<CPDF_Dictionary> SetExtGStateInResourceDict(
     CPDF_Document* pDoc,
