@@ -1834,12 +1834,7 @@ impl PdfWindow {
         self.page_selection.clear();
         self.pages_error = None;
         self.center_pages_grid(cx);
-        let count = self.reader.read(cx).page_count();
-        self.navigation.update(cx, |navigation, cx| {
-            for index in 0..count {
-                navigation.request_thumbnail(index, cx);
-            }
-        });
+        self.request_visible_pages_thumbnails(cx);
         self.begin_pages_transition(PagesTransitionKind::Show, cx);
         cx.notify();
     }
@@ -1873,6 +1868,37 @@ impl PdfWindow {
                 px(item_width.as_f32() * PAGES_ASPECT),
             ),
         }
+    }
+
+    /// Request thumbnails only for rows intersecting the Pages viewport.
+    /// Rendering every page on entry was the second full-document LoadPage
+    /// path; the grid now fills in as the user scrolls like macOS does.
+    fn request_visible_pages_thumbnails(&mut self, cx: &mut Context<Self>) {
+        let page_count = self.reader.read(cx).page_count();
+        if page_count == 0 {
+            return;
+        }
+        let (_, item_height) = self.pages_grid_metrics();
+        let stride = (item_height + PAGES_GAP).as_f32();
+        let top = (-self.pages_scroll_handle.offset().y.as_f32()).max(0.0);
+        let bottom = top + self.pages_viewport_height.as_f32().max(0.0);
+        let first_row = ((top - PAGES_INSET_Y.as_f32()) / stride)
+            .floor()
+            .max(0.0) as usize;
+        let last_row = ((bottom - PAGES_INSET_Y.as_f32()) / stride)
+            .ceil()
+            .max(0.0) as usize;
+        let last_row = last_row.min(page_count.div_ceil(PAGES_COLUMNS).saturating_sub(1));
+        let first = first_row * PAGES_COLUMNS;
+        let last = ((last_row + 1) * PAGES_COLUMNS).min(page_count);
+        if first >= last {
+            return;
+        }
+        self.navigation.update(cx, |navigation, cx| {
+            for index in first..last {
+                navigation.request_thumbnail(index, cx);
+            }
+        });
     }
 
     /// Page order shown while dragging: the source page is removed and
@@ -2548,12 +2574,9 @@ impl PdfWindow {
             let Ok(Ok(info)) = actor.metadata().await else {
                 return;
             };
-            let generation = actor
-                .edit_snapshot()
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .map(|snapshot| snapshot.content_generation);
+            // metadata() already carries the live generation. edit_snapshot()
+            // used to scan every page (and every annotation) just to read it.
+            let generation = info.generation;
             let page_count = info.page_sizes.len();
             if let Some(this) = weak.upgrade() {
                 cx.update_entity(&this, |window: &mut Self, cx| {
@@ -2561,20 +2584,18 @@ impl PdfWindow {
                     let sizes = info.page_sizes.clone();
                     reader.update(cx, |view, cx| {
                         view.set_document(sizes, cx);
-                        if let Some(generation) = generation {
-                            view.set_content_generation(generation, cx);
-                        }
+                        view.set_content_generation(generation, cx);
                     });
-                    window.navigation.update(cx, |navigation, cx| {
-                        if let Some((from, to)) = reorder {
+                    if let Some((from, to)) = reorder {
+                        window.navigation.update(cx, |navigation, cx| {
                             navigation.reload_after_page_move(&reader, from, to, cx);
-                        } else {
+                        });
+                    } else {
+                        window.navigation.update(cx, |navigation, cx| {
                             navigation.observe_pdf_view(&reader, cx);
-                            for index in 0..page_count {
-                                navigation.request_thumbnail(index, cx);
-                            }
-                        }
-                    });
+                        });
+                        window.request_visible_pages_thumbnails(cx);
+                    }
                     window.page_selection.clamp(page_count);
                     window.pages_error = None;
                     cx.notify();
@@ -3388,6 +3409,9 @@ impl PdfWindow {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.pages_scroll_handle)
+                    .on_scroll(cx.listener(|window, _, _, cx| {
+                        window.request_visible_pages_thumbnails(cx);
+                    }))
                     .child(grid),
             )
             .child(self.pages_toolbar(dark, cx));

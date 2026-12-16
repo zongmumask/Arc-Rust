@@ -106,6 +106,22 @@ pub enum AnnotationSubtype {
     Redact,
 }
 
+/// Mirrors Arc-macOS `AnnotsViewController.displayableSubtypeMask`: bit N is
+/// `FPDF_ANNOT_*` value N, and the cheap /Annots precheck plus the full
+/// snapshot must use exactly the same set.
+pub const DISPLAYABLE_ANNOTATION_SUBTYPE_MASK: u32 = (1 << 1)   // Text
+    | (1 << 4)  // Line
+    | (1 << 5)  // Square
+    | (1 << 6)  // Circle
+    | (1 << 7)  // Polygon
+    | (1 << 8)  // PolyLine
+    | (1 << 9)  // Highlight
+    | (1 << 10) // Underline
+    | (1 << 11) // Squiggly
+    | (1 << 12) // Strikeout
+    | (1 << 13) // Stamp
+    | (1 << 15); // Ink
+
 impl AnnotationSubtype {
     pub fn from_raw(raw: i32) -> Self {
         match raw {
@@ -139,6 +155,26 @@ impl AnnotationSubtype {
             28 => Self::Redact,
             _ => Self::Unknown,
         }
+    }
+
+    /// Annotation subtypes shown in the reader's annotation list. Must match
+    /// DISPLAYABLE_ANNOTATION_SUBTYPE_MASK exactly.
+    pub fn is_listed(self) -> bool {
+        matches!(
+            self,
+            Self::Text
+                | Self::Line
+                | Self::Square
+                | Self::Circle
+                | Self::Polygon
+                | Self::PolyLine
+                | Self::Highlight
+                | Self::Underline
+                | Self::Squiggly
+                | Self::Strikeout
+                | Self::Stamp
+                | Self::Ink
+        )
     }
 
     pub fn as_raw(self) -> i32 {

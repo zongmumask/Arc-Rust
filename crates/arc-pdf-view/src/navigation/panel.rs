@@ -267,10 +267,16 @@ impl NavigationPanelState {
             }));
         self.annotation_subscriptions
             .push(cx.subscribe(pdf_view, |this, _, _: &AnnotationEdited, cx| {
-                this.annotations_loaded = true;
                 this.annotation_previews.clear();
                 this.annotation_preview_inflight.clear();
-                this.load_annotations(cx);
+                // Only refresh when the list is actually visible. Otherwise
+                // mark it stale and let select_panel reload it lazily.
+                if this.selected == NavigationPanel::Annotations {
+                    this.annotations_loaded = true;
+                    this.load_annotations(cx);
+                } else {
+                    this.annotations_loaded = false;
+                }
             }));
         self.ensure_visible_thumbnail(self.current_page, cx);
         self.annotations.clear();
@@ -282,8 +288,11 @@ impl NavigationPanelState {
         self.annotation_preview_inflight.clear();
         self.outline_loaded = false;
         self.outline.clear();
-        if self.selected == NavigationPanel::Outline {
-            self.select_panel(NavigationPanel::Outline, cx);
+        let selected = self.selected;
+        if selected == NavigationPanel::Outline || selected == NavigationPanel::Annotations {
+            // A new document invalidates both caches. Re-select the visible
+            // tab so its lazy load runs even without another tab click.
+            self.select_panel(selected, cx);
         }
         cx.notify();
     }

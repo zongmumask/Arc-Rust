@@ -853,6 +853,9 @@ impl PdfView {
         self.pending_annotations.clear();
         self.pending_vector_annotations.clear();
         self.failed_annotation_layers.clear();
+        // The annotation scan now pre-checks /Annots with the macOS subtype
+        // mask, so only pages that really display annotations reach
+        // FPDF_LoadPage. This also populates visible annotation layers.
         self.load_annotations(cx);
         cx.notify();
     }
@@ -1056,6 +1059,8 @@ impl PdfView {
         for page in self.pages.values() {
             page.update(cx, |page, _| page.invalidate_generation(generation));
         }
+        // Reload with the mask-based scan so visible pages get their
+        // annotation layers back after the generation invalidation above.
         self.load_annotations(cx);
         cx.notify();
     }
