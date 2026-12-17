@@ -33,6 +33,7 @@ const NAV_TAB_INSET_Y: f32 = 5.0;
 
 /// Theme tokens mirrored from Arc-macOS FPDFLightTheme / FPDFDarkTheme.
 pub(crate) struct NavColors {
+    pub(crate) dark: bool,
     pub(crate) segmented_bg: gpui::Hsla,
     pub(crate) indicator: gpui::Hsla,
     pub(crate) border: gpui::Hsla,
@@ -52,6 +53,7 @@ impl NavColors {
         let rgb = |v: u32| -> gpui::Hsla { gpui::rgb(v).into() };
         if dark {
             Self {
+                dark,
                 segmented_bg: rgb(0x323232),
                 indicator: gpui::hsla(0., 0., 1., 0.15),
                 border: rgb(0x434343),
@@ -66,6 +68,7 @@ impl NavColors {
             }
         } else {
             Self {
+                dark,
                 segmented_bg: rgb(0xEFEFEF),
                 indicator: rgb(0xFFFFFF),
                 border: rgb(0xC9CDD4),
@@ -143,6 +146,11 @@ pub enum NavigationEvent {
     SearchHighlight { page: usize, rect: arc_pdf_core::Rect },
 }
 
+/// Notifies the parent window when the sidebar tab changes, so overlays that
+/// depend on the selected tab can re-render even though the child entity owns
+/// the selection.
+pub struct NavigationPanelChanged(pub NavigationPanel);
+
 const TAB_ANIM_DURATION: Duration = Duration::from_millis(180);
 
 /// Sliding indicator between the six navigation tabs.
@@ -192,6 +200,19 @@ pub struct NavigationPanelState {
 }
 
 impl NavigationPanelState {
+    /// Panel currently shown in the sidebar; the bookmark corner is always
+    /// visible while this is `Bookmark`.
+    pub fn selected_panel(&self) -> NavigationPanel {
+        self.selected
+    }
+
+    /// Whether a user bookmark targets `page` in the cached bookmark list.
+    pub fn is_page_bookmarked(&self, page: usize) -> bool {
+        self.user_bookmarks
+            .iter()
+            .any(|bookmark| bookmark.page.is_some_and(|id| id.0 as usize == page))
+    }
+
     pub fn new(actor: PdfiumActor, cx: &mut Context<Self>) -> Self {
         Self {
             selected: NavigationPanel::Thumbnail,
@@ -346,6 +367,7 @@ impl NavigationPanelState {
                 started: Instant::now(),
             });
             self.selected = panel;
+            cx.emit(NavigationPanelChanged(panel));
         }
         match panel {
             NavigationPanel::Outline if !self.outline_loaded => {
@@ -407,7 +429,7 @@ impl NavigationPanelState {
                     .into_any_element()
             }
             NavigationPanel::Outline => {
-                let list_height = (viewport_height.as_f32() - 58.0).max(80.0);
+                let list_height = (viewport_height.as_f32() - 62.0).max(80.0);
                 div()
                     .size_full()
                     .flex()
@@ -429,7 +451,7 @@ impl NavigationPanelState {
                     .into_any_element()
             }
             NavigationPanel::Bookmark => {
-                let list_height = (viewport_height.as_f32() - 58.0).max(80.0);
+                let list_height = (viewport_height.as_f32() - 62.0).max(80.0);
                 div()
                     .size_full()
                     .flex()
@@ -449,11 +471,13 @@ impl NavigationPanelState {
                 self.render_layers(cx, colors, px(list_height))
             }
             NavigationPanel::Annotations => {
-                let list_height = (viewport_height.as_f32() - 58.0).max(80.0);
+                // Same search field as the other tabs; the extra 20pt leaves
+                // room for the bottom-right export control.
+                let list_height = (viewport_height.as_f32() - 82.0).max(80.0);
                 self.render_annotations(window, cx, colors, px(list_height))
             }
             NavigationPanel::Search => {
-                let list_height = (viewport_height.as_f32() - 58.0).max(80.0);
+                let list_height = (viewport_height.as_f32() - 62.0).max(80.0);
                 div()
                     .size_full()
                     .flex()
@@ -484,32 +508,18 @@ impl NavigationPanelState {
             NavSearchKind::Outline => self.outline_query.as_str(),
             NavSearchKind::Bookmark => self.bookmark_query.as_str(),
             NavSearchKind::Search => self.search_query.as_str(),
+            NavSearchKind::Annotations => self.annotation_query.as_str(),
         };
-        div()
-            .id(id)
-            .h(px(28.))
+        crate::search_field(id, placeholder, query, colors.dark)
             .mx(px(10.))
             .mt(px(10.))
-            .px(px(8.))
-            .flex()
-            .items_center()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(colors.border)
-            .bg(colors.surface)
-            .text_size(px(12.))
-            .text_color(if query.is_empty() { colors.muted } else { colors.text })
-            .child(if query.is_empty() {
-                placeholder.to_string()
-            } else {
-                query.to_string()
-            })
             .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
                 let changed = {
                     let field = match kind {
                         NavSearchKind::Outline => &mut this.outline_query,
                         NavSearchKind::Bookmark => &mut this.bookmark_query,
                         NavSearchKind::Search => &mut this.search_query,
+                        NavSearchKind::Annotations => &mut this.annotation_query,
                     };
                     if event.keystroke.key == "Backspace" {
                         field.pop().is_some()
@@ -538,9 +548,11 @@ pub(crate) enum NavSearchKind {
     Outline,
     Bookmark,
     Search,
+    Annotations,
 }
 
 impl EventEmitter<NavigationEvent> for NavigationPanelState {}
+impl EventEmitter<NavigationPanelChanged> for NavigationPanelState {}
 
 impl Focusable for NavigationPanelState {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {

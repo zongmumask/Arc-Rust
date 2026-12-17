@@ -62,6 +62,23 @@ impl PdfiumActor {
         receiver
     }
 
+    /// Add or remove a bookmark on `page`; the reply is the new state.
+    pub fn toggle_user_bookmark(
+        &self,
+        page: usize,
+        title: String,
+        top_y: f32,
+    ) -> oneshot::Receiver<Result<bool, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::ToggleUserBookmark {
+            page,
+            title,
+            top_y,
+            reply,
+        });
+        receiver
+    }
+
     pub fn layers(
         &self,
     ) -> oneshot::Receiver<Result<Vec<message::LayerSnapshot>, ActorError>> {

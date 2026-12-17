@@ -3,12 +3,14 @@
 //! Mirrors Arc-macOS `AnnotsViewController`: page groups, five row styles,
 //! page-scoped selection, search, export, and 100pt previews.
 
+use super::panel::NavSearchKind;
 use super::{NavColors, NavigationEvent};
 use arc_pdf_core::{PageId, Rect, Vec2};
 use arc_pdf_engine::{
     AnnotationSnapshot, AnnotationSubtype, AnnotationVectorSnapshot, AppearancePath, PathOp, Rgb,
 };
 use arc_pdf_runtime::RenderGuard;
+use gpui::prelude::FluentBuilder;
 use gpui::{
     canvas, div, img, px, radians, svg, AnimationExt, AnyElement, AppContext, ClickEvent, Context,
     FillOptions, FillRule, ImageSource, InteractiveElement, IntoElement, LineCap, LineJoin,
@@ -350,69 +352,36 @@ impl super::NavigationPanelState {
 
         div()
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .children(children)
+            .child(self.render_annotation_export(colors, cx))
             .into_any_element()
     }
 
     fn render_annotation_search(&self, colors: &NavColors, cx: &Context<Self>) -> AnyElement {
-        let query = self.annotation_query.clone();
+        self.render_nav_search(
+            "annotation-search",
+            "Search Annotations",
+            NavSearchKind::Annotations,
+            colors,
+            cx,
+        )
+    }
+
+    fn render_annotation_export(&self, colors: &NavColors, cx: &Context<Self>) -> AnyElement {
         let menu_open = self.annotation_export_open;
-        let mut header = div()
-            .relative()
-            .h(px(28.))
-            .mx(px(10.))
-            .mt(px(10.))
-            .mb(px(20.))
+        div()
+            .absolute()
+            .bottom(px(10.))
+            .right(px(10.))
             .flex()
-            .items_center()
-            .child(
-                div()
-                    .id("annotation-search")
-                    .h(px(28.))
-                    .flex_1()
-                    .px(px(8.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(colors.border)
-                    .bg(colors.surface)
-                    .text_size(px(12.))
-                    .text_color(if query.is_empty() {
-                        colors.muted
-                    } else {
-                        colors.text
-                    })
-                    .child(if query.is_empty() {
-                        "Search Annotations".to_string()
-                    } else {
-                        query.clone()
-                    })
-                    .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
-                        let changed = if event.keystroke.key == "Backspace" {
-                            this.annotation_query.pop().is_some()
-                        } else if let Some(ch) = event
-                            .keystroke
-                            .key_char
-                            .as_ref()
-                            .and_then(|s| s.chars().next())
-                        {
-                            this.annotation_query.push(ch);
-                            true
-                        } else {
-                            false
-                        };
-                        if changed {
-                            cx.notify();
-                        }
-                    })),
-            )
+            .flex_col()
+            .items_end()
             .child(
                 div()
                     .id("annotation-export")
-                    .ml(px(6.))
                     .w(px(26.))
                     .h(px(26.))
                     .flex()
@@ -431,11 +400,9 @@ impl super::NavigationPanelState {
                             .size(px(18.))
                             .text_color(colors.muted),
                     ),
-            );
-        if menu_open {
-            header = header.child(self.render_export_menu(colors, cx));
-        }
-        header.into_any_element()
+            )
+            .when(menu_open, |d| d.child(self.render_export_menu(colors, cx)))
+            .into_any_element()
     }
 
     fn render_export_menu(&self, colors: &NavColors, cx: &Context<Self>) -> AnyElement {
@@ -478,7 +445,7 @@ impl super::NavigationPanelState {
         }
         div()
             .absolute()
-            .top(px(30.))
+            .bottom(px(30.))
             .right(px(0.))
             .w(px(150.))
             .rounded(px(6.))

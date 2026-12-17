@@ -98,6 +98,31 @@ const PAGES_BACKGROUND_FADE_DURATION: Duration = Duration::from_millis(150);
 /// Near-critically damped spring for collection-view reorder shifts.
 const PAGES_REORDER_SPRING: SpringConfig = SpringConfig::new(420.0, 42.0, 1.0);
 
+// Mirrors macOS `PDFPageNumberView`: 80x40 at the bottom-right with 8pt
+// corners, then the same 0.2s fade-in / 1.5s hold / 0.3s fade-out timing.
+const PAGE_INDICATOR_WIDTH: Pixels = px(80.);
+const PAGE_INDICATOR_HEIGHT: Pixels = px(40.);
+const PAGE_INDICATOR_INSET_X: Pixels = px(50.);
+const PAGE_INDICATOR_INSET_Y: Pixels = px(30.);
+const PAGE_INDICATOR_RADIUS: Pixels = px(8.);
+const PAGE_INDICATOR_HOLD: Duration = Duration::from_millis(1500);
+const PAGE_INDICATOR_FADE_IN: Duration = Duration::from_millis(200);
+const PAGE_INDICATOR_FADE_OUT: Duration = Duration::from_millis(300);
+
+// Mirrors macOS `BookmarkCornerView`: enlarged from the original 24pt icon to
+// 30pt, 6pt from the page's right edge, revealed by a 56pt hover hot zone or
+// the Bookmark sidebar tab.
+const BOOKMARK_SVG: &[u8] = include_bytes!("../../../assets/svg/nav_bookmark.svg");
+const BOOKMARK_FILL_SVG: &[u8] = br#"
+<svg width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M5 4C5 3 5.5 2.5 6.5 2.5H13.5C14.5 2.5 15 3 15 4V17.5L10 13.6L5 17.5V4Z" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor" fill="currentColor"/>
+</svg>"#;
+const BOOKMARK_CORNER_SIZE: Pixels = px(30.);
+const BOOKMARK_CORNER_INSET: Pixels = px(6.);
+const BOOKMARK_HOT_ZONE: Pixels = px(56.);
+const BOOKMARK_FADE_IN: Duration = Duration::from_millis(180);
+const BOOKMARK_FADE_OUT: Duration = Duration::from_millis(150);
+
 /// Thumbnail that follows the pointer during a Pages reorder drag. GPUI paints
 /// the active drag view above every deferred layer, so this stays above the
 /// grid while the grid itself previews the reordered positions.
@@ -126,6 +151,90 @@ impl Render for PagesDragPreview {
     }
 }
 
+/// Transient page-indicator timing, mirroring macOS `PDFPageNumberView`:
+/// scrolling extends the hold without restarting an in-progress fade-in.
+struct PageIndicatorState {
+    last_activity: Option<Instant>,
+    alpha: f32,
+    alpha_at: Instant,
+}
+
+impl Default for PageIndicatorState {
+    fn default() -> Self {
+        Self {
+            last_activity: None,
+            alpha: 0.,
+            alpha_at: Instant::now(),
+        }
+    }
+}
+
+impl PageIndicatorState {
+    fn show(&mut self) {
+        self.last_activity = Some(Instant::now());
+    }
+
+    /// Advance the fade and keep requesting frames through the hold so the
+    /// fade-out starts on time even when no further scroll events arrive.
+    fn opacity(&mut self, window: &mut Window) -> f32 {
+        let now = Instant::now();
+        let holding = self
+            .last_activity
+            .is_some_and(|t| now.duration_since(t) < PAGE_INDICATOR_HOLD);
+        let target = if holding { 1. } else { 0. };
+        if target > self.alpha {
+            let step = now.duration_since(self.alpha_at).as_secs_f32()
+                / PAGE_INDICATOR_FADE_IN.as_secs_f32();
+            self.alpha = (self.alpha + step).min(1.);
+        } else if target < self.alpha {
+            let step = now.duration_since(self.alpha_at).as_secs_f32()
+                / PAGE_INDICATOR_FADE_OUT.as_secs_f32();
+            self.alpha = (self.alpha - step).max(0.);
+        }
+        self.alpha_at = now;
+        if holding || self.alpha != target {
+            window.request_animation_frame();
+        }
+        self.alpha
+    }
+}
+
+/// Fade state for the PageView-style bookmark corner.
+struct BookmarkCornerState {
+    alpha: f32,
+    alpha_at: Instant,
+}
+
+impl Default for BookmarkCornerState {
+    fn default() -> Self {
+        Self {
+            alpha: 0.,
+            alpha_at: Instant::now(),
+        }
+    }
+}
+
+impl BookmarkCornerState {
+    fn opacity(&mut self, visible: bool, window: &mut Window) -> f32 {
+        let now = Instant::now();
+        let target = if visible { 1. } else { 0. };
+        if target > self.alpha {
+            let step = now.duration_since(self.alpha_at).as_secs_f32()
+                / BOOKMARK_FADE_IN.as_secs_f32();
+            self.alpha = (self.alpha + step).min(1.);
+        } else if target < self.alpha {
+            let step = now.duration_since(self.alpha_at).as_secs_f32()
+                / BOOKMARK_FADE_OUT.as_secs_f32();
+            self.alpha = (self.alpha - step).max(0.);
+        }
+        self.alpha_at = now;
+        if self.alpha != target {
+            window.request_animation_frame();
+        }
+        self.alpha
+    }
+}
+
 use crate::edit_toolbar::{EditTool, EditToolSelected, EditToolbar};
 use crate::fillsign_toolbar::{FillSignToolSelected, FillSignToolbar};
 use crate::markup_toolbar::{
@@ -138,8 +247,10 @@ use crate::window_state::WindowFrameKey;
 use arc_pdf_engine::{ObjectMatrix, PageElementKind, ParagraphSnapshot};
 use arc_pdf_view::{
     AnnotationEdited, AnnotationPanelRequested, AnnotationSelected, EditActionRequested, EditPhase,
-    FillSignActionRequested, InkDragCommitted, NavigationPanelState, PageFlightSource,
-    PageResourcesReleased, PdfView, SelectionChanged, SelectionCommitted, ToolKind, WorkMode,
+    FillSignActionRequested, InkDragCommitted, NavigationPanel, NavigationPanelChanged,
+    NavigationPanelState, PageFlightSource,
+    PageIndicatorRequested, PageResourcesReleased, PdfView, SelectionChanged, SelectionCommitted,
+    ToolKind, WorkMode,
 };
 use crate::i18n::tr;
 use self::annotation_panel::AnnotationPanelState;
@@ -359,6 +470,9 @@ pub(super) enum LinkMode {
 
 pub struct PdfWindow {
     path: PathBuf,
+    /// Tab strip supplied by the window-level host each frame, inserted below
+    /// the toolbar to match macOS's native document tabs.
+    tab_bar: Option<AnyElement>,
     sidebar_open: bool,
     /// Native glass behind the sidebar, matching the Library window.
     chrome: crate::chrome::WindowChrome,
@@ -386,6 +500,17 @@ pub struct PdfWindow {
     pages_closing: bool,
     page_selection: PageSelection,
     pages_error: Option<String>,
+    /// Bottom-right transient page indicator, matching macOS
+    /// `PDFPageNumberView`'s fade and auto-hide behaviour.
+    page_indicator: PageIndicatorState,
+    page_indicator_page: usize,
+    /// PageView-style bookmark corner: hover-revealed, always visible on the
+    /// Bookmark sidebar tab, and tinted by the current page's bookmark state.
+    bookmark_corner: BookmarkCornerState,
+    bookmark_hover: bool,
+    bookmark_tab_selected: bool,
+    bookmark_page: usize,
+    page_bookmarked: bool,
     pages_scroll_handle: ScrollHandle,
     pages_transition: Option<PagesTransition>,
     pages_transition_token: u64,
@@ -489,6 +614,34 @@ pub struct PdfWindow {
 }
 
 impl PdfWindow {
+    /// Document path shown by the owning tab strip.
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    pub(crate) fn set_tab_bar(&mut self, tab_bar: AnyElement) {
+        self.tab_bar = Some(tab_bar);
+    }
+
+    pub(crate) fn clear_tab_bar(&mut self) {
+        self.tab_bar = None;
+    }
+
+    /// Accessors used by the tabbed window host to run the existing save-then-
+    /// close flow for the active document.
+    pub fn actor(&self) -> arc_pdf_runtime::PdfiumActor {
+        self.actor.clone()
+    }
+
+    pub fn is_saving(&self) -> bool {
+        self.save_status == SaveStatus::Saving
+    }
+
+    pub fn mark_close_after_save(&mut self, cx: &mut Context<Self>) {
+        self.close_after_save = true;
+        cx.notify();
+    }
+
     /// Run an async PDFium operation and apply its result to the live window.
     /// Encodes the repeated weak-entity upgrade + `update_entity` boilerplate;
     /// `done` owns whatever reload / history / notify tail the caller needs.
@@ -517,6 +670,52 @@ impl PdfWindow {
             .update(cx, |reader, cx| reader.reload_annotations(cx));
         window.refresh_history_status(cx);
         cx.notify();
+    }
+
+    /// Reload the bookmarked state of `page` for the corner icon, mirroring
+    /// macOS `document.userBookmarkedPageIndices.contains(pageIndex)`.
+    fn refresh_bookmark_state(&mut self, page: usize, cx: &mut Context<Self>) {
+        self.bookmark_page = page;
+        let actor = self.actor.clone();
+        Self::spawn_actor_op(cx, actor.user_bookmarks(), move |window, result, cx| {
+            let marked = result.ok().and_then(|result| result.ok()).is_some_and(|bookmarks| {
+                bookmarks
+                    .iter()
+                    .any(|item| item.page.is_some_and(|id| id.0 as usize == page))
+            });
+            window.page_bookmarked = marked;
+            cx.notify();
+        });
+    }
+
+    /// PageView bookmark corner tap: add or remove the current page bookmark.
+    fn toggle_bookmark(
+        &mut self,
+        _: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let page = self.reader.read(cx).current_page();
+        let title = format!("Page {}", page + 1);
+        let top_y = self
+            .reader
+            .read(cx)
+            .page_size(page)
+            .map(|size| size.height)
+            .unwrap_or(-1.0);
+        let actor = self.actor.clone();
+        Self::spawn_actor_op(
+            cx,
+            actor.toggle_user_bookmark(page, title, top_y),
+            move |window, result, cx| {
+                if let Ok(Ok(marked)) = result {
+                    window.page_bookmarked = marked;
+                }
+                let page = window.bookmark_page;
+                window.refresh_bookmark_state(page, cx);
+                cx.notify();
+            },
+        );
     }
 
     pub fn observe_window_bounds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -574,8 +773,22 @@ impl PdfWindow {
         let (sidebar_open, sidebar_width_pt) = crate::settings::pdf_sidebar();
         let actor = PdfiumActor::spawn(cx, cx.background_executor());
         let navigation = cx.new(|cx| NavigationPanelState::new(actor.clone(), cx));
+        cx.subscribe(&navigation, |this, _, event: &NavigationPanelChanged, cx| {
+            this.bookmark_tab_selected = event.0 == NavigationPanel::Bookmark;
+            cx.notify();
+        })
+        .detach();
         let ai_panel = cx.new(|cx| crate::ai_panel::AiPanel::new(cx));
         let reader = cx.new(|cx| PdfView::new(actor.clone(), cx));
+        cx.subscribe(&reader, |this, _, event: &PageIndicatorRequested, cx| {
+            this.page_indicator_page = event.0;
+            this.page_indicator.show();
+            if event.0 != this.bookmark_page {
+                this.refresh_bookmark_state(event.0, cx);
+            }
+            cx.notify();
+        })
+        .detach();
         cx.subscribe(&reader, |this, _, event: &AnnotationSelected, cx| {
             this.selected_annotation = Some(event.0);
             cx.notify();
@@ -912,6 +1125,7 @@ impl PdfWindow {
         .detach();
         Self {
             path,
+            tab_bar: None,
             sidebar_open,
             chrome: crate::chrome::WindowChrome {
                 glass: crate::chrome::GlassPanes::right(),
@@ -933,6 +1147,13 @@ impl PdfWindow {
             pages_closing: false,
             page_selection: PageSelection::new(),
             pages_error: None,
+            page_indicator: PageIndicatorState::default(),
+            page_indicator_page: 0,
+            bookmark_corner: BookmarkCornerState::default(),
+            bookmark_hover: false,
+            bookmark_tab_selected: false,
+            bookmark_page: 0,
+            page_bookmarked: false,
             pages_scroll_handle: ScrollHandle::new(),
             pages_transition: None,
             pages_transition_token: 0,
@@ -2598,6 +2819,8 @@ impl PdfWindow {
                     }
                     window.page_selection.clamp(page_count);
                     window.pages_error = None;
+                    let bookmark_page = reader.read(cx).current_page();
+                    window.refresh_bookmark_state(bookmark_page, cx);
                     cx.notify();
                 });
             }
@@ -4169,6 +4392,102 @@ impl Render for PdfWindow {
         );
         let scrollbar_el = self.scrollbar.as_ref().map(|bar| bar.render(dark));
 
+        // Mirrors macOS `PDFPageNumberView`: a translucent pill in the
+        // bottom-right that fades in on scroll and hides itself after a hold.
+        let page_indicator_alpha = self.page_indicator.opacity(window);
+        let page_indicator = (page_indicator_alpha > 0. && !self.pages_view_active).then(|| {
+            let palette = crate::chrome::ChromePalette::new(dark);
+            let total = page_count.max(1);
+            let current = (self.page_indicator_page + 1).min(total);
+            div()
+                .id("pdf-page-indicator")
+                .absolute()
+                .right(PAGE_INDICATOR_INSET_X)
+                .bottom(PAGE_INDICATOR_INSET_Y)
+                .w(PAGE_INDICATOR_WIDTH)
+                .rounded(PAGE_INDICATOR_RADIUS)
+                .bg(if dark { rgb(0x2C2C2E) } else { rgb(0xF6F6F6) })
+                .shadow(vec![BoxShadow {
+                    color: hsla(0., 0., 0., 0.2),
+                    offset: point(px(0.), px(-2.)),
+                    blur_radius: px(8.),
+                    spread_radius: px(0.),
+                    inset: false,
+                }])
+                .opacity(page_indicator_alpha)
+                .child(
+                    div()
+                        .h(PAGE_INDICATOR_HEIGHT)
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(12.))
+                        .text_color(palette.muted)
+                        .child(format!("{current} / {total}")),
+                )
+                .into_any_element()
+        });
+
+        // Mirrors macOS `BookmarkCornerView`: hover-revealed, always visible
+        // while the Bookmark sidebar tab is selected. Anchor to the current
+        // page's visible bounds, not the window corner.
+        let bookmark_always = self.sidebar_open
+            && self.sidebar_mode == SidebarMode::Navigation
+            && self.bookmark_tab_selected;
+        let bookmark_page_bounds = self.reader.read(cx).current_page_bounds_in_view();
+        let bookmark_visible = bookmark_always || self.bookmark_hover;
+        let bookmark_alpha = self.bookmark_corner.opacity(bookmark_visible, window);
+        let bookmark_corner = (bookmark_alpha > 0.
+            && !self.pages_view_active
+            && bookmark_page_bounds.is_some())
+        .then(|| {
+            let bounds = bookmark_page_bounds.expect("checked above");
+            let max_left = f32::from(center_width)
+                - f32::from(BOOKMARK_CORNER_SIZE)
+                - f32::from(BOOKMARK_CORNER_INSET);
+            let left = ((f32::from(bounds.right())
+                - f32::from(BOOKMARK_CORNER_SIZE)
+                - f32::from(BOOKMARK_CORNER_INSET))
+                .max(0.))
+            .min(max_left.max(0.));
+            let marked = self.page_bookmarked;
+            div()
+                .id("pdf-bookmark-corner")
+                .absolute()
+                .top(bounds.top())
+                .left(px(left))
+                .w(BOOKMARK_CORNER_SIZE)
+                .h(BOOKMARK_CORNER_SIZE)
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .opacity(bookmark_alpha)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(Self::toggle_bookmark))
+                .tip(
+                    if marked { "Remove Bookmark" } else { "Add Bookmark" },
+                    None,
+                )
+                .child(
+                    svg()
+                        .data(if marked {
+                            BOOKMARK_FILL_SVG
+                        } else {
+                            BOOKMARK_SVG
+                        })
+                        .size(px(18.))
+                        .text_color(if marked {
+                            rgb(0xFF3B30)
+                        } else {
+                            rgb(0x007AFF)
+                        }),
+                )
+                .into_any_element()
+        });
+
         // Register the text-input (IME) handler while a text session is active.
         // Painted first (behind the reader) so it never intercepts clicks; its
         // bounds are the coordinate space the platform uses for candidates.
@@ -4234,6 +4553,21 @@ impl Render for PdfWindow {
             .size_full()
             .bg(workspace_bg)
             .on_key_down(cx.listener(Self::on_save_key))
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                let page_bounds = this.reader.read(cx).current_page_bounds_in_view();
+                let hover = page_bounds.is_some_and(|bounds| {
+                    let hot = f32::from(BOOKMARK_HOT_ZONE);
+                    let right = f32::from(sidebar_width) + f32::from(bounds.right());
+                    let top = f32::from(TOOLBAR_HEIGHT) + f32::from(bounds.top());
+                    let x = f32::from(event.position.x);
+                    let y = f32::from(event.position.y);
+                    (right - hot..=right).contains(&x) && (top..=top + hot).contains(&y)
+                });
+                if hover != this.bookmark_hover {
+                    this.bookmark_hover = hover;
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save(window, cx)))
             .capture_action(cx.listener(|this, _: &Undo, _, cx| {
                 this.undo(cx);
@@ -4283,7 +4617,14 @@ impl Render for PdfWindow {
                     .child(left)
                     .child(
                         div()
-                            .id("pdf-center")
+                            .id("pdf-center-column")
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .children(self.tab_bar.take())
+                            .child(
+                                div()
+                                    .id("pdf-center")
                             .relative()
                             .flex_1()
                             .h_full()
@@ -4331,9 +4672,11 @@ impl Render for PdfWindow {
                                         })),
                                 ))
                             })
-                            .children(self.render_annotation_panel(window, dark, cx)),
-                    )
-                    .child(right)
+                            .children(self.render_annotation_panel(window, dark, cx))
+                                    .when_some(bookmark_corner, |d, corner| d.child(corner)),
+                                ),
+                        )
+                        .child(right)
                     .children(self.pages_panel(dark, cx))
                     .children(self.watermark_panel(window, dark, cx))
                     .children(self.pages_transition_overlay())
@@ -4400,6 +4743,10 @@ impl Render for PdfWindow {
                         .size_0(),
                 )
             })
+            // Anchor to the viewport-sized workspace, not #pdf-center: PdfView
+            // pins its height to the full window, which makes the center pane
+            // extend one toolbar below the visible area.
+            .when_some(page_indicator, |d, indicator| d.child(indicator))
     }
 }
 

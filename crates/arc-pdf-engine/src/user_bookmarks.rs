@@ -3,8 +3,9 @@
 //! All FPDF calls stay inside the crate's serial boundary; only owned,
 //! sendable records leave this module.
 
-use super::{serial, Document, UserBookmark};
+use super::{serial, wide, Document, UserBookmark};
 use arc_pdf_core::PageId;
+use arc_pdfium_ext as ext;
 use arc_pdfium_sys as sys;
 use std::ptr::NonNull;
 
@@ -83,5 +84,82 @@ pub(crate) fn read(document: &Document) -> Vec<UserBookmark> {
             };
         }
         result
+    })
+}
+
+fn group_handle(document: &Document) -> Option<NonNull<sys::fpdf_bookmark_t__>> {
+    let doc = document.handle.as_ptr();
+    let mut child = unsafe { sys::FPDFBookmark_GetFirstChild(doc, std::ptr::null_mut()) };
+    while let Some(handle) = NonNull::new(child) {
+        if title_of(handle.as_ptr()) == GROUP_TITLE {
+            return Some(handle);
+        }
+        child = unsafe { sys::FPDFBookmark_GetNextSibling(doc, handle.as_ptr()) };
+    }
+    None
+}
+
+fn bookmark_page(document: &Document, handle: sys::FPDF_BOOKMARK) -> Option<usize> {
+    let dest = unsafe { sys::FPDFBookmark_GetDest(document.handle.as_ptr(), handle) };
+    NonNull::new(dest).and_then(|dest| {
+        let index = unsafe {
+            sys::FPDFDest_GetDestPageIndex(document.handle.as_ptr(), dest.as_ptr())
+        };
+        (index >= 0).then_some(index as usize)
+    })
+}
+
+/// Add or remove a bookmark on `page`, mirroring macOS `toggleUserBookmark`.
+/// Returns the new bookmarked state.
+pub(crate) fn toggle(document: &Document, page: usize, title: &str, top_y: f32) -> bool {
+    serial::with_pdfium(|| {
+        let doc = document.handle.as_ptr() as ext::FPDF_DOCUMENT;
+        let group = match group_handle(document) {
+            Some(handle) => handle.as_ptr(),
+            None => {
+                let group_title = wide::to_pdfium(GROUP_TITLE);
+                unsafe {
+                    ext::FPDFExt_CreateBookmark(
+                        doc,
+                        group_title.as_ptr(),
+                        -1,
+                        -1.0,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                    ) as sys::FPDF_BOOKMARK
+                }
+            }
+        };
+        if group.is_null() {
+            return false;
+        }
+
+        let mut item = unsafe {
+            sys::FPDFBookmark_GetFirstChild(document.handle.as_ptr(), group)
+        };
+        while let Some(handle) = NonNull::new(item) {
+            if bookmark_page(document, handle.as_ptr()) == Some(page) {
+                let removed = unsafe {
+                    ext::FPDFExt_DeleteBookmark(doc, handle.as_ptr() as ext::FPDF_BOOKMARK)
+                };
+                return removed == 0;
+            }
+            item = unsafe {
+                sys::FPDFBookmark_GetNextSibling(document.handle.as_ptr(), handle.as_ptr())
+            };
+        }
+
+        let title_wide = wide::to_pdfium(title);
+        let created = unsafe {
+            ext::FPDFExt_CreateBookmark(
+                doc,
+                title_wide.as_ptr(),
+                page as std::os::raw::c_int,
+                top_y as f64,
+                group as ext::FPDF_BOOKMARK,
+                std::ptr::null_mut(),
+            )
+        };
+        !created.is_null()
     })
 }

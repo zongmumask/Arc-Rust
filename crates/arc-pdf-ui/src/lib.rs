@@ -1,7 +1,5 @@
 //! Minimal GPUI views for the Arc PDF reader.
 
-use gpui::AppContext;
-
 mod about;
 mod ai_panel;
 mod batch;
@@ -21,6 +19,7 @@ mod scrollbar;
 mod settings;
 mod settings_window;
 mod style;
+mod tabbed_pdf_window;
 mod text_markup_panel;
 mod thumbnails;
 pub mod tooltip;
@@ -46,32 +45,5 @@ pub use style::{LIBRARY_DEFAULT_SIZE, LIBRARY_MIN_SIZE};
 /// default page zoom. Mirrors Swift `PDFViewController` init.
 pub fn open_pdf_window_from_menu(path: std::path::PathBuf, cx: &mut gpui::App) {
     recents::record(&path);
-    let zoom = settings::default_page_zoom();
-    cx.open_window(library::pdf_window_options(cx), |window, cx| {
-        let view = cx.new(|cx| {
-            let mut view = pdf_window::PdfWindow::new(path.clone(), cx);
-            view.apply_default_zoom(zoom, cx);
-            view
-        });
-        view.update(cx, |view, cx| view.observe_window_bounds(window, cx));
-        view
-    })
-    .ok();
-}
-
-trait PdfWindowExt: Sized {
-    fn apply_default_zoom(&mut self, zoom: settings::DefaultPageZoom, cx: &mut gpui::Context<Self>);
-}
-
-impl PdfWindowExt for pdf_window::PdfWindow {
-    fn apply_default_zoom(&mut self, zoom: settings::DefaultPageZoom, cx: &mut gpui::Context<Self>) {
-        match zoom {
-            settings::DefaultPageZoom::FitWidth => {
-                self.reader.update(cx, |reader, cx| reader.set_fit_width(cx));
-            }
-            settings::DefaultPageZoom::FitPage => {
-                self.reader.update(cx, |reader, cx| reader.set_fit_page(cx));
-            }
-        }
-    }
+    tabbed_pdf_window::open_pdf(path, cx);
 }

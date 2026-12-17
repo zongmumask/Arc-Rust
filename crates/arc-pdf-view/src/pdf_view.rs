@@ -95,6 +95,11 @@ const NOTE_CURSOR_SVG: &[u8] = include_bytes!("../../../assets/svg/markup_note.s
 /// Emitted when the strictly-visible page changes, used by the thumbnail panel.
 pub struct VisiblePageChanged(pub usize);
 
+/// Mirrors macOS `PDFViewController` observing `clipView.contentOffset`: the
+/// window shows its transient bottom-right page indicator on any viewport
+/// change, not only when the current page crosses to another index.
+pub struct PageIndicatorRequested(pub usize);
+
 /// Emitted when PageView entities (and their render guards) are released after
 /// scrolling out of the prefetch band. Mirrors macOS `PageView.deinit`: the
 /// owner can flush pending work before those page resources go away.
@@ -747,6 +752,7 @@ impl PdfView {
         let top_pt = self.frames[index].rect.origin.y;
         self.scroll_handle
             .set_offset(point(px(0.), px(-top_pt * self.zoom)));
+        cx.emit(PageIndicatorRequested(index));
         cx.notify();
     }
 
@@ -760,6 +766,7 @@ impl PdfView {
         let scroll_pt = top_pt + frame.rect.size.height - offset.max(0.0);
         self.scroll_handle
             .set_offset(point(px(0.), px(-scroll_pt * self.zoom)));
+        cx.emit(PageIndicatorRequested(index));
         cx.notify();
     }
 
@@ -776,6 +783,7 @@ impl PdfView {
         let scroll_pt = frame.rect.origin.y + rect.origin.y;
         self.scroll_handle
             .set_offset(point(px(0.), px(-scroll_pt * self.zoom)));
+        cx.emit(PageIndicatorRequested(index));
         cx.notify();
     }
 
@@ -822,6 +830,12 @@ impl PdfView {
             .into_iter()
             .filter_map(|index| Some((index, self.page_bounds_in_view(index)?)))
             .collect()
+    }
+
+    /// Visible bounds of the current page in the reader's local coordinates.
+    /// Used by the PageView-style bookmark corner overlay.
+    pub fn current_page_bounds_in_view(&self) -> Option<Bounds<Pixels>> {
+        self.page_bounds_in_view(self.current_page)
     }
 
     fn page_bounds_in_view(&self, index: usize) -> Option<Bounds<Pixels>> {
@@ -2268,6 +2282,7 @@ impl PdfView {
                 if let Some(viewport) = this.current_viewport(window) {
                     this.update_viewport(viewport, window, cx);
                 }
+                cx.emit(PageIndicatorRequested(this.current_page));
                 log::debug!(
                     "[Render][Scroll] event done offset_after={:?}",
                     this.scroll_handle.offset()
@@ -2851,6 +2866,7 @@ fn tile_bounds(frame: &PageFrame, tile: &crate::page_view::TileImage, zoom: f32,
 }
 
 impl gpui::EventEmitter<VisiblePageChanged> for PdfView {}
+impl gpui::EventEmitter<PageIndicatorRequested> for PdfView {}
 impl gpui::EventEmitter<PageResourcesReleased> for PdfView {}
 impl gpui::EventEmitter<InkDragCommitted> for PdfView {}
 impl gpui::EventEmitter<AnnotationSelected> for PdfView {}

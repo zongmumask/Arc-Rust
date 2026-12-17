@@ -39,6 +39,12 @@ pub enum Request {
     Metadata(Reply<DocumentInfo>),
     Outline(Reply<Vec<arc_pdf_engine::OutlineNode>>),
     UserBookmarks(Reply<Vec<arc_pdf_engine::UserBookmark>>),
+    ToggleUserBookmark {
+        page: usize,
+        title: String,
+        top_y: f32,
+        reply: Reply<bool>,
+    },
     Layers(Reply<Vec<LayerSnapshot>>),
     SetLayerVisible {
         index: usize,
