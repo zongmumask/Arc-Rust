@@ -1,19 +1,25 @@
-//! Floating Fill & Sign toolbar: Text / Signature / Date / Check / Cross / Stamp.
+//! Floating Fill & Sign toolbar, mirroring macOS `FillSignToolbarController`.
 //!
-//! Mirrors the six Arc macOS FillSignCreateTool buttons and uses the matching
-//! icon assets. Selecting a tool emits `FillSignToolSelected` for `PdfWindow`.
+//! Nine buttons in Swift order: Selection / Hand (a single group) followed by
+//! Text / Date / Signature / Check / Cross / Stamp / Image. Selection is the
+//! default and maps to `ToolKind::Read` so the existing form-field fill path
+//! becomes reachable inside Fill & Sign mode, just like Swift's
+//! `FillSignSelectionTool`.
 
 use gpui::prelude::*;
 use gpui::*;
 
 use crate::tooltip::TipExt;
 
+const SELECTION_SVG: &[u8] = include_bytes!("../../../assets/svg/cursor_arrow.svg");
+const HAND_SVG: &[u8] = include_bytes!("../../../assets/svg/hand.svg");
 const TEXT_SVG: &[u8] = include_bytes!("../../../assets/svg/fillsign_text.svg");
-const SIGNATURE_SVG: &[u8] = include_bytes!("../../../assets/svg/fillsign_signature.svg");
 const DATE_SVG: &[u8] = include_bytes!("../../../assets/svg/fillsign_date.svg");
+const SIGNATURE_SVG: &[u8] = include_bytes!("../../../assets/svg/fillsign_signature.svg");
 const CHECK_SVG: &[u8] = include_bytes!("../../../assets/svg/fillsign_check.svg");
 const CROSS_SVG: &[u8] = include_bytes!("../../../assets/svg/fillsign_cross.svg");
 const STAMP_SVG: &[u8] = include_bytes!("../../../assets/svg/fillsign_stamp.svg");
+const IMAGE_SVG: &[u8] = include_bytes!("../../../assets/svg/image.svg");
 
 const TOOLBAR_HEIGHT: Pixels = px(42.);
 const TOOLBAR_TOP_MARGIN: Pixels = px(10.);
@@ -25,58 +31,95 @@ const ICON_SIZE: Pixels = px(22.);
 const CLEAR_BG: Hsla = hsla(0., 0., 0., 0.);
 const HOVER_BG: Hsla = hsla(0., 0., 0.667, 0.2);
 
+/// All buttons of the macOS FillSignToolbar, in Swift order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FillSignTool {
+    Selection,
+    Hand,
     Text,
-    Signature,
     Date,
+    Signature,
     Check,
     Cross,
     Stamp,
+    Image,
 }
 
 impl FillSignTool {
+    const ALL: [Self; 9] = [
+        Self::Selection,
+        Self::Hand,
+        Self::Text,
+        Self::Date,
+        Self::Signature,
+        Self::Check,
+        Self::Cross,
+        Self::Stamp,
+        Self::Image,
+    ];
+
     fn icon(self) -> &'static [u8] {
         match self {
+            Self::Selection => SELECTION_SVG,
+            Self::Hand => HAND_SVG,
             Self::Text => TEXT_SVG,
-            Self::Signature => SIGNATURE_SVG,
             Self::Date => DATE_SVG,
+            Self::Signature => SIGNATURE_SVG,
             Self::Check => CHECK_SVG,
             Self::Cross => CROSS_SVG,
             Self::Stamp => STAMP_SVG,
+            Self::Image => IMAGE_SVG,
         }
     }
 
     fn tooltip(self) -> &'static str {
         match self {
+            Self::Selection => "Selection Tool",
+            Self::Hand => "Hand Tool",
             Self::Text => "Text",
-            Self::Signature => "Signature",
             Self::Date => "Date",
-            Self::Check => "Checkmark",
+            Self::Signature => "Signature",
+            Self::Check => "Check",
             Self::Cross => "Cross",
             Self::Stamp => "Stamp",
+            Self::Image => "Image",
         }
     }
 
-    pub fn core_tool(self) -> arc_pdf_core::FillSignTool {
+    /// Content types that have a creation popover on macOS. Reclicking them
+    /// toggles that popover instead of switching back to the selection tool.
+    fn has_creation_popover(self) -> bool {
+        matches!(
+            self,
+            Self::Text | Self::Date | Self::Signature | Self::Stamp
+        )
+    }
+
+    /// Content tools that own a core `FillSignEdit` type.
+    pub fn core_tool(self) -> Option<arc_pdf_core::FillSignTool> {
         match self {
-            Self::Text => arc_pdf_core::FillSignTool::Text,
-            Self::Signature => arc_pdf_core::FillSignTool::Signature,
-            Self::Date => arc_pdf_core::FillSignTool::Date,
-            Self::Check => arc_pdf_core::FillSignTool::Check,
-            Self::Cross => arc_pdf_core::FillSignTool::Cross,
-            Self::Stamp => arc_pdf_core::FillSignTool::Stamp,
+            Self::Text => Some(arc_pdf_core::FillSignTool::Text),
+            Self::Date => Some(arc_pdf_core::FillSignTool::Date),
+            Self::Signature => Some(arc_pdf_core::FillSignTool::Signature),
+            Self::Check => Some(arc_pdf_core::FillSignTool::Check),
+            Self::Cross => Some(arc_pdf_core::FillSignTool::Cross),
+            Self::Stamp => Some(arc_pdf_core::FillSignTool::Stamp),
+            Self::Image => Some(arc_pdf_core::FillSignTool::Image),
+            Self::Selection | Self::Hand => None,
         }
     }
 
     pub fn view_tool(self) -> arc_pdf_view::ToolKind {
         match self {
+            Self::Selection => arc_pdf_view::ToolKind::Read,
+            Self::Hand => arc_pdf_view::ToolKind::Hand,
             Self::Text => arc_pdf_view::ToolKind::FillText,
-            Self::Signature => arc_pdf_view::ToolKind::FillSignature,
             Self::Date => arc_pdf_view::ToolKind::FillDate,
+            Self::Signature => arc_pdf_view::ToolKind::FillSignature,
             Self::Check => arc_pdf_view::ToolKind::FillCheck,
             Self::Cross => arc_pdf_view::ToolKind::FillCross,
             Self::Stamp => arc_pdf_view::ToolKind::FillStamp,
+            Self::Image => arc_pdf_view::ToolKind::FillImage,
         }
     }
 }
@@ -93,7 +136,7 @@ pub struct FillSignToolbar {
 impl FillSignToolbar {
     pub fn new() -> Self {
         Self {
-            selected: FillSignTool::Text,
+            selected: FillSignTool::Selection,
         }
     }
 
@@ -101,13 +144,35 @@ impl FillSignToolbar {
         self.selected
     }
 
+    /// Entering the mode always resets to the selection tool, as Swift
+    /// recreates `FillSignToolbarController` with Selection selected.
+    pub fn reset_to_selection(&mut self) {
+        self.selected = FillSignTool::Selection;
+    }
+
     pub fn select(&mut self, tool: FillSignTool, cx: &mut Context<Self>) {
-        self.selected = tool;
-        cx.emit(FillSignToolSelected(tool));
+        // Swift `handleReclick`: the selection/hand group cycles; tools with
+        // a creation popover keep their tool; the rest return to Selection.
+        if self.selected == tool {
+            self.selected = match tool {
+                FillSignTool::Selection => FillSignTool::Hand,
+                FillSignTool::Hand => FillSignTool::Selection,
+                tool if !tool.has_creation_popover() => FillSignTool::Selection,
+                _ => tool,
+            };
+        } else {
+            self.selected = tool;
+        }
+        cx.emit(FillSignToolSelected(self.selected));
         cx.notify();
     }
 
-    fn button(&self, tool: FillSignTool, icon_color: Hsla, cx: &mut Context<Self>) -> impl IntoElement {
+    fn button(
+        &self,
+        tool: FillSignTool,
+        icon_color: Hsla,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let selected = self.selected == tool;
         let hover_group: SharedString = format!("fillsign-tool-{tool:?}").into();
         div()
@@ -170,12 +235,11 @@ impl Render for FillSignToolbar {
                     .rounded(px(10.))
                     .bg(pill_bg)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(self.button(FillSignTool::Text, icon_color, cx))
-                    .child(self.button(FillSignTool::Signature, icon_color, cx))
-                    .child(self.button(FillSignTool::Date, icon_color, cx))
-                    .child(self.button(FillSignTool::Check, icon_color, cx))
-                    .child(self.button(FillSignTool::Cross, icon_color, cx))
-                    .child(self.button(FillSignTool::Stamp, icon_color, cx)),
+                    .children(
+                        FillSignTool::ALL
+                            .into_iter()
+                            .map(|tool| self.button(tool, icon_color, cx)),
+                    ),
             )
     }
 }

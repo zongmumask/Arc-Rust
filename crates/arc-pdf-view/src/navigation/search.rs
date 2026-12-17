@@ -3,20 +3,54 @@
 use super::{NavColors, NavigationEvent};
 use gpui::{AppContext, Context};
 use gpui::{div, px, InteractiveElement, IntoElement, ParentElement, Pixels, StatefulInteractiveElement, Styled};
+use std::time::Duration;
+
+/// Mirrors Swift `controlTextDidChange`: search starts 0.5s after the last key.
+const SEARCH_DEBOUNCE: Duration = Duration::from_millis(500);
 
 impl super::NavigationPanelState {
     pub(crate) fn run_search(&mut self, cx: &mut Context<Self>) {
+        self.run_search_after(SEARCH_DEBOUNCE, cx);
+    }
+
+    /// Return in the field searches immediately (Swift `startSearch`).
+    pub(crate) fn run_search_now(&mut self, cx: &mut Context<Self>) {
+        self.run_search_after(Duration::ZERO, cx);
+    }
+
+    fn run_search_after(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        self.search_generation = self.search_generation.wrapping_add(1);
+        let generation = self.search_generation;
         let query = self.search_query.clone();
         if query.trim().is_empty() {
             self.search_hits.clear();
             cx.notify();
             return;
         }
-        let future = self.actor.search(query);
+        let actor = self.actor.clone();
         cx.spawn(async move |this, cx| {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
+            // Drop work superseded by newer keystrokes, as Swift's
+            // `searchGeneration` guard does.
+            let stale = this.upgrade().is_none_or(|handle| {
+                cx.read_entity(&handle, |panel: &Self, _| {
+                    panel.search_generation != generation || panel.search_query != query
+                })
+            });
+            if stale {
+                return;
+            }
+            let future = actor.search(query);
             if let Ok(Ok(hits)) = future.await {
                 if let Some(this) = this.upgrade() {
-                    cx.update_entity(&this, |panel: &mut Self, _| panel.search_hits = hits);
+                    cx.update_entity(&this, |panel: &mut Self, cx| {
+                        if panel.search_generation == generation {
+                            panel.search_hits = hits;
+                            cx.notify();
+                        }
+                    });
                 }
             }
         })

@@ -317,7 +317,7 @@ impl super::NavigationPanelState {
 
         let empty = groups.is_empty();
         let mut children: Vec<AnyElement> = Vec::new();
-        children.push(self.render_annotation_search(colors, cx));
+        children.push(self.render_annotation_search(colors, window, cx));
         if empty {
             children.push(
                 div()
@@ -360,12 +360,18 @@ impl super::NavigationPanelState {
             .into_any_element()
     }
 
-    fn render_annotation_search(&self, colors: &NavColors, cx: &Context<Self>) -> AnyElement {
+    fn render_annotation_search(
+        &self,
+        colors: &NavColors,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         self.render_nav_search(
             "annotation-search",
             "Search Annotations",
             NavSearchKind::Annotations,
             colors,
+            window,
             cx,
         )
     }

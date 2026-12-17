@@ -6,6 +6,7 @@
 mod annotation_panel;
 mod history;
 mod image_edit;
+mod signature;
 mod inspector_panel;
 mod text_format_panel;
 mod tools;
@@ -601,6 +602,18 @@ pub struct PdfWindow {
     fillsign_toolbar: Entity<FillSignToolbar>,
     /// Pending Fill & Sign content block, committed on Enter.
     fillsign_draft: Option<FillSignDraft>,
+    /// Font size of the pending block, mirroring Swift `defaultFontSize`.
+    fillsign_font_size: f32,
+    /// Swift `SignatureLibrary`: persisted transparent-PNG signatures.
+    signature_library: crate::signature_library::SignatureLibrary,
+    signature_popover_open: bool,
+    add_signature_open: bool,
+    signature_source: signature::SignatureSource,
+    signature_text: String,
+    signature_text_focus: FocusHandle,
+    signature_draw_points: Vec<Vec2>,
+    signature_drawing: bool,
+    signature_add_image: Option<Vec<u8>>,
     /// Focused form widget for direct value editing.
     active_form_field: Option<FormFieldFocus>,
     /// Swift `ReadToolController.markupMode`: when set, a completed text
@@ -963,6 +976,9 @@ impl PdfWindow {
         let fillsign_toolbar = cx.new(|_| FillSignToolbar::new());
         cx.subscribe(&fillsign_toolbar, |this, _, event: &FillSignToolSelected, cx| {
             this.switch_tool(WorkMode::FillSign, event.0.view_tool(), cx);
+            // Swift shows the signature library when Signature is selected.
+            this.signature_popover_open = event.0 == crate::FillSignTool::Signature;
+            cx.notify();
         })
         .detach();
         cx.subscribe(&reader, |this, _, event: &FillSignActionRequested, cx| {
@@ -1210,6 +1226,16 @@ impl PdfWindow {
             edit_toolbar,
             fillsign_toolbar,
             fillsign_draft: None,
+            fillsign_font_size: 14.0,
+            signature_library: crate::signature_library::SignatureLibrary::load(),
+            signature_popover_open: false,
+            add_signature_open: false,
+            signature_source: signature::SignatureSource::Typed,
+            signature_text: String::new(),
+            signature_text_focus: cx.focus_handle(),
+            signature_draw_points: Vec::new(),
+            signature_drawing: false,
+            signature_add_image: None,
             active_form_field: None,
             can_undo: false,
             can_redo: false,
@@ -1347,14 +1373,21 @@ impl PdfWindow {
                     return;
                 }
                 "enter" => {
+                    // Swift grows the free-text block as the user types.
+                    let mut rect = draft.rect;
+                    if draft.tool == arc_pdf_core::FillSignTool::Text {
+                        rect.size.width = (24.0_f32)
+                            .max(draft.text.chars().count() as f32 * rect.size.height * 0.55);
+                    }
                     let edit = arc_pdf_core::FillSignEdit {
                         page: draft.page,
                         tool: draft.tool,
-                        rect: draft.rect,
+                        rect,
                         text: draft.text,
                         points: Vec::new(),
-                        color: (0.05, 0.15, 0.75),
-                        font_size: 16.0,
+                        color: (0.0, 0.0, 0.0),
+                        font_size: self.fillsign_font_size,
+                        image_bytes: None,
                     };
                     if !edit.is_empty() {
                         self.commit_fillsign_edit(edit, cx);
@@ -1373,13 +1406,9 @@ impl PdfWindow {
                 }
                 _ => {}
             }
-            if let Some(ch) = event.keystroke.key_char.as_ref().and_then(|s| s.chars().next()) {
-                if !event.keystroke.modifiers.modified() {
-                    if let Some(active) = self.fillsign_draft.as_mut() {
-                        active.text.push(ch);
-                    }
-                    cx.notify();
-                }
+            // Printable characters (including IME composition) arrive through
+            // the `EntityInputHandler` registered while the draft is pending.
+            if event.keystroke.key_char.is_some() && !event.keystroke.modifiers.modified() {
                 return;
             }
         }
@@ -2933,6 +2962,8 @@ impl PdfWindow {
             self.switch_tool(WorkMode::Read, ToolKind::Read, cx);
             return;
         }
+        // Swift recreates the toolbar with Selection active on every entry.
+        self.fillsign_toolbar.update(cx, |toolbar, _| toolbar.reset_to_selection());
         let selected = self.fillsign_toolbar.read(cx).selected();
         self.switch_tool(WorkMode::FillSign, selected.view_tool(), cx);
     }
@@ -2951,18 +2982,16 @@ impl PdfWindow {
             return;
         }
         if event.tool == ToolKind::FillSignature {
-            if event.phase == EditPhase::Up && event.points.len() >= 2 {
-                let (rect, points) = ink_bounds(&event.points);
-                let edit = arc_pdf_core::FillSignEdit {
-                    page: arc_pdf_core::PageId(event.page as u32),
-                    tool: arc_pdf_core::FillSignTool::Signature,
-                    rect,
-                    text: String::new(),
-                    points,
-                    color: (0.05, 0.15, 0.75),
-                    font_size: 16.0,
-                };
-                self.commit_fillsign_edit(edit, cx);
+            // Swift places the currently selected signature as an image
+            // stamp; the library popover is the only way to create one.
+            if event.phase == EditPhase::Down {
+                let page = arc_pdf_core::PageId(event.page as u32);
+                if let Some(edit) = self.signature_edit_at(page, event.x, event.y) {
+                    self.commit_fillsign_edit(edit, cx);
+                } else {
+                    self.signature_popover_open = true;
+                    cx.notify();
+                }
             }
             return;
         }
@@ -2972,24 +3001,96 @@ impl PdfWindow {
         let Some(tool) = tool_for_kind(event.tool) else {
             return;
         };
-        let size = match tool {
-            arc_pdf_core::FillSignTool::Check | arc_pdf_core::FillSignTool::Cross => (36.0, 36.0),
-            arc_pdf_core::FillSignTool::Stamp => (140.0, 44.0),
-            arc_pdf_core::FillSignTool::Date => (120.0, 28.0),
-            arc_pdf_core::FillSignTool::Text => (180.0, 28.0),
-            arc_pdf_core::FillSignTool::Signature => (180.0, 44.0),
+        let page = arc_pdf_core::PageId(event.page as u32);
+        if tool == arc_pdf_core::FillSignTool::Image {
+            self.begin_fillsign_image(page, event.x, event.y, cx);
+            return;
+        }
+        // Swift `contentBlocks`: text grows from one glyph, date is measured
+        // after placement, check/cross/stamp are centred on the click.
+        let (size, font_size) = match tool {
+            arc_pdf_core::FillSignTool::Text => ((24.0, 28.0), 14.0),
+            arc_pdf_core::FillSignTool::Date => ((140.0, 28.0), 14.0),
+            arc_pdf_core::FillSignTool::Check | arc_pdf_core::FillSignTool::Cross => {
+                ((24.0, 24.0), 12.0)
+            }
+            arc_pdf_core::FillSignTool::Stamp => ((180.0, 40.0), 14.0),
+            arc_pdf_core::FillSignTool::Signature | arc_pdf_core::FillSignTool::Image => {
+                ((120.0, 36.0), 16.0)
+            }
         };
+        let centered = matches!(
+            tool,
+            arc_pdf_core::FillSignTool::Check
+                | arc_pdf_core::FillSignTool::Cross
+                | arc_pdf_core::FillSignTool::Stamp
+        );
+        let origin_x = if centered { event.x - size.0 / 2.0 } else { event.x };
+        let origin_y = event.y - size.1 / 2.0;
         let text = match tool {
             arc_pdf_core::FillSignTool::Date => today_string(),
             other => other.default_text().to_string(),
         };
+        self.fillsign_font_size = font_size;
         self.fillsign_draft = Some(FillSignDraft {
             tool,
-            page: arc_pdf_core::PageId(event.page as u32),
-            rect: Rect::new(event.x, event.y, size.0, size.1),
+            page,
+            rect: Rect::new(origin_x, origin_y, size.0, size.1),
             text,
         });
         cx.notify();
+    }
+
+    /// Swift `.image`: clicking the page opens NSOpenPanel, then the chosen
+    /// image is embedded as a Stamp with `/Name=/Image Stamp`.
+    fn begin_fillsign_image(
+        &mut self,
+        page: arc_pdf_core::PageId,
+        x: f32,
+        y: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let prompt = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose an image".into()),
+            extensions: Some(vec!["png".into(), "jpg".into(), "jpeg".into()]),
+        });
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok(Some(paths))) = prompt.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let Ok(bytes) = std::fs::read(&path) else {
+                return;
+            };
+            let (image_width, image_height) = image::load_from_memory(&bytes)
+                .map(|image| image.to_rgba8().dimensions())
+                .unwrap_or((120, 120));
+            let longest = image_width.max(image_height).max(1) as f32;
+            let scale = (120.0_f32 / longest).min(1.0_f32);
+            let size = (image_width as f32 * scale, image_height as f32 * scale);
+            let edit = arc_pdf_core::FillSignEdit {
+                page,
+                tool: arc_pdf_core::FillSignTool::Image,
+                rect: Rect::new(x - size.0 / 2.0, y - size.1 / 2.0, size.0, size.1),
+                text: String::new(),
+                points: Vec::new(),
+                color: (0.0, 0.0, 0.0),
+                font_size: 0.0,
+                image_bytes: Some(bytes),
+            };
+            if let Some(this) = weak.upgrade() {
+                cx.update_entity(&this, |window: &mut Self, cx| {
+                    window.commit_fillsign_edit(edit, cx);
+                });
+            }
+        })
+        .detach();
     }
 
     fn begin_form_field(&mut self, page: arc_pdf_core::PageId, point: Vec2, cx: &mut Context<Self>) {
@@ -3373,10 +3474,16 @@ impl PdfWindow {
                     draft.tool.label(),
                     draft.page.0 + 1
                 )))
-                .child(floating_panel_value(if draft.text.is_empty() {
-                    "Type content…".to_string()
-                } else {
-                    draft.text.clone()
+                .child(floating_panel_value({
+                    let mut value = draft.text.clone();
+                    if let Some(marked) = self.marked_text.as_ref() {
+                        value.push_str(marked);
+                    }
+                    if value.is_empty() {
+                        "Type content…".to_string()
+                    } else {
+                        value
+                    }
                 }))
                 .child(floating_panel_hint("Type · Enter places · Esc cancels"))
                 .into_any_element(),
@@ -4491,7 +4598,9 @@ impl Render for PdfWindow {
         // Register the text-input (IME) handler while a text session is active.
         // Painted first (behind the reader) so it never intercepts clicks; its
         // bounds are the coordinate space the platform uses for candidates.
-        let input_layer = self.text_session.is_some().then(|| {
+        // IME handler is needed both for PDF text editing and for the pending
+        // Fill & Sign content block (Swift's inline NSTextInputClient view).
+        let input_layer = (self.text_session.is_some() || self.fillsign_draft.is_some()).then(|| {
             // Clicking the page focuses `PdfView`, so register the handler under
             // whichever focus is currently active while still routing text to
             // this window entity.
@@ -4653,6 +4762,7 @@ impl Render for PdfWindow {
                                 self.reader.read(cx).work_mode() == WorkMode::FillSign,
                                 |d| d.child(self.fillsign_toolbar.clone()),
                             )
+                            .children(self.render_signature_popover(window, dark, cx))
                             // Text editing is now driven by the right-side
                             // TextFormatPanel; the old floating debug overlay
                             // (text_edit_panel) is intentionally not mounted.
@@ -4849,6 +4959,7 @@ fn tool_for_kind(kind: ToolKind) -> Option<arc_pdf_core::FillSignTool> {
         ToolKind::FillCheck => Some(arc_pdf_core::FillSignTool::Check),
         ToolKind::FillCross => Some(arc_pdf_core::FillSignTool::Cross),
         ToolKind::FillStamp => Some(arc_pdf_core::FillSignTool::Stamp),
+        ToolKind::FillImage => Some(arc_pdf_core::FillSignTool::Image),
         _ => None,
     }
 }
@@ -4947,6 +5058,14 @@ impl EntityInputHandler for PdfWindow {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
+        if self.text_session.is_none() && self.fillsign_draft.is_some() {
+            let text = self.fillsign_draft.as_ref()?.text.clone();
+            let units: Vec<u16> = text.encode_utf16().collect();
+            let start = range.start.min(units.len());
+            let end = range.end.min(units.len()).max(start);
+            *adjusted_range = Some(start..end);
+            return Some(String::from_utf16_lossy(&units[start..end]));
+        }
         let model = self.text_session.as_ref()?.current();
         let text = document_text(model);
         let units: Vec<u16> = text.encode_utf16().collect();
@@ -4962,6 +5081,18 @@ impl EntityInputHandler for PdfWindow {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
+        if self.text_session.is_none() && self.fillsign_draft.is_some() {
+            let caret = self
+                .fillsign_draft
+                .as_ref()?
+                .text
+                .encode_utf16()
+                .count();
+            return Some(UTF16Selection {
+                range: caret..caret,
+                reversed: false,
+            });
+        }
         let model = self.text_session.as_ref()?.current();
         let caret = utf16_offset_for_char(model, self.text_caret);
         Some(UTF16Selection {
@@ -4976,8 +5107,12 @@ impl EntityInputHandler for PdfWindow {
         _cx: &mut Context<Self>,
     ) -> Option<Range<usize>> {
         let marked = self.marked_text.as_ref()?;
-        let model = self.text_session.as_ref()?.current();
-        let start = utf16_offset_for_char(model, self.text_caret);
+        let start = if self.text_session.is_none() && self.fillsign_draft.is_some() {
+            self.fillsign_draft.as_ref()?.text.encode_utf16().count()
+        } else {
+            let model = self.text_session.as_ref()?.current();
+            utf16_offset_for_char(model, self.text_caret)
+        };
         Some(start..start + marked.encode_utf16().count())
     }
 
@@ -4994,6 +5129,16 @@ impl EntityInputHandler for PdfWindow {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.text_session.is_none() && self.fillsign_draft.is_some() {
+            // IME commit (or plain insertion) appends at the draft caret;
+            // composing text was never added to the draft itself.
+            self.marked_text.take();
+            if let Some(draft) = self.fillsign_draft.as_mut() {
+                draft.text.push_str(text);
+            }
+            cx.notify();
+            return;
+        }
         let Some(model) = self
             .text_session
             .as_ref()
@@ -5084,6 +5229,6 @@ impl EntityInputHandler for PdfWindow {
     }
 
     fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
-        self.text_session.is_some()
+        self.text_session.is_some() || self.fillsign_draft.is_some()
     }
 }
