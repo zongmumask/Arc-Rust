@@ -9,10 +9,12 @@ use crate::pdf_view::{
 };
 use arc_pdf_runtime::PdfiumActor;
 use gpui::{
-    div, px, svg, AnyElement, App, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Render, RenderImage,
-    ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window,
+    canvas, div, px, svg, AnyElement, App, Bounds, Context, ElementInputHandler, Entity,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Render, RenderImage, ScrollHandle, StatefulInteractiveElement, Styled,
+    Subscription, UTF16Selection, Window,
 };
+use std::ops::Range;
 use crate::tooltip::TipExt;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -197,6 +199,14 @@ pub struct NavigationPanelState {
     pub(crate) search_hits: Vec<arc_pdf_engine::TextSearchHit>,
     pub(crate) search_loaded: bool,
     pub(crate) outline_loaded: bool,
+    /// Focus target of the navigation search field (all four sidebar tabs).
+    pub(crate) search_focus: FocusHandle,
+    /// Caret position in the active field, in UTF-16 units (native IME space).
+    search_caret_utf16: usize,
+    /// Composing text from the IME; not committed to the query until accepted.
+    search_marked: Option<String>,
+    /// Incremented per query change so stale debounced searches are discarded.
+    pub(crate) search_generation: u64,
 }
 
 impl NavigationPanelState {
@@ -248,6 +258,119 @@ impl NavigationPanelState {
             search_hits: Vec::new(),
             search_loaded: false,
             outline_loaded: false,
+            search_focus: cx.focus_handle(),
+            search_caret_utf16: 0,
+            search_marked: None,
+            search_generation: 0,
+        }
+    }
+
+    /// Query bound to the sidebar search field currently on screen.
+    fn active_search_query(&self) -> Option<&str> {
+        match self.selected {
+            NavigationPanel::Outline => Some(&self.outline_query),
+            NavigationPanel::Bookmark => Some(&self.bookmark_query),
+            NavigationPanel::Annotations => Some(&self.annotation_query),
+            NavigationPanel::Search => Some(&self.search_query),
+            NavigationPanel::Thumbnail | NavigationPanel::Layers => None,
+        }
+    }
+
+    fn active_search_query_mut(&mut self) -> Option<&mut String> {
+        match self.selected {
+            NavigationPanel::Outline => Some(&mut self.outline_query),
+            NavigationPanel::Bookmark => Some(&mut self.bookmark_query),
+            NavigationPanel::Annotations => Some(&mut self.annotation_query),
+            NavigationPanel::Search => Some(&mut self.search_query),
+            NavigationPanel::Thumbnail | NavigationPanel::Layers => None,
+        }
+    }
+
+    /// Replace a UTF-16 range in the active query; returns the new caret.
+    fn replace_active_search_range(&mut self, range: Range<usize>, text: &str) -> usize {
+        let Some(query) = self.active_search_query_mut() else {
+            return 0;
+        };
+        let mut units: Vec<u16> = query.encode_utf16().collect();
+        let start = range.start.min(units.len());
+        let end = range.end.min(units.len()).max(start);
+        let insert: Vec<u16> = text.encode_utf16().collect();
+        units.splice(start..end, insert.iter().copied());
+        let caret = start + insert.len();
+        *query = String::from_utf16_lossy(&units);
+        caret
+    }
+
+    /// Move the caret by one code point, never splitting a surrogate pair.
+    fn move_search_caret(&mut self, delta: i32) {
+        let Some(query) = self.active_search_query() else {
+            return;
+        };
+        let units: Vec<u16> = query.encode_utf16().collect();
+        let len = units.len() as i32;
+        let mut at = self.search_caret_utf16.min(units.len()) as i32;
+        if delta < 0 {
+            at = (at - 1).max(0);
+            while at > 0 && (0xDC00..=0xDFFF).contains(&units[at as usize]) {
+                at -= 1;
+            }
+        } else {
+            at = (at + 1).min(len);
+            while at < len && (0xDC00..=0xDFFF).contains(&units[at as usize]) {
+                at += 1;
+            }
+        }
+        self.search_caret_utf16 = at as usize;
+    }
+
+    /// Backspace/Delete one code point. Returns whether the query changed.
+    fn delete_search_codepoint(&mut self, backwards: bool) -> bool {
+        let Some(query) = self.active_search_query() else {
+            return false;
+        };
+        let units: Vec<u16> = query.encode_utf16().collect();
+        let caret = self.search_caret_utf16.min(units.len());
+        let (start, end) = if backwards {
+            if caret == 0 {
+                return false;
+            }
+            let mut start = caret - 1;
+            while start > 0 && (0xDC00..=0xDFFF).contains(&units[start]) {
+                start -= 1;
+            }
+            (start, caret)
+        } else {
+            if caret == units.len() {
+                return false;
+            }
+            let mut end = caret + 1;
+            while end < units.len() && (0xDC00..=0xDFFF).contains(&units[end]) {
+                end += 1;
+            }
+            (caret, end)
+        };
+        self.search_caret_utf16 = self.replace_active_search_range(start..end, "");
+        true
+    }
+
+    fn clear_search_query(&mut self) -> bool {
+        let changed = self
+            .active_search_query()
+            .is_some_and(|query| !query.is_empty());
+        if let Some(query) = self.active_search_query_mut() {
+            query.clear();
+        }
+        self.search_caret_utf16 = 0;
+        self.search_marked = None;
+        changed
+    }
+
+    /// Text input arrives through the IME handler, not `on_key_down`.
+    fn after_search_edit(&mut self, cx: &mut Context<Self>) {
+        if self.selected == NavigationPanel::Search {
+            self.run_search(cx);
+        } else {
+            cx.notify();
         }
     }
 
@@ -439,6 +562,7 @@ impl NavigationPanelState {
                         "Search Outline",
                         NavSearchKind::Outline,
                         colors,
+                        window,
                         cx,
                     ))
                     .child(self.outline.render(
@@ -461,6 +585,7 @@ impl NavigationPanelState {
                         "Search Bookmark",
                         NavSearchKind::Bookmark,
                         colors,
+                        window,
                         cx,
                     ))
                     .child(self.render_bookmarks(cx, colors, px(list_height)))
@@ -487,6 +612,7 @@ impl NavigationPanelState {
                         "Search",
                         NavSearchKind::Search,
                         colors,
+                        window,
                         cx,
                     ))
                     .child(self.render_search(cx, colors, px(list_height)))
@@ -502,6 +628,7 @@ impl NavigationPanelState {
         placeholder: &'static str,
         kind: NavSearchKind,
         colors: &NavColors,
+        window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
         let query = match kind {
@@ -510,37 +637,82 @@ impl NavigationPanelState {
             NavSearchKind::Search => self.search_query.as_str(),
             NavSearchKind::Annotations => self.annotation_query.as_str(),
         };
-        crate::search_field(id, placeholder, query, colors.dark)
-            .mx(px(10.))
-            .mt(px(10.))
-            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
-                let changed = {
-                    let field = match kind {
-                        NavSearchKind::Outline => &mut this.outline_query,
-                        NavSearchKind::Bookmark => &mut this.bookmark_query,
-                        NavSearchKind::Search => &mut this.search_query,
-                        NavSearchKind::Annotations => &mut this.annotation_query,
-                    };
-                    if event.keystroke.key == "Backspace" {
-                        field.pop().is_some()
-                    } else if let Some(ch) =
-                        event.keystroke.key_char.as_ref().and_then(|s| s.chars().next())
-                    {
-                        field.push(ch);
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if changed {
-                    if kind == NavSearchKind::Search {
-                        this.run_search(cx);
-                    }
-                    cx.notify();
+        let focused = self.search_focus.is_focused(window);
+        let field = crate::search_field_with_caret(
+            id,
+            placeholder,
+            query,
+            focused.then_some(self.search_caret_utf16),
+            if focused { self.search_marked.as_deref() } else { None },
+            colors.dark,
+        )
+        .mx(px(10.))
+        .mt(px(10.))
+        .cursor_text()
+        // GPUI only dispatches keyboard events from the focused node; without
+        // this handle the field can be painted but never receives typing.
+        .track_focus(&self.search_focus)
+        .on_click(cx.listener(move |this, _, window, cx| {
+            window.focus(&this.search_focus.clone(), cx);
+            cx.notify();
+        }))
+        .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+            let key = event.keystroke.key.as_str();
+            let modified = event.keystroke.modifiers.modified();
+            let mut changed = false;
+            let mut consumed = true;
+            match key {
+                "backspace" if !modified => changed = this.delete_search_codepoint(true),
+                "delete" if !modified => changed = this.delete_search_codepoint(false),
+                "left" if !modified => this.move_search_caret(-1),
+                "right" if !modified => this.move_search_caret(1),
+                "home" if !modified => this.search_caret_utf16 = 0,
+                "end" if !modified => {
+                    this.search_caret_utf16 = utf16_len(this.active_search_query());
                 }
-            }))
+                "enter" => {
+                    if kind == NavSearchKind::Search {
+                        this.run_search_now(cx);
+                    }
+                    window.blur(cx);
+                }
+                "escape" => changed = this.clear_search_query(),
+                _ => consumed = false,
+            }
+            if changed {
+                this.after_search_edit(cx);
+                cx.notify();
+            }
+            if consumed {
+                cx.stop_propagation();
+            }
+        }));
+
+        // Register the native text-input handler for this focus handle so
+        // printable keys and IME composition reach the field (NSSearchField).
+        let focus = self.search_focus.clone();
+        let entity = cx.entity();
+        field
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        window.handle_input(
+                            &focus,
+                            ElementInputHandler::new(bounds, entity.clone()),
+                            cx,
+                        );
+                    },
+                )
+                .absolute()
+                .inset(px(0.)),
+            )
             .into_any_element()
     }
+}
+
+fn utf16_len(value: Option<&str>) -> usize {
+    value.map(|text| text.encode_utf16().count()).unwrap_or(0)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -549,6 +721,131 @@ pub(crate) enum NavSearchKind {
     Bookmark,
     Search,
     Annotations,
+}
+
+/// Routes native text input (including IME composition) into the active
+/// sidebar search field. Registered during paint by `render_nav_search`.
+impl EntityInputHandler for NavigationPanelState {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        if !self.search_focus.is_focused(window) {
+            return None;
+        }
+        let units: Vec<u16> = self.active_search_query()?.encode_utf16().collect();
+        let start = range.start.min(units.len());
+        let end = range.end.min(units.len()).max(start);
+        *adjusted_range = Some(start..end);
+        Some(String::from_utf16_lossy(&units[start..end]))
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        if !self.search_focus.is_focused(window) {
+            return None;
+        }
+        let at = self.search_caret_utf16;
+        Some(UTF16Selection {
+            range: at..at,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        if !self.search_focus.is_focused(window) {
+            return None;
+        }
+        let marked = self.search_marked.as_ref()?;
+        let at = self.search_caret_utf16;
+        Some(at..at + marked.encode_utf16().count())
+    }
+
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_marked.take().is_some() && self.search_focus.is_focused(window) {
+            cx.notify();
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.search_focus.is_focused(window) {
+            return;
+        }
+        let composing = self.search_marked.take().unwrap_or_default();
+        let at = self.search_caret_utf16;
+        let range = range.unwrap_or(at..at + composing.encode_utf16().count());
+        self.search_caret_utf16 = self.replace_active_search_range(range, text);
+        self.after_search_edit(cx);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        new_text: &str,
+        _new_selected_range: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.search_focus.is_focused(window) {
+            return;
+        }
+        self.search_marked = if new_text.is_empty() {
+            None
+        } else {
+            Some(new_text.to_string())
+        };
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        if !self.search_focus.is_focused(window) {
+            return None;
+        }
+        // Anchor the IME candidate window at the field's text origin.
+        Some(Bounds::new(
+            gpui::point(
+                element_bounds.origin.x + px(30.),
+                element_bounds.origin.y + px(6.),
+            ),
+            gpui::size(px(1.), px(20.)),
+        ))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: gpui::Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+
+    fn accepts_text_input(&self, window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        self.search_focus.is_focused(window) && self.active_search_query().is_some()
+    }
 }
 
 impl EventEmitter<NavigationEvent> for NavigationPanelState {}
@@ -639,8 +936,12 @@ impl Render for NavigationPanelState {
                                     .size(px(16.))
                                     .text_color(colors.text),
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 this.select_panel(panel, cx);
+                                // Swift focuses the NSSearchField in viewDidAppear.
+                                if panel == NavigationPanel::Search {
+                                    window.focus(&this.search_focus.clone(), cx);
+                                }
                             }))
                     })),
             )

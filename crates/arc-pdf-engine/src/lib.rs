@@ -51,7 +51,7 @@ pub use commands::{
 pub use edit::{apply_watermark, remove_watermark};
 pub use editor::{DirtyState, DocumentEditor, PendingSession, SaveOutcome};
 pub use error::{EngineError, Result};
-pub use fill_sign::create_fill_sign;
+pub use fill_sign::{create_fill_sign, render_typed_signature};
 pub use session::{CommitData, CommitGate, CommitPayload, DeferredSession, PdfSession};
 pub use undo::{Command, UndoStack};
 pub use form::{FormFieldInfo, FormHandler};
