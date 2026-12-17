@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::i18n::tr;
-use crate::pdf_window::PdfWindow;
 use crate::tooltip::TipExt;
 use crate::recents::RecentEntry;
 use crate::thumbnails::{self, ThumbnailKey, ThumbnailKind};
@@ -30,10 +29,10 @@ fn with_tooltip(
 
 use crate::style::{
     small_shadow, toolbar_icon_button, BROWSER_MIN, CARD_GAP, CARD_HEIGHT, CARD_WIDTH,
-    CONTENT_MARGIN, DELETED_FILE_SVG, LIBRARY_FOLDER_SVG, LIBRARY_RECENT_SVG, LIBRARY_SEARCH_SVG, LIBRARY_SIDEBAR_SVG,
+    CONTENT_MARGIN, DELETED_FILE_SVG, LIBRARY_FOLDER_SVG, LIBRARY_RECENT_SVG, LIBRARY_SIDEBAR_SVG,
     LIBRARY_SORT_SVG, LIBRARY_STARRED_SVG, LIST_BULLET_SVG, MODE_PAGES_SVG,
     SIDEBAR_MAX, SIDEBAR_MIN, SIDEBAR_WIDTH, STAR_FILL_SVG, STAR_SVG, TitleBarExt, TOOLBAR_HEIGHT,
-    TOOLBAR_ICON_SIZE, TOOLS_BATCH_SVG,
+    TOOLS_BATCH_SVG,
 };
 
 /// Window options for documents: draw the toolbar in the macOS titlebar row,
@@ -213,15 +212,7 @@ impl LibraryWindow {
                     crate::recents::record(&path);
                     // Open first so the app keeps a window while the Library
                     // window is being closed.
-                    cx.update(|app| {
-                        let options = pdf_window_options(app);
-                        app.open_window(options, |window, cx| {
-                            let view = cx.new(|cx| PdfWindow::new(path.clone(), cx));
-                            view.update(cx, |view, cx| view.observe_window_bounds(window, cx));
-                            view
-                        })
-                        .ok();
-                    });
+                    cx.update(|app| crate::tabbed_pdf_window::open_pdf(path.clone(), app));
                     cx.update(|app| {
                         let _ = current_window.update(app, |_, window, _| {
                             crate::platform::native_close(window);
@@ -243,18 +234,7 @@ impl LibraryWindow {
             // Library, and do both outside the click event's synchronous
             // dispatch. Closing an NSWindow from inside a mouse listener can
             // re-enter AppKit teardown and crash the app.
-            let opened = cx.update(|app| {
-                let options = pdf_window_options(app);
-                app.open_window(options, |window, cx| {
-                    let view = cx.new(|cx| PdfWindow::new(path.clone(), cx));
-                    view.update(cx, |view, cx| view.observe_window_bounds(window, cx));
-                    view
-                })
-                .is_ok()
-            });
-            if !opened {
-                return Ok::<(), gpui::private::anyhow::Error>(());
-            }
+            cx.update(|app| crate::tabbed_pdf_window::open_pdf(path.clone(), app));
             cx.update(|app| {
                 let _ = current_window.update(app, |_, window, _| {
                     crate::platform::native_close(window);
@@ -459,7 +439,6 @@ impl LibraryWindow {
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let dark = self.is_dark();
         let fg = if dark { rgb(0xE7E7E7) } else { rgb(0x1D1D1F) };
-        let muted: Hsla = if dark { rgb(0x98989D).into() } else { rgb(0x6E6E73).into() };
         let border = if dark { rgb(0x3B3B3D) } else { rgb(0xD6D6D8) };
         let icon_color: Hsla = fg.into();
         let view_style_icon = if self.style == ViewStyle::Gallery {
@@ -584,26 +563,14 @@ impl LibraryWindow {
                 None,
             ))
             .child(
-                div()
-                    .id("library-search")
-                    .no_drag()
-                    .w(px(180.))
-                    .h(px(28.))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(8.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(border)
-                    .text_size(px(12.))
-                    .text_color(muted)
-                    .child(Self::icon_tinted(LIBRARY_SEARCH_SVG, muted, TOOLBAR_ICON_SIZE))
-                    .child(if self.search.is_empty() {
-                        tr("Search Documents").into_owned()
-                    } else {
-                        self.search.clone()
-                    }),
+                arc_pdf_view::search_field(
+                    "library-search",
+                    tr("Search Documents").into_owned(),
+                    &self.search,
+                    dark,
+                )
+                .w(px(180.))
+                .no_drag(),
             )
     }
 

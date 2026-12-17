@@ -142,6 +142,11 @@ impl Document {
         super::user_bookmarks::read(self)
     }
 
+    /// Toggle a bookmark on `page`, returning the new bookmarked state.
+    pub fn toggle_user_bookmark(&self, page: usize, title: &str, top_y: f32) -> bool {
+        super::user_bookmarks::toggle(self, page, title, top_y)
+    }
+
     /// Collect reading-only annotation snapshots across all pages.
     pub fn annotation_snapshots(&self) -> Vec<super::AnnotationSnapshot> {
         let mut result = Vec::new();

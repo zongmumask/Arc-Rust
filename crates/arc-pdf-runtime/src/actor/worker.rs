@@ -126,6 +126,25 @@ fn handle(
                 .map_err(|error| ActorError::Engine(error.to_string()));
             let _ = reply.send(result);
         }
+        Request::ToggleUserBookmark {
+            page,
+            title,
+            top_y,
+            reply,
+        } => {
+            let result = editor
+                .as_mut()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    if page >= editor.document().page_count() {
+                        return Err(ActorError::Engine(format!("bookmark page out of range: {page}")));
+                    }
+                    let marked = editor.document().toggle_user_bookmark(page, &title, top_y);
+                    editor.mark_structure_dirty();
+                    Ok(marked)
+                });
+            let _ = reply.send(result);
+        }
         Request::Layers(reply) => {
             let result = doc
                 .as_ref()

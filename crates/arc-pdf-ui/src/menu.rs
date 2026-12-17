@@ -5,9 +5,10 @@
 //! point; handlers live on `PdfWindow` / App-level `cx.on_action`.
 
 use crate::pdf_window::{
-    EditMode, MarkupHighlight, MarkupNote, MarkupStrikeout, MarkupUnderline, PagesView, PdfWindow,
-    Redo, Save, Undo,
+    EditMode, MarkupHighlight, MarkupNote, MarkupStrikeout, MarkupUnderline, PagesView, Redo, Save,
+    Undo,
 };
+use crate::tabbed_pdf_window::TabbedPdfWindow;
 use gpui::{App, Menu, MenuItem, OsAction};
 use crate::settings_window::SettingsWindow;
 use std::path::PathBuf;
@@ -250,8 +251,8 @@ pub fn bind_global_actions(cx: &mut App) {
     cx.on_action(|_: &CloseTab, cx| {
         if let Some(window) = cx.active_window() {
             cx.defer(move |cx| {
-                if let Some(handle) = window.downcast::<PdfWindow>() {
-                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                if let Some(handle) = window.downcast::<TabbedPdfWindow>() {
+                    let _ = handle.update(cx, |this, window, cx| this.close_active_tab(window, cx));
                 }
             });
         }
@@ -259,7 +260,7 @@ pub fn bind_global_actions(cx: &mut App) {
     cx.on_action(|_: &MinimizeWindow, cx| {
         if let Some(window) = cx.active_window() {
             cx.defer(move |cx| {
-                if let Some(handle) = window.downcast::<PdfWindow>() {
+                if let Some(handle) = window.downcast::<TabbedPdfWindow>() {
                     let _ = handle.update(cx, |_, window, _| window.minimize_window());
                 }
             });
@@ -268,7 +269,7 @@ pub fn bind_global_actions(cx: &mut App) {
     cx.on_action(|_: &ZoomWindow, cx| {
         if let Some(window) = cx.active_window() {
             cx.defer(move |cx| {
-                if let Some(handle) = window.downcast::<PdfWindow>() {
+                if let Some(handle) = window.downcast::<TabbedPdfWindow>() {
                     let _ = handle.update(cx, |_, window, _| window.zoom_window());
                 }
             });

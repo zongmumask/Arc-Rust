@@ -5,12 +5,14 @@ use arc_pdf_core::PageId;
 use arc_pdf_engine::OutlineNode;
 use arc_pdf_runtime::PdfiumActor;
 use gpui::{
-    div, px, AppContext, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Pixels, StatefulInteractiveElement, Styled, Window,
+    div, px, radians, svg, AppContext, Context, FocusHandle, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Pixels, StatefulInteractiveElement, Styled, Transformation, Window,
 };
 use std::collections::HashSet;
 
 type NodePath = Vec<usize>;
+
+const OUTLINE_ARROW_SVG: &[u8] = include_bytes!("../../../../assets/svg/arrow.svg");
 
 #[derive(Clone)]
 struct OutlineRow {
@@ -123,8 +125,9 @@ impl OutlinePanel {
                     .h(px(24.))
                     .flex()
                     .items_center()
-                    .pl(px(5.0))
-                    .pr(px(8.))
+                    .mx(px(10.))
+                    .px(px(6.))
+                    .rounded(px(6.))
                     .bg(background)
                     .text_size(px(12.))
                     .text_color(text_color)
@@ -148,7 +151,19 @@ impl OutlinePanel {
                                     outline.selected = Some(chevron_path.clone());
                                     cx.notify();
                                 }))
-                                .child(if row.expanded { "▾" } else { "▸" })
+                                .child(
+                                    svg()
+                                        .data(OUTLINE_ARROW_SVG)
+                                        .size(px(14.))
+                                        .text_color(colors.muted)
+                                        .with_transformation(if row.expanded {
+                                            Transformation::default()
+                                        } else {
+                                            Transformation::rotate(radians(
+                                                -std::f32::consts::FRAC_PI_2,
+                                            ))
+                                        }),
+                                )
                                 .into_any_element()
                         } else {
                             div().w(px(14.)).flex_none().into_any_element()
