@@ -87,7 +87,10 @@ jobs:
           }
           # Keep the two macOS targets on separate runner pools; a single
           # macos-15 queue cannot start both within the runner wait limit.
-          runner_overrides = {"macos_x86_64": "macos-15-intel"}
+          runner_overrides = {
+              "macos_arm64": "macos-26",
+              "macos_x86_64": "macos-15-intel",
+          }
           matrix = []
           for name in selected:
               cfg = config["targets"][name]
