@@ -1,0 +1,297 @@
+name: PDFium refresh
+
+on:
+  schedule:
+    - cron: '0 0 1 * *'   # 每月 1 号 00:00 UTC，08:00 北京时间
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: 'PDFium 40-hex revision; leave empty to use upstream HEAD'
+        required: false
+        type: string
+      targets:
+        description: 'Comma-separated targets; leave empty for all implemented targets'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pdfium-refresh
+  cancel-in-progress: false
+
+env:
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  prepare:
+    name: Resolve PDFium revision and target matrix
+    runs-on: ubuntu-22.04
+    outputs:
+      revision: ${{ steps.meta.outputs.revision }}
+      targets: ${{ steps.meta.outputs.targets }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Resolve revision and targets
+        id: meta
+        env:
+          INPUT_REVISION: ${{ inputs.revision }}
+          INPUT_TARGETS: ${{ inputs.targets }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_REVISION" ]; then
+            revision="$INPUT_REVISION"
+          else
+            revision=$(git ls-remote https://pdfium.googlesource.com/pdfium.git HEAD | cut -f1)
+          fi
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "Invalid PDFium revision: $revision" >&2
+            exit 1
+          }
+          python3 scripts/build-pdfium update-revision --revision "$revision"
+
+          python3 - <<'PY' > targets.json
+          import json
+          import os
+          import tomllib
+          from pathlib import Path
+
+          config = tomllib.loads(Path("pdfium/pdfium-revision.toml").read_text(encoding="utf-8"))
+          requested = {
+              item.strip()
+              for item in os.environ.get("INPUT_TARGETS", "").split(",")
+              if item.strip()
+          }
+          implemented = [
+              name for name, cfg in config["targets"].items()
+              if cfg.get("status") == "implemented"
+          ]
+          unknown = sorted(requested - set(implemented))
+          if unknown:
+              raise SystemExit(f"unknown or not implemented target(s): {', '.join(unknown)}")
+          selected = [name for name in implemented if not requested or name in requested]
+
+          runners = {
+              "mac": "macos-15",
+              "win": "windows-2022",
+              "linux": "ubuntu-22.04",
+          }
+          matrix = []
+          for name in selected:
+              cfg = config["targets"][name]
+              matrix.append({
+                  "name": name,
+                  "os": runners.get(cfg["os"]),
+                  "target_os": cfg["os"],
+                  "cpu": cfg["cpu"],
+              })
+          missing = [item["name"] for item in matrix if not item["os"]]
+          if missing:
+              raise SystemExit(f"no runner mapping for: {', '.join(missing)}")
+          print(json.dumps(matrix, separators=(",", ":")))
+          PY
+
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          echo "targets=$(cat targets.json)" >> "$GITHUB_OUTPUT"
+          echo "PDFium revision: $revision"
+          echo "Selected targets: $(cat targets.json)"
+
+  build:
+    name: Build ${{ matrix.target.name }}
+    needs: prepare
+    runs-on: ${{ matrix.target.os }}
+    timeout-minutes: 180
+    env:
+      ARCPDF_PDFIUM_TARGET: ${{ matrix.target.name }}
+      DEPOT_TOOLS_WIN_TOOLCHAIN: '0'
+      REVISION: ${{ needs.prepare.outputs.revision }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.prepare.outputs.targets) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install macOS build tools
+        if: runner.os == 'macOS'
+        run: brew install ninja
+
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential gn ninja-build pkg-config cmake \
+            libclang-dev ca-certificates
+
+      - name: Pin the same PDFium revision
+        shell: bash
+        run: python3 scripts/build-pdfium update-revision --revision "$REVISION"
+
+      - name: Restore PDFium source cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/depot_tools
+            build/pdfium
+          key: pdfium-source-${{ matrix.target.name }}-${{ needs.prepare.outputs.revision }}-${{ hashFiles('scripts/build-pdfium', 'pdfium/pdfium-revision.toml') }}
+
+      - name: Sync pinned PDFium source
+        shell: bash
+        run: python3 scripts/build-pdfium --target "$ARCPDF_PDFIUM_TARGET" sync
+
+      - name: Add depot_tools to PATH
+        shell: bash
+        run: echo "$PWD/build/depot_tools" >> "$GITHUB_PATH"
+
+      - name: Install Linux PDFium sysroot
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: build/pdfium
+        run: |
+          case '${{ matrix.target.cpu }}' in
+            x64) arch=amd64 ;;
+            arm64) arch=arm64 ;;
+            *) echo "Unsupported Linux CPU: ${{ matrix.target.cpu }}" >&2; exit 1 ;;
+          esac
+          python3 build/linux/sysroot_scripts/install-sysroot.py --arch="$arch"
+          ./build/install-build-deps.sh --no-prompt
+
+      - name: Install Windows SDK
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          WindowsSDK_VERSION='10.0.28000.0'
+          WindowsSDK_DIR="/c/Program Files (x86)/Windows Kits/10/bin/$WindowsSDK_VERSION"
+          if [ ! -d "$WindowsSDK_DIR/x64" ]; then
+            WindowsSDK_URL='https://go.microsoft.com/fwlink/?linkid=2370315'
+            WindowsSDK_INSTALLER="$TEMP/winsdksetup.exe"
+            curl -sL -o "$WindowsSDK_INSTALLER" "$WindowsSDK_URL"
+            MSYS2_ARG_CONV_EXCL="*" "$WindowsSDK_INSTALLER" \
+              /features "OptionId.DesktopCPPx64" \
+              /ceip off /quiet /norestart
+          fi
+
+      - name: Build PDFium target
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            GN_PATH="$(cygpath -w "$PWD/build/depot_tools/gn.bat")"
+            python3 scripts/build-pdfium --gn "$GN_PATH" --target "$ARCPDF_PDFIUM_TARGET"
+          else
+            python3 scripts/build-pdfium --target "$ARCPDF_PDFIUM_TARGET"
+          fi
+
+      - name: Verify generated artifact
+        shell: bash
+        run: |
+          python3 tools/check-pdfium-manifest.py \
+            --root artifacts/pdfium \
+            --target "$ARCPDF_PDFIUM_TARGET"
+
+      - name: Vendor prebuilt library into Git-tracked tree
+        shell: bash
+        run: python3 scripts/vendor-pdfium --target "$ARCPDF_PDFIUM_TARGET"
+
+      - name: Upload vendored target
+        uses: actions/upload-artifact@v4
+        with:
+          name: prebuilt-${{ matrix.target.name }}
+          path: prebuilt/pdfium
+          if-no-files-found: error
+          retention-days: 7
+
+  open-pr:
+    name: Verify and open refresh PR
+    needs: [prepare, build]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      REVISION: ${{ needs.prepare.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: prebuilt/pdfium
+          pattern: prebuilt-*
+          merge-multiple: true
+
+      - name: Pin the same PDFium revision
+        run: python3 scripts/build-pdfium update-revision --revision "$REVISION"
+
+      - name: Verify all vendored targets
+        run: |
+          python3 tools/check-pdfium-manifests.py \
+            --root prebuilt/pdfium \
+            --expect-same-revision \
+            --expect-revision "$REVISION"
+
+      - name: Ensure only allowed paths changed
+        shell: bash
+        run: |
+          set -euo pipefail
+          git add -A
+          changed=$(git diff --cached --name-only)
+          if [ -z "$changed" ]; then
+            echo "No prebuilt PDFium changes."
+            exit 0
+          fi
+          while IFS= read -r path; do
+            case "$path" in
+              pdfium/pdfium-revision.toml|prebuilt/pdfium/*) ;;
+              *) echo "Unexpected changed path in refresh PR: $path" >&2; exit 1 ;;
+            esac
+          done <<< "$changed"
+          echo "Changed paths:"
+          echo "$changed"
+
+      - name: Create pull request
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          base: main
+          branch: chore/pdfium-${{ needs.prepare.outputs.revision }}
+          delete-branch: true
+          commit-message: "chore(pdfium): refresh prebuilt libraries"
+          title: "chore(pdfium): refresh prebuilt libraries"
+          body: |
+            Automated PDFium prebuilt library refresh.
+
+            - PDFium revision: `${{ needs.prepare.outputs.revision }}`
+            - Targets: `${{ needs.prepare.outputs.targets }}`
+            - Workflow run: `${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}`
+
+            Generated by `pdfium-refresh.yml`. Please review `manifest.json`, `BUILD_INFO.md` and library diffs before merging.
+          draft: false
+
+      - name: Summary
+        shell: bash
+        run: |
+          echo "### PDFium refresh complete" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Revision: \`${{ needs.prepare.outputs.revision }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Targets: \`${{ needs.prepare.outputs.targets }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Vendored libraries are uploaded as \`prebuilt-*\` artifacts." >> "$GITHUB_STEP_SUMMARY"
