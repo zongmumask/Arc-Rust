@@ -116,6 +116,11 @@ jobs:
     needs: prepare
     runs-on: ${{ matrix.target.os }}
     timeout-minutes: 180
+    # GitHub-hosted macOS runners are scarce; queue the two macOS targets
+    # instead of letting both expire while waiting for a runner.
+    concurrency:
+      group: ${{ matrix.target.target_os == 'mac' && format('pdfium-refresh-mac-{0}', github.run_id) || format('pdfium-refresh-{0}-{1}', github.run_id, matrix.target.name) }}
+      cancel-in-progress: false
     env:
       ARCPDF_PDFIUM_TARGET: ${{ matrix.target.name }}
       DEPOT_TOOLS_WIN_TOOLCHAIN: '0'
