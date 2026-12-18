@@ -15,6 +15,9 @@ enabled = false
 # revision = "ff36703b95013ec1d437e6038e1aa7c881275f4e"
 
 [gn.common]
+# Recent PDFium revisions require the Rust toolchain and C++ interop.
+enable_rust = true
+enable_rust_cxx = true
 is_component_build = false
 is_debug = false
 pdf_enable_v8 = false
