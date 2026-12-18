@@ -6,7 +6,7 @@
 
 [pdfium]
 url = "https://pdfium.googlesource.com/pdfium.git"
-revision = "bc5820734ee8f94b68fed1093d8e6d7028155814"
+revision = "9808eff7b8d761957a741690cfd20cae9425b4e7"
 checkout_configuration = "minimal"
 target_os_override = [ "mac", "ios" ]
 
