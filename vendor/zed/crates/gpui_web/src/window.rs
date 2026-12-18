@@ -428,7 +428,11 @@ impl WebWindowInner {
                 this.refresh_active_status();
             }
         });
-        if self.browser_window.set_timeout_with_callback_and_timeout_and_arguments_0(callback.unchecked_ref(), 0).is_err() {
+        if self
+            .browser_window
+            .set_timeout_with_callback_and_timeout_and_arguments_0(callback.unchecked_ref(), 0)
+            .is_err()
+        {
             self.refresh_active_status();
         }
     }

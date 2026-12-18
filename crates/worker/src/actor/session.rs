@@ -17,9 +17,7 @@ use arc_pdf_organize::{
     delete_page, delete_pages, export_pages, insert_blank_page, insert_page,
     insert_pages_from_bytes, reorder_pages, set_page_rotation,
 };
-use arc_pdfium::{
-    current_document, Command, CommitPayload, EngineError, PdfSession, Result,
-};
+use arc_pdfium::{current_document, Command, CommitPayload, EngineError, PdfSession, Result};
 
 use super::edit::{EditCommand, MarkupEdit};
 
@@ -36,7 +34,10 @@ impl WatermarkSession {
             EditCommand::AddWatermark(edit) => edit.definition.id.clone(),
             EditCommand::RemoveWatermark(_, guid) => guid.clone(),
             EditCommand::AddWatermarkGroup(edits) | EditCommand::RemoveWatermarkGroup(edits) => {
-                edits.first().map(|edit| edit.definition.id.clone()).unwrap_or_default()
+                edits
+                    .first()
+                    .map(|edit| edit.definition.id.clone())
+                    .unwrap_or_default()
             }
             EditCommand::EditText(edit) => {
                 if edit.is_empty() {
@@ -292,7 +293,12 @@ pub struct MoveInkCommand {
 
 impl MoveInkCommand {
     pub fn new(page: arc_pdf_model::PageId, index: usize, dx: f32, dy: f32) -> Self {
-        Self { page, index, dx, dy }
+        Self {
+            page,
+            index,
+            dx,
+            dy,
+        }
     }
 }
 
@@ -440,9 +446,7 @@ pub fn image_commands(
             edit: edit.clone(),
             index,
         }),
-        Box::new(CreateImageCommand {
-            edit: edit.clone(),
-        }),
+        Box::new(CreateImageCommand { edit: edit.clone() }),
     )
 }
 
@@ -524,7 +528,11 @@ pub fn reorder_commands(
     to: usize,
 ) -> (Box<dyn Command>, Box<dyn Command>) {
     (
-        Box::new(ReorderObjectCommand { page, from: to, to: from }),
+        Box::new(ReorderObjectCommand {
+            page,
+            from: to,
+            to: from,
+        }),
         Box::new(ReorderObjectCommand { page, from, to }),
     )
 }
@@ -543,7 +551,7 @@ impl Command for RotatePageCommand {
 
     fn execute(&self) -> Result<Box<dyn Command>> {
         let document = current_document()?;
-        set_page_rotation(&document, self.index, self.to)?;
+        set_page_rotation(document, self.index, self.to)?;
         Ok(Box::new(RotatePageCommand {
             index: self.index,
             from: self.to,
@@ -568,7 +576,7 @@ impl Command for DeletePageCommand {
 
     fn execute(&self) -> Result<Box<dyn Command>> {
         let document = current_document()?;
-        let data = delete_page(&document, self.index)?;
+        let data = delete_page(document, self.index)?;
         Ok(Box::new(InsertPageCommand {
             index: self.index,
             data,
@@ -593,7 +601,7 @@ impl Command for InsertPageCommand {
 
     fn execute(&self) -> Result<Box<dyn Command>> {
         let document = current_document()?;
-        insert_page(&document, &self.data, self.index)?;
+        insert_page(document, &self.data, self.index)?;
         Ok(Box::new(DeletePageCommand { index: self.index }))
     }
 
@@ -615,7 +623,7 @@ impl Command for MovePageCommand {
 
     fn execute(&self) -> Result<Box<dyn Command>> {
         let document = current_document()?;
-        reorder_pages(&document, &self.order)?;
+        reorder_pages(document, &self.order)?;
         Ok(Box::new(MovePageCommand {
             order: self.inverse.clone(),
             inverse: self.order.clone(),
@@ -627,9 +635,17 @@ impl Command for MovePageCommand {
     }
 }
 
-pub fn rotate_page_commands(index: usize, from: i32, to: i32) -> (Box<dyn Command>, Box<dyn Command>) {
+pub fn rotate_page_commands(
+    index: usize,
+    from: i32,
+    to: i32,
+) -> (Box<dyn Command>, Box<dyn Command>) {
     (
-        Box::new(RotatePageCommand { index, from: to, to: from }),
+        Box::new(RotatePageCommand {
+            index,
+            from: to,
+            to: from,
+        }),
         Box::new(RotatePageCommand { index, from, to }),
     )
 }
@@ -673,8 +689,8 @@ impl Command for DeletePagesCommand {
     fn execute(&self) -> Result<Box<dyn Command>> {
         let document = current_document()?;
         let indices: Vec<usize> = (self.index..self.index + self.count).collect();
-        let data = export_pages(&document, &indices)?;
-        delete_pages(&document, self.index, self.count)?;
+        let data = export_pages(document, &indices)?;
+        delete_pages(document, self.index, self.count)?;
         Ok(Box::new(InsertPagesCommand {
             index: self.index,
             data,
@@ -703,7 +719,7 @@ impl Command for InsertPagesCommand {
 
     fn execute(&self) -> Result<Box<dyn Command>> {
         let document = current_document()?;
-        insert_pages_from_bytes(&document, &self.data, self.index, self.count)?;
+        insert_pages_from_bytes(document, &self.data, self.index, self.count)?;
         Ok(Box::new(DeletePagesCommand {
             index: self.index,
             count: self.count,
@@ -731,7 +747,7 @@ impl Command for InsertBlankPageCommand {
 
     fn execute(&self) -> Result<Box<dyn Command>> {
         let document = current_document()?;
-        insert_blank_page(&document, self.index, self.width, self.height)?;
+        insert_blank_page(document, self.index, self.width, self.height)?;
         Ok(Box::new(DeletePagesCommand {
             index: self.index,
             count: 1,
@@ -765,11 +781,7 @@ pub fn insert_pages_commands(
 ) -> (Box<dyn Command>, Box<dyn Command>) {
     (
         Box::new(DeletePagesCommand { index, count }),
-        Box::new(InsertPagesCommand {
-            index,
-            data,
-            count,
-        }),
+        Box::new(InsertPagesCommand { index, data, count }),
     )
 }
 
@@ -869,8 +881,8 @@ mod tests {
     #[test]
     fn page_insert_undo_redo_restores_page_count() {
         let runtime = PdfiumRuntime::init();
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/smoke.pdf");
+        let fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/smoke.pdf");
         let document = runtime.open_document(&fixture).expect("open fixture");
         let baseline = document.page_count();
 
@@ -899,8 +911,8 @@ mod tests {
     #[test]
     fn markup_undo_redo_replay_keeps_annotation_count_symmetric() {
         let runtime = PdfiumRuntime::init();
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/smoke.pdf");
+        let fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/smoke.pdf");
         let document = runtime.open_document(&fixture).expect("open fixture");
         let edit = markup_edit();
         let baseline = arc_pdf_comment::annotation_snapshots(&document).len();
@@ -913,23 +925,38 @@ mod tests {
             )
         })
         .expect("create markup");
-        assert_eq!(arc_pdf_comment::annotation_snapshots(&document).len(), baseline + 1);
+        assert_eq!(
+            arc_pdf_comment::annotation_snapshots(&document).len(),
+            baseline + 1
+        );
         let (undo, redo) = markup_commands(&edit, created);
 
         with_current_document(&document, || {
             let replay = undo.execute().expect("undo removes markup");
-            assert_eq!(arc_pdf_comment::annotation_snapshots(&document).len(), baseline);
+            assert_eq!(
+                arc_pdf_comment::annotation_snapshots(&document).len(),
+                baseline
+            );
             replay.execute().expect("redo recreates markup");
         });
-        assert_eq!(arc_pdf_comment::annotation_snapshots(&document).len(), baseline + 1);
+        assert_eq!(
+            arc_pdf_comment::annotation_snapshots(&document).len(),
+            baseline + 1
+        );
 
         // The redo replay captured a fresh index; undoing it must work too.
         with_current_document(&document, || {
             let replay = undo.execute().expect("undo after redo");
-            assert_eq!(arc_pdf_comment::annotation_snapshots(&document).len(), baseline);
+            assert_eq!(
+                arc_pdf_comment::annotation_snapshots(&document).len(),
+                baseline
+            );
             drop(replay);
             drop(redo);
         });
-        assert_eq!(arc_pdf_comment::annotation_snapshots(&document).len(), baseline);
+        assert_eq!(
+            arc_pdf_comment::annotation_snapshots(&document).len(),
+            baseline
+        );
     }
 }

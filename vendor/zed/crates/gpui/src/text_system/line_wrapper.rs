@@ -558,9 +558,12 @@ impl LineWrapper {
         }
         // Letters and digits of alphabetic scripts (below the CJK blocks).
         fn wordish(c: char) -> bool {
-            hangul(c) || (c.is_alphanumeric() && (c as u32) < 0x2E80) || matches!(c, '.' | '_' | '-' | '\'')
+            hangul(c)
+                || (c.is_alphanumeric() && (c as u32) < 0x2E80)
+                || matches!(c, '.' | '_' | '-' | '\'')
         }
-        let (Some(prev), Some(next)) = (text[..ix].chars().next_back(), text[ix..].chars().next()) else {
+        let (Some(prev), Some(next)) = (text[..ix].chars().next_back(), text[ix..].chars().next())
+        else {
             return false;
         };
         (hangul(prev) || hangul(next)) && wordish(prev) && wordish(next)
@@ -1133,14 +1136,22 @@ mod tests {
     #[test]
     fn test_break_indices_quiet_md() {
         let breaks = |text: &str| -> Vec<usize> {
-            LineWrapper::break_indices(text).filter(|&ix| ix > 0 && ix < text.len()).collect()
+            LineWrapper::break_indices(text)
+                .filter(|&ix| ix > 0 && ix < text.len())
+                .collect()
         };
-        assert_eq!(breaks("한국어 문서를 편집합니다"), ["한국어 ".len(), "한국어 문서를 ".len()]);
+        assert_eq!(
+            breaks("한국어 문서를 편집합니다"),
+            ["한국어 ".len(), "한국어 문서를 ".len()]
+        );
         assert_eq!(breaks("Quiet.md를 써요"), ["Quiet.md를 ".len()]);
         assert_eq!(breaks("ㅋㅋㅋ 좋아요"), ["ㅋㅋㅋ ".len()]);
         assert_eq!(breaks("你好世界"), [3, 6, 9]);
         assert_eq!(breaks("中文。한국어"), [3, "中文。".len()]);
-        assert_eq!(breaks("（注意）你好！"), ["（注".len(), "（注意）".len(), "（注意）你".len()]);
+        assert_eq!(
+            breaks("（注意）你好！"),
+            ["（注".len(), "（注意）".len(), "（注意）你".len()]
+        );
         assert_eq!(breaks("تحديث البرنامج"), ["تحديث ".len()]);
         assert_eq!(breaks("שלום עולם"), ["שלום ".len()]);
     }

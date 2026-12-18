@@ -23,10 +23,16 @@ fn main() {
             &std::fs::read_to_string(&manifest_path).expect("read PDFium artifact manifest"),
         )
         .expect("parse PDFium artifact manifest");
-        let recorded = data.get("artifacts").and_then(|a| a.get("lib"))
-            .and_then(|v| v.as_str()).unwrap_or("artifacts/pdfium/<target>/libpdfium.a");
+        let recorded = data
+            .get("artifacts")
+            .and_then(|a| a.get("lib"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("artifacts/pdfium/<target>/libpdfium.a");
         std::path::Path::new(recorded)
-            .file_name().and_then(|n| n.to_str()).unwrap_or("libpdfium.a").to_string()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("libpdfium.a")
+            .to_string()
     } else {
         "libpdfium.a".to_string()
     };
@@ -34,7 +40,12 @@ fn main() {
         .strip_prefix("lib")
         .and_then(|s| s.strip_suffix(".a"))
         .map(str::to_string)
-        .unwrap_or_else(|| lib_name.strip_suffix(".lib").unwrap_or(&lib_name).to_string());
+        .unwrap_or_else(|| {
+            lib_name
+                .strip_suffix(".lib")
+                .unwrap_or(&lib_name)
+                .to_string()
+        });
     let lib_path = artifact_dir.join(&lib_name);
 
     if !lib_path.exists() || !include_dir.exists() || !manifest_path.exists() {

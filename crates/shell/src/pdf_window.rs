@@ -6,8 +6,8 @@
 mod annotation_panel;
 mod history;
 mod image_edit;
-mod signature;
 mod inspector_panel;
+mod signature;
 mod text_format_panel;
 mod tools;
 mod vector_edit;
@@ -22,8 +22,7 @@ use arc_pdf_model::{
 
 use crate::style::{
     floating_panel, floating_panel_header, floating_panel_hint, floating_panel_value, menu_surface,
-    small_shadow,
-    toolbar_icon_button, toolbar_toggle_button, TitleBarExt, HEADER_CONTENT_INSET,
+    small_shadow, toolbar_icon_button, toolbar_toggle_button, TitleBarExt, HEADER_CONTENT_INSET,
     PDF_AI_SVG, PDF_CHEVRON_SVG, PDF_EDIT_SVG, PDF_FILLSIGN_SVG, PDF_HOME_SVG, PDF_MARKUP_SVG,
     PDF_PAGES_SVG, PDF_SHARE_SVG, PDF_SIDEBAR_SVG, PDF_TOOLS_SVG, TOOLBAR_HEIGHT, TRAFFIC_LIGHTS_W,
 };
@@ -62,7 +61,11 @@ const PAGES_TOOLBAR_CLEAR_BG: Hsla = hsla(0., 0., 0., 0.);
 // PagesViewController.view.layer.backgroundColor = ThemeColor.primaryColor.
 // Shared by the grid and the titlebar so pages mode reads as one surface.
 fn pages_background(dark: bool) -> Rgba {
-    if dark { rgb(0x1C1C1E) } else { rgb(0xF7F7F7) }
+    if dark {
+        rgb(0x1C1C1E)
+    } else {
+        rgb(0xF7F7F7)
+    }
 }
 
 const PAGES_INSERT_SVG: &[u8] = include_bytes!("../../../assets/svg/pages_insert.svg");
@@ -90,7 +93,6 @@ const ANNOT_BORDER_SVG: &[u8] = include_bytes!("../../../assets/svg/panel_border
 const ANNOT_FILL_SVG: &[u8] = include_bytes!("../../../assets/svg/panel_fill.svg");
 const ANNOT_THICKNESS_SVG: &[u8] = include_bytes!("../../../assets/svg/shape_thickness.svg");
 const ANNOT_DELETE_SVG: &[u8] = include_bytes!("../../../assets/svg/markup_delete.svg");
-
 
 const PAGES_ASPECT: f32 = 1.414;
 const PAGES_FLIGHT_DURATION: Duration = Duration::from_millis(300);
@@ -220,12 +222,12 @@ impl BookmarkCornerState {
         let now = Instant::now();
         let target = if visible { 1. } else { 0. };
         if target > self.alpha {
-            let step = now.duration_since(self.alpha_at).as_secs_f32()
-                / BOOKMARK_FADE_IN.as_secs_f32();
+            let step =
+                now.duration_since(self.alpha_at).as_secs_f32() / BOOKMARK_FADE_IN.as_secs_f32();
             self.alpha = (self.alpha + step).min(1.);
         } else if target < self.alpha {
-            let step = now.duration_since(self.alpha_at).as_secs_f32()
-                / BOOKMARK_FADE_OUT.as_secs_f32();
+            let step =
+                now.duration_since(self.alpha_at).as_secs_f32() / BOOKMARK_FADE_OUT.as_secs_f32();
             self.alpha = (self.alpha - step).max(0.);
         }
         self.alpha_at = now;
@@ -236,26 +238,28 @@ impl BookmarkCornerState {
     }
 }
 
+use self::annotation_panel::AnnotationPanelState;
+use self::text_format_panel::TextFormatState;
+use crate::chrome::observe_frame;
 use crate::edit_toolbar::{EditTool, EditToolSelected, EditToolbar};
 use crate::fillsign_toolbar::{FillSignToolSelected, FillSignToolbar};
+use crate::i18n::tr;
 use crate::markup_toolbar::{
     MarkupColorChanged, MarkupOpacityChanged, MarkupShapeChanged, MarkupStampSelected,
     MarkupStrokeChanged, MarkupTool, MarkupToolSelected, MarkupToolbar,
 };
-use crate::text_markup_panel::{LookupRequested, MarkupRequested, TextMarkupPanel, TranslateRequested};
-use crate::chrome::observe_frame;
+use crate::text_markup_panel::{
+    LookupRequested, MarkupRequested, TextMarkupPanel, TranslateRequested,
+};
+use crate::tooltip::{TipExt, TipSide};
 use crate::window_state::WindowFrameKey;
-use arc_pdf_engine::{ObjectMatrix, PageElementKind, ParagraphSnapshot};
-use arc_pdf_navigation::{NavigationPanel, NavigationPanelChanged, NavigationPanelState};
 use arc_pdf_canvas::{
     AnnotationEdited, AnnotationPanelRequested, AnnotationSelected, EditActionRequested, EditPhase,
     FillSignActionRequested, InkDragCommitted, PageFlightSource, PageIndicatorRequested,
     PageResourcesReleased, PdfView, SelectionChanged, SelectionCommitted, ToolKind, WorkMode,
 };
-use crate::i18n::tr;
-use self::annotation_panel::AnnotationPanelState;
-use self::text_format_panel::TextFormatState;
-use crate::tooltip::{TipExt, TipSide};
+use arc_pdf_engine::{ObjectMatrix, PageElementKind, ParagraphSnapshot};
+use arc_pdf_navigation::{NavigationPanel, NavigationPanelChanged, NavigationPanelState};
 use arc_pdf_worker::PdfiumActor;
 use gpui::prelude::*;
 use gpui::*;
@@ -285,8 +289,6 @@ actions!(
         MarkupNote,
     ]
 );
-
-
 
 /// Mirrors macOS `PDFSidebarMode` (PDFSidebarPanelController.swift:14-17).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -690,23 +692,21 @@ impl PdfWindow {
         self.bookmark_page = page;
         let actor = self.actor.clone();
         Self::spawn_actor_op(cx, actor.user_bookmarks(), move |window, result, cx| {
-            let marked = result.ok().and_then(|result| result.ok()).is_some_and(|bookmarks| {
-                bookmarks
-                    .iter()
-                    .any(|item| item.page.is_some_and(|id| id.0 as usize == page))
-            });
+            let marked = result
+                .ok()
+                .and_then(|result| result.ok())
+                .is_some_and(|bookmarks| {
+                    bookmarks
+                        .iter()
+                        .any(|item| item.page.is_some_and(|id| id.0 as usize == page))
+                });
             window.page_bookmarked = marked;
             cx.notify();
         });
     }
 
     /// PageView bookmark corner tap: add or remove the current page bookmark.
-    fn toggle_bookmark(
-        &mut self,
-        _: &ClickEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn toggle_bookmark(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let page = self.reader.read(cx).current_page();
         let title = format!("Page {}", page + 1);
         let top_y = self
@@ -753,7 +753,9 @@ impl PdfWindow {
             let handle = window.window_handle();
             let weak = weak.clone();
             app.spawn(async move |app| {
-                let Some(this) = weak.upgrade() else { return; };
+                let Some(this) = weak.upgrade() else {
+                    return;
+                };
                 let actor = this.read_with(app, |this, _| this.actor.clone());
                 let Ok(Ok(dirty)) = actor.is_dirty().await else {
                     // Actor unavailable — nothing left to save; let it close.
@@ -780,17 +782,19 @@ impl PdfWindow {
         });
     }
 
-
     pub fn new(path: PathBuf, cx: &mut Context<Self>) -> Self {
         let (sidebar_open, sidebar_width_pt) = crate::settings::pdf_sidebar();
         let actor = PdfiumActor::spawn(cx, cx.background_executor());
         let navigation = cx.new(|cx| NavigationPanelState::new(actor.clone(), cx));
-        cx.subscribe(&navigation, |this, _, event: &NavigationPanelChanged, cx| {
-            this.bookmark_tab_selected = event.0 == NavigationPanel::Bookmark;
-            cx.notify();
-        })
+        cx.subscribe(
+            &navigation,
+            |this, _, event: &NavigationPanelChanged, cx| {
+                this.bookmark_tab_selected = event.0 == NavigationPanel::Bookmark;
+                cx.notify();
+            },
+        )
         .detach();
-        let ai_panel = cx.new(|cx| crate::ai_panel::AiPanel::new(cx));
+        let ai_panel = cx.new(crate::ai_panel::AiPanel::new);
         let reader = cx.new(|cx| PdfView::new(actor.clone(), cx));
         cx.subscribe(&reader, |this, _, event: &PageIndicatorRequested, cx| {
             this.page_indicator_page = event.0;
@@ -806,12 +810,13 @@ impl PdfWindow {
             cx.notify();
         })
         .detach();
-        cx.subscribe(&reader, |this, _, event: &AnnotationPanelRequested, cx| {
-            match event.annotation.clone() {
+        cx.subscribe(
+            &reader,
+            |this, _, event: &AnnotationPanelRequested, cx| match event.annotation.clone() {
                 Some(snapshot) => this.open_annotation_panel(snapshot, event.bounds, cx),
                 None => this.close_annotation_panel(cx),
-            }
-        })
+            },
+        )
         .detach();
         cx.subscribe(&reader, |this, _, _: &AnnotationEdited, cx| {
             this.refresh_history_status(cx);
@@ -824,7 +829,13 @@ impl PdfWindow {
         // Read-mode ink drag: commit the translation on the actor, then
         // reload annotation layers (ink edits don't advance content generation).
         cx.subscribe(&reader, |this, _, event: &InkDragCommitted, cx| {
-            log::info!("[InkDrag] window got InkDragCommitted page={:?} index={} dx={:.2} dy={:.2}", event.page, event.index, event.dx, event.dy);
+            log::info!(
+                "[InkDrag] window got InkDragCommitted page={:?} index={} dx={:.2} dy={:.2}",
+                event.page,
+                event.index,
+                event.dx,
+                event.dy
+            );
             let actor = this.actor.clone();
             let weak = cx.entity().downgrade();
             let reader = this.reader.downgrade();
@@ -834,7 +845,10 @@ impl PdfWindow {
             let dy = event.dy;
             cx.spawn(async move |_, cx| {
                 let moved = actor.move_ink_annotation(page, index, dx, dy).await;
-                log::info!("[InkDrag] window actor.move result={:?}", moved.as_ref().map(|r| r.as_ref().map(|b| *b)));
+                log::info!(
+                    "[InkDrag] window actor.move result={:?}",
+                    moved.as_ref().map(|r| r.as_ref().map(|b| *b))
+                );
                 if matches!(moved, Ok(Ok(true))) {
                     if let (Some(this), Some(reader)) = (weak.upgrade(), reader.upgrade()) {
                         // The vector layer already moved in place during the
@@ -973,12 +987,15 @@ impl PdfWindow {
         let markup_toolbar = cx.new(|_| MarkupToolbar::new());
         let edit_toolbar = cx.new(|_| EditToolbar::new());
         let fillsign_toolbar = cx.new(|_| FillSignToolbar::new());
-        cx.subscribe(&fillsign_toolbar, |this, _, event: &FillSignToolSelected, cx| {
-            this.switch_tool(WorkMode::FillSign, event.0.view_tool(), cx);
-            // Swift shows the signature library when Signature is selected.
-            this.signature_popover_open = event.0 == crate::FillSignTool::Signature;
-            cx.notify();
-        })
+        cx.subscribe(
+            &fillsign_toolbar,
+            |this, _, event: &FillSignToolSelected, cx| {
+                this.switch_tool(WorkMode::FillSign, event.0.view_tool(), cx);
+                // Swift shows the signature library when Signature is selected.
+                this.signature_popover_open = event.0 == crate::FillSignTool::Signature;
+                cx.notify();
+            },
+        )
         .detach();
         cx.subscribe(&reader, |this, _, event: &FillSignActionRequested, cx| {
             this.on_fillsign_action(event, cx);
@@ -1011,8 +1028,7 @@ impl PdfWindow {
             // `SelectionChanged` also fires during a drag: keep the anchor up
             // to date but do not reveal the panel until mouse up commits it.
             if event.selection.is_none() {
-                this.markup_panel
-                    .update(cx, |panel, cx| panel.dismiss(cx));
+                this.markup_panel.update(cx, |panel, cx| panel.dismiss(cx));
             } else {
                 this.markup_panel.update(cx, |panel, cx| {
                     panel.update_selection(event.selection.clone(), event.bounds, cx);
@@ -1033,56 +1049,79 @@ impl PdfWindow {
                     reader.create_markup(&event.selection, style, cx)
                 });
                 this.refresh_history_status(cx);
-                this.reader.update(cx, |reader, cx| reader.clear_selection(cx));
+                this.reader
+                    .update(cx, |reader, cx| reader.clear_selection(cx));
                 return;
             }
             this.markup_panel.update(cx, |panel, cx| panel.commit(cx));
         })
         .detach();
-        cx.subscribe(&markup_toolbar, |this, _, event: &MarkupToolSelected, cx| {
-            this.on_markup_tool_selected(event.0, cx);
-        })
+        cx.subscribe(
+            &markup_toolbar,
+            |this, _, event: &MarkupToolSelected, cx| {
+                this.on_markup_tool_selected(event.0, cx);
+            },
+        )
         .detach();
-        cx.subscribe(&markup_toolbar, |this, _, event: &MarkupOpacityChanged, cx| {
-            this.markup_opacity = event.0;
-            cx.notify();
-        })
+        cx.subscribe(
+            &markup_toolbar,
+            |this, _, event: &MarkupOpacityChanged, cx| {
+                this.markup_opacity = event.0;
+                cx.notify();
+            },
+        )
         .detach();
-        cx.subscribe(&markup_toolbar, |this, _, event: &MarkupColorChanged, cx| {
-            if let Some(style) = this.markup_style.as_mut() {
-                style.color = event.0;
-            }
-            let cursor = this.markup_style.map(|style| style.subtype);
-            this.reader.update(cx, |reader, cx| {
-                reader.set_markup_cursor(cursor, event.0, cx)
-            });
-            cx.notify();
-        })
+        cx.subscribe(
+            &markup_toolbar,
+            |this, _, event: &MarkupColorChanged, cx| {
+                if let Some(style) = this.markup_style.as_mut() {
+                    style.color = event.0;
+                }
+                let cursor = this.markup_style.map(|style| style.subtype);
+                this.reader.update(cx, |reader, cx| {
+                    reader.set_markup_cursor(cursor, event.0, cx)
+                });
+                cx.notify();
+            },
+        )
         .detach();
-        cx.subscribe(&markup_toolbar, |this, _, event: &MarkupStrokeChanged, cx| {
-            // macOS stroke delegate: pen/highlighter colour, opacity, width.
-            let color = event.color;
-            let alpha = if event.highlighter { 0.5 } else { event.opacity };
-            this.reader.update(cx, |reader, cx| {
-                reader.set_draw_style(color, alpha, event.line_width, cx);
-            });
-            cx.notify();
-        })
+        cx.subscribe(
+            &markup_toolbar,
+            |this, _, event: &MarkupStrokeChanged, cx| {
+                // macOS stroke delegate: pen/highlighter colour, opacity, width.
+                let color = event.color;
+                let alpha = if event.highlighter {
+                    0.5
+                } else {
+                    event.opacity
+                };
+                this.reader.update(cx, |reader, cx| {
+                    reader.set_draw_style(color, alpha, event.line_width, cx);
+                });
+                cx.notify();
+            },
+        )
         .detach();
-        cx.subscribe(&markup_toolbar, |this, _, event: &MarkupShapeChanged, cx| {
-            // macOS shape delegate: border colour + line width (fill colour is
-            // stored on the toolbar until shape fill persistence is wired).
-            this.reader.update(cx, |reader, cx| {
-                reader.set_draw_style(event.color, 1.0, event.line_width, cx);
-            });
-            let _ = event.fill;
-            cx.notify();
-        })
+        cx.subscribe(
+            &markup_toolbar,
+            |this, _, event: &MarkupShapeChanged, cx| {
+                // macOS shape delegate: border colour + line width (fill colour is
+                // stored on the toolbar until shape fill persistence is wired).
+                this.reader.update(cx, |reader, cx| {
+                    reader.set_draw_style(event.color, 1.0, event.line_width, cx);
+                });
+                let _ = event.fill;
+                cx.notify();
+            },
+        )
         .detach();
-        cx.subscribe(&markup_toolbar, |this, _, event: &MarkupStampSelected, cx| {
-            this.reader
-                .update(cx, |reader, cx| reader.set_stamp_text(event.0.clone(), cx));
-        })
+        cx.subscribe(
+            &markup_toolbar,
+            |this, _, event: &MarkupStampSelected, cx| {
+                this.reader
+                    .update(cx, |reader, cx| reader.set_stamp_text(event.0.clone(), cx));
+            },
+        )
         .detach();
         cx.subscribe(&markup_panel, |this, _, event: &MarkupRequested, cx| {
             this.reader.update(cx, |reader, cx| {
@@ -1107,17 +1146,22 @@ impl PdfWindow {
             crate::platform::native_translate(&event.text);
         })
         .detach();
-        cx.subscribe(&ai_panel, |this, _, event: &crate::ai_panel::AiPanelEvent, cx| {
-            match event {
-                crate::ai_panel::AiPanelEvent::GoToPage(page) => {
-                    this.reader.update(cx, |reader, cx| reader.go_to_page(page.saturating_sub(1), cx));
+        cx.subscribe(
+            &ai_panel,
+            |this, _, event: &crate::ai_panel::AiPanelEvent, cx| {
+                match event {
+                    crate::ai_panel::AiPanelEvent::GoToPage(page) => {
+                        this.reader.update(cx, |reader, cx| {
+                            reader.go_to_page(page.saturating_sub(1), cx)
+                        });
+                    }
+                    crate::ai_panel::AiPanelEvent::InsertOutline { .. } => {
+                        // Outline insertion requires creating bookmarks via the actor;
+                        // the panel emits this after user confirmation.
+                    }
                 }
-                crate::ai_panel::AiPanelEvent::InsertOutline { .. } => {
-                    // Outline insertion requires creating bookmarks via the actor;
-                    // the panel emits this after user confirmation.
-                }
-            }
-        })
+            },
+        )
         .detach();
         reader.update(cx, |reader, cx| reader.observe_navigation(&navigation, cx));
         navigation.update(cx, |nav, cx| nav.observe_pdf_view(&reader, cx));
@@ -1180,7 +1224,11 @@ impl PdfWindow {
             pages_drag: None,
             tools_popover_open: false,
             watermark: WatermarkWorkspaceState::new(cx),
-            sidebar_width: if sidebar_open { px(sidebar_width_pt) } else { px(0.) },
+            sidebar_width: if sidebar_open {
+                px(sidebar_width_pt)
+            } else {
+                px(0.)
+            },
             inspector_width: px(crate::settings::pdf_inspector_width()),
             sidebar_drag: None,
             pending_split_width: None,
@@ -1282,7 +1330,10 @@ impl PdfWindow {
                             window.text_session_id = None;
                             if let Some(reader) = reader.upgrade() {
                                 cx.update_entity(&reader, |view, cx| {
-                                    view.set_content_generation(report.snapshot.content_generation, cx);
+                                    view.set_content_generation(
+                                        report.snapshot.content_generation,
+                                        cx,
+                                    );
                                 });
                             }
                             SaveStatus::Saved(report.outcome.committed_sessions)
@@ -1305,7 +1356,6 @@ impl PdfWindow {
         })
         .detach();
     }
-
 
     fn on_save_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.pages_view_active {
@@ -1354,7 +1404,12 @@ impl PdfWindow {
                 }
                 _ => {}
             }
-            if let Some(ch) = event.keystroke.key_char.as_ref().and_then(|s| s.chars().next()) {
+            if let Some(ch) = event
+                .keystroke
+                .key_char
+                .as_ref()
+                .and_then(|s| s.chars().next())
+            {
                 if !event.keystroke.modifiers.modified() {
                     if let Some(panel) = self.annotation_panel.as_mut() {
                         panel.note_draft.push(ch);
@@ -1379,7 +1434,6 @@ impl PdfWindow {
                             .max(draft.text.chars().count() as f32 * rect.size.height * 0.55);
                     }
                     let edit = arc_pdf_model::FillSignEdit {
-
                         page: draft.page,
                         tool: draft.tool,
                         rect,
@@ -1433,7 +1487,12 @@ impl PdfWindow {
                 }
                 _ => {}
             }
-            if let Some(ch) = event.keystroke.key_char.as_ref().and_then(|s| s.chars().next()) {
+            if let Some(ch) = event
+                .keystroke
+                .key_char
+                .as_ref()
+                .and_then(|s| s.chars().next())
+            {
                 if !event.keystroke.modifiers.modified() {
                     if let Some(field) = self.active_form_field.as_mut() {
                         field.value.push(ch);
@@ -1460,10 +1519,13 @@ impl PdfWindow {
                 }
                 _ => {}
             }
-            if event.keystroke.key_char.is_some()
-                && !event.keystroke.modifiers.modified()
-            {
-                if let Some(ch) = event.keystroke.key_char.as_ref().and_then(|s| s.chars().next()) {
+            if event.keystroke.key_char.is_some() && !event.keystroke.modifiers.modified() {
+                if let Some(ch) = event
+                    .keystroke
+                    .key_char
+                    .as_ref()
+                    .and_then(|s| s.chars().next())
+                {
                     self.link_url.push(ch);
                     cx.notify();
                 }
@@ -1502,7 +1564,7 @@ impl PdfWindow {
     }
 
     /// Cancel the active draft without committing, then return to read mode.
-    pub     fn cancel_tool(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn cancel_tool(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.close_annotation_panel(cx);
         if self.tools_popover_open {
             self.close_tools_popover(cx);
@@ -1545,7 +1607,9 @@ impl PdfWindow {
             .detach();
         }
         self.text_session = None;
-        let ended = self.reader.update(cx, |reader, _| reader.end_tool_session());
+        let ended = self
+            .reader
+            .update(cx, |reader, _| reader.end_tool_session());
         if let Some((id, _command)) = ended {
             let actor = self.actor.clone();
             cx.spawn(async move |_, _| {
@@ -1581,7 +1645,8 @@ impl PdfWindow {
         let actor = self.actor.clone();
         let this = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
-            let Ok(Ok(before)) = actor.extract_text(arc_pdf_model::PageId(page as u32)).await else {
+            let Ok(Ok(before)) = actor.extract_text(arc_pdf_model::PageId(page as u32)).await
+            else {
                 return;
             };
             if let Some(this) = this.upgrade() {
@@ -1595,7 +1660,11 @@ impl PdfWindow {
 
     /// Install a text session from an already fetched model. Used both by the
     /// existing-paragraph path and by the empty `TextCreateSession` path.
-    fn begin_text_edit_with_model(&mut self, before: arc_pdf_model::TextModel, cx: &mut Context<Self>) {
+    fn begin_text_edit_with_model(
+        &mut self,
+        before: arc_pdf_model::TextModel,
+        cx: &mut Context<Self>,
+    ) {
         if self.text_session.is_some() || self.text_session_id.is_some() {
             return;
         }
@@ -1763,9 +1832,9 @@ impl PdfWindow {
         }
     }
 
-    /// Send one `before`→`after` step to the actor: write-back + `GenerateContent`
-    /// + register one undo action, then adopt the new generation so stale tiles
-    /// drop and the region repaints (macOS reflow/commit per keystroke).
+    /// Send one `before`→`after` step to the actor: write back, run
+    /// `GenerateContent` and register one undo action, then adopt the new
+    /// generation so stale tiles drop and the region repaints.
     fn push_text_preview(&mut self, before: arc_pdf_model::TextModel, cx: &mut Context<Self>) {
         let Some(session) = self.text_session.as_ref() else {
             return;
@@ -1834,7 +1903,6 @@ impl PdfWindow {
         }
     }
 
-
     /// End the active text-edit session. Every keystroke already applied its
     /// change and registered one undo action, so leaving edit mode only closes
     /// the actor session and clears the caret chrome (macOS commit boundary).
@@ -1899,8 +1967,7 @@ impl PdfWindow {
             self.active_form_field = None;
             self.actor.reset_form_focus();
         }
-        let (receipt, sessions) =
-            reader.update(cx, |reader, _| reader.switch_tool(mode, tool));
+        let (receipt, sessions) = reader.update(cx, |reader, _| reader.switch_tool(mode, tool));
         if receipt.dismiss_panel || receipt.clear_selection {
             reader.update(cx, |reader, cx| reader.clear_selection(cx));
             self.markup_panel.update(cx, |panel, cx| {
@@ -1995,8 +2062,9 @@ impl PdfWindow {
             MarkupTool::Hand => ToolKind::Hand,
             MarkupTool::StickyNote => ToolKind::StickyNote,
             MarkupTool::Pen => {
-                self.reader
-                    .update(cx, |reader, cx| reader.set_draw_style((0.0, 0.0, 0.0), 1.0, 2.0, cx));
+                self.reader.update(cx, |reader, cx| {
+                    reader.set_draw_style((0.0, 0.0, 0.0), 1.0, 2.0, cx)
+                });
                 ToolKind::InkPen
             }
             MarkupTool::Highlighter => {
@@ -2005,12 +2073,10 @@ impl PdfWindow {
                 });
                 ToolKind::InkHighlighter
             }
-            MarkupTool::Rectangle
-            | MarkupTool::Circle
-            | MarkupTool::Line
-            | MarkupTool::Arrow => {
-                self.reader
-                    .update(cx, |reader, cx| reader.set_draw_style((0.9, 0.2, 0.2), 1.0, 2.0, cx));
+            MarkupTool::Rectangle | MarkupTool::Circle | MarkupTool::Line | MarkupTool::Arrow => {
+                self.reader.update(cx, |reader, cx| {
+                    reader.set_draw_style((0.9, 0.2, 0.2), 1.0, 2.0, cx)
+                });
                 match tool {
                     MarkupTool::Rectangle => ToolKind::Rectangle,
                     MarkupTool::Circle => ToolKind::Circle,
@@ -2035,7 +2101,8 @@ impl PdfWindow {
             MarkupSubtype::Strikeout => MarkupTool::Strikeout,
             MarkupSubtype::Squiggly => MarkupTool::Squiggly,
         };
-        self.markup_toolbar.update(cx, |toolbar, cx| toolbar.select(tool, cx));
+        self.markup_toolbar
+            .update(cx, |toolbar, cx| toolbar.select(tool, cx));
     }
 
     /// Swift `exitPagesModeIfNeeded`: Tools and every work-mode toggle leave
@@ -2113,10 +2180,7 @@ impl PdfWindow {
                     + row as f32 * (item_height.as_f32() + PAGES_GAP.as_f32())
                     - scroll_y.as_f32()),
             ),
-            size: size(
-                item_width,
-                px(item_width.as_f32() * PAGES_ASPECT),
-            ),
+            size: size(item_width, px(item_width.as_f32() * PAGES_ASPECT)),
         }
     }
 
@@ -2132,12 +2196,8 @@ impl PdfWindow {
         let stride = (item_height + PAGES_GAP).as_f32();
         let top = (-self.pages_scroll_handle.offset().y.as_f32()).max(0.0);
         let bottom = top + self.pages_viewport_height.as_f32().max(0.0);
-        let first_row = ((top - PAGES_INSET_Y.as_f32()) / stride)
-            .floor()
-            .max(0.0) as usize;
-        let last_row = ((bottom - PAGES_INSET_Y.as_f32()) / stride)
-            .ceil()
-            .max(0.0) as usize;
+        let first_row = ((top - PAGES_INSET_Y.as_f32()) / stride).floor().max(0.0) as usize;
+        let last_row = ((bottom - PAGES_INSET_Y.as_f32()) / stride).ceil().max(0.0) as usize;
         let last_row = last_row.min(page_count.div_ceil(PAGES_COLUMNS).saturating_sub(1));
         let first = first_row * PAGES_COLUMNS;
         let last = ((last_row + 1) * PAGES_COLUMNS).min(page_count);
@@ -2213,25 +2273,20 @@ impl PdfWindow {
         let current = self.reader.read(cx).current_page().min(page_count - 1);
         let (_, item_height) = self.pages_grid_metrics();
         let row = current / PAGES_COLUMNS;
-        let row_top = PAGES_INSET_Y.as_f32()
-            + row as f32 * (item_height.as_f32() + PAGES_GAP.as_f32());
+        let row_top =
+            PAGES_INSET_Y.as_f32() + row as f32 * (item_height.as_f32() + PAGES_GAP.as_f32());
         // The toolbar floats above the collection view, exactly like macOS;
         // the collection still occupies the full workspace height.
         let viewport = self.pages_viewport_height.as_f32().max(1.0);
         let max_offset = (self.pages_content_height(page_count).as_f32() - viewport).max(0.0);
-        let offset =
-            (row_top + item_height.as_f32() * 0.5 - viewport * 0.5).clamp(0.0, max_offset);
+        let offset = (row_top + item_height.as_f32() * 0.5 - viewport * 0.5).clamp(0.0, max_offset);
         self.pages_scroll_handle
             .set_offset(point(px(0.), px(-offset)));
     }
 
     /// `PagesTransitionCoordinator.playShow/playDismiss`: the visible reader
     /// pages fly to/from their grid thumbnail frames while the grid fades.
-    fn begin_pages_transition(
-        &mut self,
-        kind: PagesTransitionKind,
-        cx: &mut Context<Self>,
-    ) {
+    fn begin_pages_transition(&mut self, kind: PagesTransitionKind, cx: &mut Context<Self>) {
         let (mut sources, visible_bounds) = {
             let reader = self.reader.read(cx);
             (
@@ -2310,8 +2365,7 @@ impl PdfWindow {
             if let Some(this) = weak.upgrade() {
                 cx.update_entity(&this, |this, cx| {
                     let dismissed = this.pages_transition.as_ref().is_some_and(|transition| {
-                        transition.token == token
-                            && transition.kind == PagesTransitionKind::Dismiss
+                        transition.token == token && transition.kind == PagesTransitionKind::Dismiss
                     });
                     if this
                         .pages_transition
@@ -2334,11 +2388,7 @@ impl PdfWindow {
         .detach();
     }
 
-    fn perform_pages_toolbar_action(
-        &mut self,
-        action: PagesToolbarAction,
-        cx: &mut Context<Self>,
-    ) {
+    fn perform_pages_toolbar_action(&mut self, action: PagesToolbarAction, cx: &mut Context<Self>) {
         self.pages_more_open = false;
         self.pages_error = None;
         match action {
@@ -2404,9 +2454,11 @@ impl PdfWindow {
             .items_center()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(enabled, |button| {
-                button.cursor_pointer().on_click(cx.listener(
-                    move |this, _, _, cx| this.perform_pages_toolbar_action(action, cx),
-                ))
+                button.cursor_pointer().on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.perform_pages_toolbar_action(action, cx)
+                    }),
+                )
             })
             .child(
                 div()
@@ -2504,42 +2556,42 @@ impl PdfWindow {
             px(6.),
         )
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .children(
-                PagesToolbarAction::COLLAPSIBLE[visible..]
-                    .iter()
-                    .copied()
-                    .map(|action| {
-                        let enabled = action.enabled(selected_count, has_clipboard);
-                        let label = tr(action.title_key()).into_owned();
-                        let text_color = if enabled { icon_color } else { muted };
-                        div()
-                            .id(ElementId::Name(
-                                format!("pages-toolbar-more-{}", action.id()).into(),
-                            ))
-                            .h(px(28.))
-                            .px(px(8.))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .rounded(px(4.))
-                            .text_size(px(12.))
-                            .text_color(text_color)
-                            .when(enabled, |row| {
-                                row.cursor_pointer()
-                                    .hover(|style| style.bg(PAGES_TOOLBAR_HOVER_BG))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.perform_pages_toolbar_action(action, cx);
-                                    }))
-                            })
-                            .child(
-                                svg()
-                                    .data(action.icon())
-                                    .size(PAGES_TOOLBAR_BUTTON_ICON)
-                                    .text_color(text_color),
-                            )
-                            .child(label)
-                    }),
-            )
+        .children(
+            PagesToolbarAction::COLLAPSIBLE[visible..]
+                .iter()
+                .copied()
+                .map(|action| {
+                    let enabled = action.enabled(selected_count, has_clipboard);
+                    let label = tr(action.title_key()).into_owned();
+                    let text_color = if enabled { icon_color } else { muted };
+                    div()
+                        .id(ElementId::Name(
+                            format!("pages-toolbar-more-{}", action.id()).into(),
+                        ))
+                        .h(px(28.))
+                        .px(px(8.))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .rounded(px(4.))
+                        .text_size(px(12.))
+                        .text_color(text_color)
+                        .when(enabled, |row| {
+                            row.cursor_pointer()
+                                .hover(|style| style.bg(PAGES_TOOLBAR_HOVER_BG))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.perform_pages_toolbar_action(action, cx);
+                                }))
+                        })
+                        .child(
+                            svg()
+                                .data(action.icon())
+                                .size(PAGES_TOOLBAR_BUTTON_ICON)
+                                .text_color(text_color),
+                        )
+                        .child(label)
+                }),
+        )
     }
 
     /// Mirrors `PagesToolbarController`: a centered 42pt tertiary pill over the
@@ -2747,9 +2799,7 @@ impl PdfWindow {
             cx,
             async move {
                 matches!(
-                    actor
-                        .insert_pages_from_bytes(data, anchor + 1, count)
-                        .await,
+                    actor.insert_pages_from_bytes(data, anchor + 1, count).await,
                     Ok(Ok(_))
                 )
             },
@@ -2963,7 +3013,8 @@ impl PdfWindow {
             return;
         }
         // Swift recreates the toolbar with Selection active on every entry.
-        self.fillsign_toolbar.update(cx, |toolbar, _| toolbar.reset_to_selection());
+        self.fillsign_toolbar
+            .update(cx, |toolbar, _| toolbar.reset_to_selection());
         let selected = self.fillsign_toolbar.read(cx).selected();
         self.switch_tool(WorkMode::FillSign, selected.view_tool(), cx);
     }
@@ -2992,7 +3043,6 @@ impl PdfWindow {
                     self.signature_popover_open = true;
                     cx.notify();
                 }
-
             }
             return;
         }
@@ -3019,7 +3069,6 @@ impl PdfWindow {
             arc_pdf_model::FillSignTool::Signature | arc_pdf_model::FillSignTool::Image => {
                 ((120.0, 36.0), 16.0)
             }
-
         };
         let centered = matches!(
             tool,
@@ -3027,7 +3076,11 @@ impl PdfWindow {
                 | arc_pdf_model::FillSignTool::Cross
                 | arc_pdf_model::FillSignTool::Stamp
         );
-        let origin_x = if centered { event.x - size.0 / 2.0 } else { event.x };
+        let origin_x = if centered {
+            event.x - size.0 / 2.0
+        } else {
+            event.x
+        };
         let origin_y = event.y - size.1 / 2.0;
         let text = match tool {
             arc_pdf_model::FillSignTool::Date => today_string(),
@@ -3096,8 +3149,12 @@ impl PdfWindow {
         .detach();
     }
 
-    fn begin_form_field(&mut self, page: arc_pdf_model::PageId, point: Vec2, cx: &mut Context<Self>) {
-
+    fn begin_form_field(
+        &mut self,
+        page: arc_pdf_model::PageId,
+        point: Vec2,
+        cx: &mut Context<Self>,
+    ) {
         let actor = self.actor.clone();
         Self::spawn_actor_op(
             cx,
@@ -3222,13 +3279,15 @@ impl PdfWindow {
         let text = self.selection_text.clone();
         self.close_context_menu(cx);
         match id {
-            "context-lookup" => {
+            "context-lookup" =>
+            {
                 #[cfg(target_os = "macos")]
                 if let Some(text) = text {
                     crate::platform::native_lookup(&text);
                 }
             }
-            "context-translate" => {
+            "context-translate" =>
+            {
                 #[cfg(target_os = "macos")]
                 if let Some(text) = text {
                     crate::platform::native_translate(&text);
@@ -3248,7 +3307,8 @@ impl PdfWindow {
                 self.reader.update(cx, |reader, cx| reader.set_fit_page(cx));
             }
             "context-fit-width" => {
-                self.reader.update(cx, |reader, cx| reader.set_fit_width(cx));
+                self.reader
+                    .update(cx, |reader, cx| reader.set_fit_width(cx));
             }
             "context-print" => {
                 #[cfg(target_os = "macos")]
@@ -3381,7 +3441,11 @@ impl PdfWindow {
             for page in 0..page_count {
                 match actor.extract_text(arc_pdf_model::PageId(page as u32)).await {
                     Ok(Ok(model)) => {
-                        let text: String = model.characters.iter().map(|c| c.semantic_text.as_str()).collect();
+                        let text: String = model
+                            .characters
+                            .iter()
+                            .map(|c| c.semantic_text.as_str())
+                            .collect();
                         all.push(text);
                     }
                     _ => all.push(String::new()),
@@ -3416,7 +3480,8 @@ impl PdfWindow {
             // Switch to AI mode and expand.
             self.sidebar_mode = SidebarMode::AiChat;
             let document_id = self.path.to_string_lossy().to_string();
-            self.ai_panel.update(cx, |panel, cx| panel.set_document(document_id, cx));
+            self.ai_panel
+                .update(cx, |panel, cx| panel.set_document(document_id, cx));
             self.prefetch_ai_page_texts(cx);
             self.sidebar_open = true;
             let target = self.sidebar_restored_width.max(px(300.));
@@ -3427,10 +3492,20 @@ impl PdfWindow {
         cx.notify();
     }
 
-    fn pane(&self, drag: PaneDrag, label: &str, width: Pixels, open: bool, dark: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn pane(
+        &self,
+        drag: PaneDrag,
+        label: &str,
+        width: Pixels,
+        open: bool,
+        dark: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let detail = if drag == PaneDrag::Inspector {
             self.selected_annotation
-                .map(|selection| format!("Annotation p.{} #{}", selection.page.0 + 1, selection.index))
+                .map(|selection| {
+                    format!("Annotation p.{} #{}", selection.page.0 + 1, selection.index)
+                })
                 .unwrap_or_else(|| label.to_string())
         } else {
             label.to_string()
@@ -3441,15 +3516,15 @@ impl PdfWindow {
             .flex_shrink_0()
             // Let the native glass show through, like the navigation sidebar;
             // a painted fill here would hide the material beneath GPUI.
-            .bg(if drag == PaneDrag::Inspector
-                && crate::platform::NativeSidebarGlass::supported()
-            {
-                hsla(0.0, 0.0, 0.0, 0.0)
-            } else if drag == PaneDrag::Inspector {
-                hsla(0.0, 0.0, 0.11, 0.96)
-            } else {
-                hsla(0.0, 0.0, 0.13, 0.96)
-            })
+            .bg(
+                if drag == PaneDrag::Inspector && crate::platform::NativeSidebarGlass::supported() {
+                    hsla(0.0, 0.0, 0.0, 0.0)
+                } else if drag == PaneDrag::Inspector {
+                    hsla(0.0, 0.0, 0.11, 0.96)
+                } else {
+                    hsla(0.0, 0.0, 0.13, 0.96)
+                },
+            )
             .child(
                 if let (PaneDrag::Inspector, Some(panel)) = (drag, self.inspector_panel) {
                     self.render_inspector_panel(panel, self.inspector_dimmed, dark, cx)
@@ -3509,7 +3584,9 @@ impl PdfWindow {
                 } else {
                     field.value.clone()
                 }))
-                .child(floating_panel_hint("Type fills live · Enter commits · Esc ends"))
+                .child(floating_panel_hint(
+                    "Type fills live · Enter commits · Esc ends",
+                ))
                 .into_any_element(),
         )
     }
@@ -3554,17 +3631,19 @@ impl PdfWindow {
             let border_image = thumbnail.clone();
             let col = slot % PAGES_COLUMNS;
             let row = slot / PAGES_COLUMNS;
-            let left = PAGES_INSET_X.as_f32()
-                + col as f32 * (item_width.as_f32() + PAGES_GAP.as_f32());
-            let top = PAGES_INSET_Y.as_f32()
-                + row as f32 * (item_height.as_f32() + PAGES_GAP.as_f32());
+            let left =
+                PAGES_INSET_X.as_f32() + col as f32 * (item_width.as_f32() + PAGES_GAP.as_f32());
+            let top =
+                PAGES_INSET_Y.as_f32() + row as f32 * (item_height.as_f32() + PAGES_GAP.as_f32());
             let original_col = page_index % PAGES_COLUMNS;
             let original_row = page_index / PAGES_COLUMNS;
             let original_left = px(PAGES_INSET_X.as_f32()
                 + original_col as f32 * (item_width.as_f32() + PAGES_GAP.as_f32()));
             let original_top = px(PAGES_INSET_Y.as_f32()
                 + original_row as f32 * (item_height.as_f32() + PAGES_GAP.as_f32()));
-            let dragging_source = self.pages_drag.is_some_and(|(source, _)| source == page_index);
+            let dragging_source = self
+                .pages_drag
+                .is_some_and(|(source, _)| source == page_index);
             grid = grid.child(
                 div()
                     .id(("pages-page", page_index))
@@ -3584,7 +3663,8 @@ impl PdfWindow {
                             if event.modifiers.platform {
                                 window.page_selection.toggle(page_index);
                             } else if event.modifiers.shift {
-                                let anchor = window.page_selection.last_selected().unwrap_or(page_index);
+                                let anchor =
+                                    window.page_selection.last_selected().unwrap_or(page_index);
                                 window.page_selection.select_range(anchor, page_index);
                             } else {
                                 window.page_selection.select_single(page_index);
@@ -3668,10 +3748,10 @@ impl PdfWindow {
                             .to(1.0_f32)
                             .from(0.0_f32),
                         move |tile, delta| {
-                            let animated_left = original_left.as_f32()
-                                + (left - original_left.as_f32()) * delta;
-                            let animated_top = original_top.as_f32()
-                                + (top - original_top.as_f32()) * delta;
+                            let animated_left =
+                                original_left.as_f32() + (left - original_left.as_f32()) * delta;
+                            let animated_top =
+                                original_top.as_f32() + (top - original_top.as_f32()) * delta;
                             tile.left(px(animated_left)).top(px(animated_top))
                         },
                     ),
@@ -3780,10 +3860,7 @@ impl PdfWindow {
         if transition.flights.is_empty() {
             return None;
         }
-        let mut overlay = div()
-            .id("pages-transition-overlay")
-            .absolute()
-            .inset_0();
+        let mut overlay = div().id("pages-transition-overlay").absolute().inset_0();
         for flight in &transition.flights {
             let from = flight.from;
             let to = flight.to;
@@ -3808,9 +3885,11 @@ impl PdfWindow {
                                     .top(px(from.origin.y.as_f32()
                                         + (to.origin.y.as_f32() - from.origin.y.as_f32()) * delta))
                                     .w(px(from.size.width.as_f32()
-                                        + (to.size.width.as_f32() - from.size.width.as_f32()) * delta))
+                                        + (to.size.width.as_f32() - from.size.width.as_f32())
+                                            * delta))
                                     .h(px(from.size.height.as_f32()
-                                        + (to.size.height.as_f32() - from.size.height.as_f32()) * delta))
+                                        + (to.size.height.as_f32() - from.size.height.as_f32())
+                                            * delta))
                                     .opacity(1.0)
                             } else {
                                 element
@@ -3832,7 +3911,6 @@ impl PdfWindow {
         }
         Some(overlay.into_any_element())
     }
-
 
     fn overlay(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let _drag = self.sidebar_drag?;
@@ -3912,12 +3990,14 @@ impl PdfWindow {
             .pr(px(10.))
             .child(div().flex_1())
             .child(
-                toolbar_icon_button("pdf-sidebar-collapse", PDF_SIDEBAR_SVG, dark, icon_color).tip("Hide sidebar", Some("⌘ + ⌥ + B"))
+                toolbar_icon_button("pdf-sidebar-collapse", PDF_SIDEBAR_SVG, dark, icon_color)
+                    .tip("Hide sidebar", Some("⌘ + ⌥ + B"))
                     .no_drag()
                     .on_click(cx.listener(Self::toggle_sidebar)),
             )
             .child(
-                toolbar_icon_button("pdf-ai", PDF_AI_SVG, dark, icon_color).tip("Toggle AI Chat", None)
+                toolbar_icon_button("pdf-ai", PDF_AI_SVG, dark, icon_color)
+                    .tip("Toggle AI Chat", None)
                     .no_drag()
                     .on_click(cx.listener(Self::toggle_ai_panel)),
             )
@@ -3979,25 +4059,28 @@ impl PdfWindow {
             .text_color(icon_color)
             .when(!self.sidebar_open, |d| {
                 d.child(
-                    toolbar_icon_button("pdf-sidebar-toggle", PDF_SIDEBAR_SVG, dark, icon_color).tip("Toggle Navigator", Some("⌘ + ⌥ + B"))
+                    toolbar_icon_button("pdf-sidebar-toggle", PDF_SIDEBAR_SVG, dark, icon_color)
+                        .tip("Toggle Navigator", Some("⌘ + ⌥ + B"))
                         .no_drag()
                         .on_click(cx.listener(Self::toggle_sidebar)),
                 )
                 .child(
-                    toolbar_icon_button("pdf-ai", PDF_AI_SVG, dark, icon_color).tip("Toggle AI Chat", None)
+                    toolbar_icon_button("pdf-ai", PDF_AI_SVG, dark, icon_color)
+                        .tip("Toggle AI Chat", None)
                         .no_drag()
                         .on_click(cx.listener(Self::toggle_ai_panel)),
                 )
             })
             .child(
-                toolbar_icon_button("pdf-home", PDF_HOME_SVG, dark, icon_color).tip("Show Library", None)
+                toolbar_icon_button("pdf-home", PDF_HOME_SVG, dark, icon_color)
+                    .tip("Show Library", None)
                     .no_drag()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.close_tools_popover(cx);
                         // Home opens the library above this PDF window; the
                         // PDF stays open underneath.
                         cx.spawn(async move |_, cx| {
-                            cx.update(|app| crate::open_library_window(app));
+                            cx.update(crate::open_library_window);
                         })
                         .detach();
                     })),
@@ -4064,70 +4147,69 @@ impl PdfWindow {
                                 px(6.),
                             )
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .when(!status.is_empty(), |d| {
-                                    d.child(
-                                        div()
-                                            .px(px(8.))
-                                            .py(px(4.))
-                                            .text_xs()
-                                            .text_color(muted)
-                                            .child(status),
-                                    )
-                                })
-                                .child(
-                                    menu_row("pdf-title-finder", "Show in Finder".to_string())
-                                        .no_drag()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.title_menu_open = false;
-                                            let dir = finder_path.parent().unwrap_or(&finder_path);
-                                            cx.open_url(&format!("file://{}", dir.display()));
-                                            cx.notify();
-                                        })),
+                            .when(!status.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .px(px(8.))
+                                        .py(px(4.))
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .child(status),
                                 )
-                                .child(
-                                    menu_row("pdf-title-save", "Save".to_string())
-                                        .no_drag()
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.title_menu_open = false;
-                                            this.save(window, cx);
-                                        })),
-                                )
-                                .child(
-                                    menu_row("pdf-title-save-as", "Save As…".to_string())
-                                        .no_drag()
-                                        .opacity(0.5),
-                                )
-                                .child(
-                                    menu_row("pdf-title-print", "Print…".to_string())
-                                        .no_drag()
-                                        .opacity(0.5),
-                                )
-                                .child(
-                                    menu_row("pdf-title-share", "Share".to_string())
-                                        .no_drag()
-                                        .opacity(0.5),
-                                ),
+                            })
+                            .child(
+                                menu_row("pdf-title-finder", "Show in Finder".to_string())
+                                    .no_drag()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.title_menu_open = false;
+                                        let dir = finder_path.parent().unwrap_or(&finder_path);
+                                        cx.open_url(&format!("file://{}", dir.display()));
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                menu_row("pdf-title-save", "Save".to_string())
+                                    .no_drag()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.title_menu_open = false;
+                                        this.save(window, cx);
+                                    })),
+                            )
+                            .child(
+                                menu_row("pdf-title-save-as", "Save As…".to_string())
+                                    .no_drag()
+                                    .opacity(0.5),
+                            )
+                            .child(
+                                menu_row("pdf-title-print", "Print…".to_string())
+                                    .no_drag()
+                                    .opacity(0.5),
+                            )
+                            .child(
+                                menu_row("pdf-title-share", "Share".to_string())
+                                    .no_drag()
+                                    .opacity(0.5),
+                            ),
                         )
                     }),
             )
             .child(div().flex_1().min_w_0())
             .child(
-                toolbar_icon_button("pdf-share", PDF_SHARE_SVG, dark, icon_color).tip("Share", None)
+                toolbar_icon_button("pdf-share", PDF_SHARE_SVG, dark, icon_color)
+                    .tip("Share", None)
                     .no_drag()
                     .opacity(0.5),
             )
     }
 
-
     /// Work-mode button group, centred on the PDF viewport regardless of the
     /// sidebar state. Positioned absolutely by `render_chrome`.
-    fn render_workmode_group(
-        &self,
-        dark: bool,
-        muted: Hsla,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let icon_color: Hsla = if dark { rgb(0xE7E7E7).into() } else { rgb(0x1D1D1F).into() };
+    fn render_workmode_group(&self, dark: bool, muted: Hsla, cx: &mut Context<Self>) -> AnyElement {
+        let icon_color: Hsla = if dark {
+            rgb(0xE7E7E7).into()
+        } else {
+            rgb(0x1D1D1F).into()
+        };
         let work_mode = self.reader.read(cx).work_mode();
         div()
             .flex()
@@ -4140,7 +4222,8 @@ impl PdfWindow {
                     dark,
                     icon_color,
                     work_mode == WorkMode::Markup,
-                ).tip("Comment", None)
+                )
+                .tip("Comment", None)
                 .no_drag()
                 .on_click(cx.listener(Self::set_markup_tool)),
             )
@@ -4151,7 +4234,8 @@ impl PdfWindow {
                     dark,
                     icon_color,
                     work_mode == WorkMode::Edit,
-                ).tip("Edit PDF content", None)
+                )
+                .tip("Edit PDF content", None)
                 .no_drag()
                 .on_click(cx.listener(Self::set_edit_tool)),
             )
@@ -4162,7 +4246,8 @@ impl PdfWindow {
                     dark,
                     icon_color,
                     work_mode == WorkMode::FillSign,
-                ).tip("Fill & Sign", None)
+                )
+                .tip("Fill & Sign", None)
                 .no_drag()
                 .on_click(cx.listener(Self::set_fillsign_tool)),
             )
@@ -4173,7 +4258,8 @@ impl PdfWindow {
                     dark,
                     icon_color,
                     self.pages_view_active,
-                ).tip("Show All Pages", None)
+                )
+                .tip("Show All Pages", None)
                 .no_drag()
                 .on_click(cx.listener(Self::set_pages_view)),
             )
@@ -4187,7 +4273,8 @@ impl PdfWindow {
                             dark,
                             icon_color,
                             self.tools_popover_open,
-                        ).tip("tools", None)
+                        )
+                        .tip("tools", None)
                         .no_drag()
                         .on_click(cx.listener(Self::toggle_tools)),
                     )
@@ -4204,12 +4291,10 @@ impl PdfWindow {
                                 })),
                         ))
                         .child(
-                            deferred(self.render_tools_popover(dark, muted, cx))
-                                .with_priority(1),
+                            deferred(self.render_tools_popover(dark, muted, cx)).with_priority(1),
                         )
                     }),
             )
-
             .into_any_element()
     }
 
@@ -4257,7 +4342,9 @@ impl PdfWindow {
                         fill.left(sidebar_width).w(center_width)
                     }),
             )
-            .when(self.sidebar_width > px(0.), |d| d.child(self.render_sidebar_header(dark, cx)))
+            .when(self.sidebar_width > px(0.), |d| {
+                d.child(self.render_sidebar_header(dark, cx))
+            })
             .child(self.render_toolbar(dark, cx))
             // Work-mode buttons are centred on the PDF viewport, not the
             // toolbar: stable whether the sidebar is open or closed.
@@ -4376,7 +4463,9 @@ impl Render for PdfWindow {
                 let weak = cx.entity().downgrade();
                 let handle = window.window_handle();
                 cx.spawn(async move |_, app| {
-                    let Ok(Ok(dirty)) = actor.is_dirty().await else { return; };
+                    let Ok(Ok(dirty)) = actor.is_dirty().await else {
+                        return;
+                    };
                     if !dirty {
                         return;
                     }
@@ -4445,7 +4534,8 @@ impl Render for PdfWindow {
             window,
             glass_dark,
         );
-        self.navigation.update(cx, |nav, _| nav.set_sidebar_width(sidebar_width));
+        self.navigation
+            .update(cx, |nav, _| nav.set_sidebar_width(sidebar_width));
         // Keep the AI panel's read-only document context fresh.
         let title = self
             .path
@@ -4486,7 +4576,10 @@ impl Render for PdfWindow {
             "Inspector",
             inspector_width,
             inspector_width > px(0.),
-            matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark),
+            matches!(
+                window.appearance(),
+                WindowAppearance::Dark | WindowAppearance::VibrantDark
+            ),
             cx,
         );
         let reader = self.reader.clone();
@@ -4550,85 +4643,85 @@ impl Render for PdfWindow {
         let bookmark_page_bounds = self.reader.read(cx).current_page_bounds_in_view();
         let bookmark_visible = bookmark_always || self.bookmark_hover;
         let bookmark_alpha = self.bookmark_corner.opacity(bookmark_visible, window);
-        let bookmark_corner = (bookmark_alpha > 0.
-            && !self.pages_view_active
-            && bookmark_page_bounds.is_some())
-        .then(|| {
-            let bounds = bookmark_page_bounds.expect("checked above");
-            let max_left = f32::from(center_width)
-                - f32::from(BOOKMARK_CORNER_SIZE)
-                - f32::from(BOOKMARK_CORNER_INSET);
-            let left = ((f32::from(bounds.right())
-                - f32::from(BOOKMARK_CORNER_SIZE)
-                - f32::from(BOOKMARK_CORNER_INSET))
-                .max(0.))
-            .min(max_left.max(0.));
-            let marked = self.page_bookmarked;
-            div()
-                .id("pdf-bookmark-corner")
-                .absolute()
-                .top(bounds.top())
-                .left(px(left))
-                .w(BOOKMARK_CORNER_SIZE)
-                .h(BOOKMARK_CORNER_SIZE)
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .opacity(bookmark_alpha)
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(Self::toggle_bookmark))
-                .tip(
-                    if marked { "Remove Bookmark" } else { "Add Bookmark" },
-                    None,
-                )
-                .child(
-                    svg()
-                        .data(if marked {
-                            BOOKMARK_FILL_SVG
-                        } else {
-                            BOOKMARK_SVG
-                        })
-                        .size(px(18.))
-                        .text_color(if marked {
-                            rgb(0xFF3B30)
-                        } else {
-                            rgb(0x007AFF)
-                        }),
-                )
-                .into_any_element()
-        });
+        let bookmark_corner =
+            (bookmark_alpha > 0. && !self.pages_view_active && bookmark_page_bounds.is_some())
+                .then(|| {
+                    let bounds = bookmark_page_bounds.expect("checked above");
+                    let max_left = f32::from(center_width)
+                        - f32::from(BOOKMARK_CORNER_SIZE)
+                        - f32::from(BOOKMARK_CORNER_INSET);
+                    let left = ((f32::from(bounds.right())
+                        - f32::from(BOOKMARK_CORNER_SIZE)
+                        - f32::from(BOOKMARK_CORNER_INSET))
+                    .max(0.))
+                    .min(max_left.max(0.));
+                    let marked = self.page_bookmarked;
+                    div()
+                        .id("pdf-bookmark-corner")
+                        .absolute()
+                        .top(bounds.top())
+                        .left(px(left))
+                        .w(BOOKMARK_CORNER_SIZE)
+                        .h(BOOKMARK_CORNER_SIZE)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .opacity(bookmark_alpha)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(Self::toggle_bookmark))
+                        .tip(
+                            if marked {
+                                "Remove Bookmark"
+                            } else {
+                                "Add Bookmark"
+                            },
+                            None,
+                        )
+                        .child(
+                            svg()
+                                .data(if marked {
+                                    BOOKMARK_FILL_SVG
+                                } else {
+                                    BOOKMARK_SVG
+                                })
+                                .size(px(18.))
+                                .text_color(if marked { rgb(0xFF3B30) } else { rgb(0x007AFF) }),
+                        )
+                        .into_any_element()
+                });
 
         // Register the text-input (IME) handler while a text session is active.
         // Painted first (behind the reader) so it never intercepts clicks; its
         // bounds are the coordinate space the platform uses for candidates.
         // IME handler is needed both for PDF text editing and for the pending
         // Fill & Sign content block (Swift's inline NSTextInputClient view).
-        let input_layer = (self.text_session.is_some() || self.fillsign_draft.is_some()).then(|| {
-            // Clicking the page focuses `PdfView`, so register the handler under
-            // whichever focus is currently active while still routing text to
-            // this window entity.
-            let reader_focus = self.reader.read(cx).focus_handle(cx);
-            let focus = if reader_focus.is_focused(window) {
-                reader_focus
-            } else {
-                self.focus.clone()
-            };
-            let entity = cx.entity();
-            canvas(
-                |_, _, _| (),
-                move |bounds, _, window, cx| {
-                    window.handle_input(
-                        &focus,
-                        ElementInputHandler::new(bounds, entity.clone()),
-                        cx,
-                    );
-                },
-            )
-            .absolute()
-            .inset(px(0.))
-            .into_any_element()
-        });
+        let input_layer =
+            (self.text_session.is_some() || self.fillsign_draft.is_some()).then(|| {
+                // Clicking the page focuses `PdfView`, so register the handler under
+                // whichever focus is currently active while still routing text to
+                // this window entity.
+                let reader_focus = self.reader.read(cx).focus_handle(cx);
+                let focus = if reader_focus.is_focused(window) {
+                    reader_focus
+                } else {
+                    self.focus.clone()
+                };
+                let entity = cx.entity();
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        window.handle_input(
+                            &focus,
+                            ElementInputHandler::new(bounds, entity.clone()),
+                            cx,
+                        );
+                    },
+                )
+                .absolute()
+                .inset(px(0.))
+                .into_any_element()
+            });
 
         // macOS `drawMarkedText`: the IME composing string is drawn at the
         // caret as a capsule without touching the page content. Committed text
@@ -4739,59 +4832,60 @@ impl Render for PdfWindow {
                             .child(
                                 div()
                                     .id("pdf-center")
-                            .relative()
-                            .flex_1()
-                            .h_full()
-                            .min_w(PDF_CENTER_MIN)
-                            .bg(if dark { rgb(0x1C1C1C) } else { rgb(0xFFFFFF) })
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                                    this.open_context_menu(ev.position, cx);
-                                }),
-                            )
-                            .when_some(input_layer, |d, layer| d.child(layer))
-                            .child(reader)
-                            // MarkupToolbar is an overlay on the PDF area,
-                            // matching UnifiedOverlayController: it must not
-                            // take part in flex layout or shrink the reader.
-                            .when(
-                                self.reader.read(cx).work_mode() == WorkMode::Markup,
-                                |d| d.child(self.markup_toolbar.clone()),
-                            )
-                            .when(
-                                self.reader.read(cx).work_mode() == WorkMode::Edit,
-                                |d| d.child(self.edit_toolbar.clone()),
-                            )
-                            .when(
-                                self.reader.read(cx).work_mode() == WorkMode::FillSign,
-                                |d| d.child(self.fillsign_toolbar.clone()),
-                            )
-                            .children(self.render_signature_popover(window, dark, cx))
-                            // Text editing is now driven by the right-side
-                            // TextFormatPanel; the old floating debug overlay
-                            // (text_edit_panel) is intentionally not mounted.
-                            .children(self.fillsign_draft_panel())
-                            .children(self.form_field_panel())
-                            .child(self.markup_panel.clone())
-                            .when(self.annotation_panel.is_some(), |d| {
-                                d.child(deferred(
-                                    div()
-                                        .id("pdf-annotation-dismiss")
-                                        .absolute()
-                                        .top(px(0.))
-                                        .left(px(0.))
-                                        .size(px(0.))
-                                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                                            this.close_annotation_panel(cx)
-                                        })),
-                                ))
-                            })
-                            .children(self.render_annotation_panel(window, dark, cx))
+                                    .relative()
+                                    .flex_1()
+                                    .h_full()
+                                    .min_w(PDF_CENTER_MIN)
+                                    .bg(if dark { rgb(0x1C1C1C) } else { rgb(0xFFFFFF) })
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                            this.open_context_menu(ev.position, cx);
+                                        }),
+                                    )
+                                    .when_some(input_layer, |d, layer| d.child(layer))
+                                    .child(reader)
+                                    // MarkupToolbar is an overlay on the PDF area,
+                                    // matching UnifiedOverlayController: it must not
+                                    // take part in flex layout or shrink the reader.
+                                    .when(
+                                        self.reader.read(cx).work_mode() == WorkMode::Markup,
+                                        |d| d.child(self.markup_toolbar.clone()),
+                                    )
+                                    .when(self.reader.read(cx).work_mode() == WorkMode::Edit, |d| {
+                                        d.child(self.edit_toolbar.clone())
+                                    })
+                                    .when(
+                                        self.reader.read(cx).work_mode() == WorkMode::FillSign,
+                                        |d| d.child(self.fillsign_toolbar.clone()),
+                                    )
+                                    .children(self.render_signature_popover(window, dark, cx))
+                                    // Text editing is now driven by the right-side
+                                    // TextFormatPanel; the old floating debug overlay
+                                    // (text_edit_panel) is intentionally not mounted.
+                                    .children(self.fillsign_draft_panel())
+                                    .children(self.form_field_panel())
+                                    .child(self.markup_panel.clone())
+                                    .when(self.annotation_panel.is_some(), |d| {
+                                        d.child(deferred(
+                                            div()
+                                                .id("pdf-annotation-dismiss")
+                                                .absolute()
+                                                .top(px(0.))
+                                                .left(px(0.))
+                                                .size(px(0.))
+                                                .on_mouse_down_out(cx.listener(
+                                                    |this, _, _, cx| {
+                                                        this.close_annotation_panel(cx)
+                                                    },
+                                                )),
+                                        ))
+                                    })
+                                    .children(self.render_annotation_panel(window, dark, cx))
                                     .when_some(bookmark_corner, |d, corner| d.child(corner)),
-                                ),
-                        )
-                        .child(right)
+                            ),
+                    )
+                    .child(right)
                     .children(self.pages_panel(dark, cx))
                     .children(self.watermark_panel(window, dark, cx))
                     .children(self.pages_transition_overlay())
@@ -4826,22 +4920,19 @@ impl Render for PdfWindow {
                 div().into_any_element()
             })
             .when_some(marked_capsule, |d, layer| d.child(layer))
-            .when(
-                self.context_menu.is_some(),
-                |d| {
-                    d.child(deferred(
-                        div()
-                            .id("pdf-context-dismiss")
-                            .absolute()
-                            .top(px(0.))
-                            .left(px(0.))
-                            .size(px(0.))
-                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                                this.close_context_menu(cx)
-                            })),
-                    ))
-                },
-            )
+            .when(self.context_menu.is_some(), |d| {
+                d.child(deferred(
+                    div()
+                        .id("pdf-context-dismiss")
+                        .absolute()
+                        .top(px(0.))
+                        .left(px(0.))
+                        .size(px(0.))
+                        .on_mouse_down_out(
+                            cx.listener(|this, _, _, cx| this.close_context_menu(cx)),
+                        ),
+                ))
+            })
             .when_some(self.context_menu.clone(), |d, (position, state)| {
                 d.child(crate::context_menu::render_context_menu(
                     &state,
@@ -4853,9 +4944,12 @@ impl Render for PdfWindow {
             })
             .when(pane_animating, |d| {
                 d.child(
-                    canvas(|_, _, _| {}, |_, _, window, _| window.request_animation_frame())
-                        .absolute()
-                        .size_0(),
+                    canvas(
+                        |_, _, _| {},
+                        |_, _, window, _| window.request_animation_frame(),
+                    )
+                    .absolute()
+                    .size_0(),
                 )
             })
             // Anchor to the viewport-sized workspace, not #pdf-center: PdfView
@@ -4899,10 +4993,10 @@ fn paint_pages_selection(
     let expand = px(4.);
     let x0 = (content.origin.x - expand).max(bounds.origin.x);
     let y0 = (content.origin.y - expand).max(bounds.origin.y);
-    let x1 = (content.origin.x + content.size.width + expand)
-        .min(bounds.origin.x + bounds.size.width);
-    let y1 = (content.origin.y + content.size.height + expand)
-        .min(bounds.origin.y + bounds.size.height);
+    let x1 =
+        (content.origin.x + content.size.width + expand).min(bounds.origin.x + bounds.size.width);
+    let y1 =
+        (content.origin.y + content.size.height + expand).min(bounds.origin.y + bounds.size.height);
 
     let border = px(3.);
     let half = px(border.as_f32() * 0.5);
@@ -4910,11 +5004,9 @@ fn paint_pages_selection(
     let y0 = y0 + half;
     let x1 = x1 - half;
     let y1 = y1 - half;
-    let radius = px(
-        4.0f32
-            .min((x1 - x0).as_f32() * 0.5)
-            .min((y1 - y0).as_f32() * 0.5),
-    );
+    let radius = px(4.0f32
+        .min((x1 - x0).as_f32() * 0.5)
+        .min((y1 - y0).as_f32() * 0.5));
 
     let mut builder = PathBuilder::stroke(border);
     builder.move_to(point(x0 + radius, y0));
@@ -5088,12 +5180,7 @@ impl EntityInputHandler for PdfWindow {
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
         if self.text_session.is_none() && self.fillsign_draft.is_some() {
-            let caret = self
-                .fillsign_draft
-                .as_ref()?
-                .text
-                .encode_utf16()
-                .count();
+            let caret = self.fillsign_draft.as_ref()?.text.encode_utf16().count();
             return Some(UTF16Selection {
                 range: caret..caret,
                 reversed: false,

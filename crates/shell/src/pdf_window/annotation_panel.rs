@@ -19,7 +19,6 @@ pub(super) struct AnnotationPanelState {
     pub(super) is_empty_note_session: bool,
 }
 
-
 impl PdfWindow {
     pub(super) fn open_annotation_panel(
         &mut self,
@@ -122,7 +121,11 @@ impl PdfWindow {
         }
     }
 
-    pub(super) fn commit_annotation_state(&mut self, state: AnnotationState, cx: &mut Context<Self>) {
+    pub(super) fn commit_annotation_state(
+        &mut self,
+        state: AnnotationState,
+        cx: &mut Context<Self>,
+    ) {
         let actor = self.actor.clone();
         Self::spawn_actor_op(
             cx,
@@ -149,7 +152,11 @@ impl PdfWindow {
         self.commit_annotation_state(state, cx);
     }
 
-    pub(super) fn apply_annotation_color(&mut self, color: (f32, f32, f32), cx: &mut Context<Self>) {
+    pub(super) fn apply_annotation_color(
+        &mut self,
+        color: (f32, f32, f32),
+        cx: &mut Context<Self>,
+    ) {
         self.patch_annotation(
             |state| {
                 state.color = color;
@@ -159,7 +166,11 @@ impl PdfWindow {
         );
     }
 
-    pub(super) fn apply_annotation_fill(&mut self, color: Option<(f32, f32, f32)>, cx: &mut Context<Self>) {
+    pub(super) fn apply_annotation_fill(
+        &mut self,
+        color: Option<(f32, f32, f32)>,
+        cx: &mut Context<Self>,
+    ) {
         self.patch_annotation(
             |state| {
                 state.fill_color = color;
@@ -247,12 +258,12 @@ impl PdfWindow {
     ) -> Div {
         // macOS `Constants.defaultColors` (annotationPanel swatch row).
         const COLORS: [(f32, f32, f32); 6] = [
-            (1.0, 0.835, 0.333),  // #FFD543
-            (1.0, 0.604, 0.180),  // #FF9A2E
-            (1.0, 0.376, 0.376),  // #FF6060
+            (1.0, 0.835, 0.333),   // #FFD543
+            (1.0, 0.604, 0.180),   // #FF9A2E
+            (1.0, 0.376, 0.376),   // #FF6060
             (0.502, 0.804, 0.231), // #80CD3B
             (0.792, 0.671, 0.976), // #CAABF9
-            (0.110, 0.761, 1.0),  // #1CC2FF
+            (0.110, 0.761, 1.0),   // #1CC2FF
         ];
         let current = self
             .annotation_panel
@@ -262,12 +273,14 @@ impl PdfWindow {
         // that matches no preset selects the custom swatch instead.
         let selected_index = current.and_then(|c| {
             COLORS.iter().position(|v| {
-                (c.0 - v.0).abs() < 0.01
-                    && (c.1 - v.1).abs() < 0.01
-                    && (c.2 - v.2).abs() < 0.01
+                (c.0 - v.0).abs() < 0.01 && (c.1 - v.1).abs() < 0.01 && (c.2 - v.2).abs() < 0.01
             })
         });
-        let custom_color = if selected_index.is_none() { current } else { None };
+        let custom_color = if selected_index.is_none() {
+            current
+        } else {
+            None
+        };
         let hex = |c: (f32, f32, f32)| -> u32 {
             (((c.0 * 255.).round() as u32) << 16)
                 | (((c.1 * 255.).round() as u32) << 8)
@@ -288,7 +301,12 @@ impl PdfWindow {
         };
         // ColorSwatchRowView(.annotationPanel): 6 preset circles + custom color
         // button, horizontal padding 12, equal spacers between items.
-        let row = div().flex().flex_row().items_center().h(px(40.)).px(px(12.));
+        let row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .h(px(40.))
+            .px(px(12.));
         let mut row = row;
         let add_swatch = |row: Div, index: usize, color: (f32, f32, f32)| -> Div {
             let id: SharedString = format!("{prefix}-{index}").into();
@@ -423,8 +441,8 @@ impl PdfWindow {
         let left = (center_x - width / 2.)
             .max(MARGIN)
             .min((vp.width - width - MARGIN).max(MARGIN));
-        let place_above = bounds.origin.y + bounds.size.height + MARGIN + height
-            > vp.height - px(52.);
+        let place_above =
+            bounds.origin.y + bounds.size.height + MARGIN + height > vp.height - px(52.);
         let top = if place_above {
             (bounds.origin.y - height - MARGIN).max(MARGIN)
         } else {
@@ -433,11 +451,7 @@ impl PdfWindow {
 
         // macOS MaterialBackgroundView: tertiaryColor (#EFEFEF / #323232),
         // cornerRadius 10, NO border, shadow radius 4 / opacity 0.35.
-        let bg = if dark {
-            rgb(0x32_3232)
-        } else {
-            rgb(0xEF_EFEF)
-        };
+        let bg = if dark { rgb(0x32_3232) } else { rgb(0xEF_EFEF) };
         let fg = if dark { rgb(0xFFFFFF) } else { rgb(0x000000) };
         let border = if dark {
             hsla(0.0, 0.0, 1.0, 0.5) // divider tint: white @ 0.5
@@ -448,11 +462,9 @@ impl PdfWindow {
         // color, independent of light/dark appearance.
         let note_bg = {
             let (r, g, b) = panel.snapshot.color;
-            rgb(
-                (((r.clamp(0.0, 1.0) * 255.0).round() as u32) << 16)
-                    | (((g.clamp(0.0, 1.0) * 255.0).round() as u32) << 8)
-                    | ((b.clamp(0.0, 1.0) * 255.0).round() as u32),
-            )
+            rgb((((r.clamp(0.0, 1.0) * 255.0).round() as u32) << 16)
+                | (((g.clamp(0.0, 1.0) * 255.0).round() as u32) << 8)
+                | ((b.clamp(0.0, 1.0) * 255.0).round() as u32))
         };
         let icon_button = |id: &'static str, data: &'static [u8]| {
             div()
@@ -490,83 +502,82 @@ impl PdfWindow {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
         if is_markup {
-            root = root.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .h(px(40.))
-                    .px(px(8.))
-                    .gap(px(2.))
-                    .child(
-                        icon_button("annot-highlight", ANNOT_HIGHLIGHT_SVG).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.apply_markup_subtype(MarkupSubtype::Highlight, cx)
-                            }),
-                        ),
-                    )
-                    .child(
-                        icon_button("annot-underline", ANNOT_UNDERLINE_SVG).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.apply_markup_subtype(MarkupSubtype::Underline, cx)
-                            }),
-                        ),
-                    )
-                    .child(
-                        icon_button("annot-squiggly", ANNOT_SQUIGGLY_SVG).on_click(
+            root = root
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .h(px(40.))
+                        .px(px(8.))
+                        .gap(px(2.))
+                        .child(
+                            icon_button("annot-highlight", ANNOT_HIGHLIGHT_SVG).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.apply_markup_subtype(MarkupSubtype::Highlight, cx)
+                                }),
+                            ),
+                        )
+                        .child(
+                            icon_button("annot-underline", ANNOT_UNDERLINE_SVG).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.apply_markup_subtype(MarkupSubtype::Underline, cx)
+                                }),
+                            ),
+                        )
+                        .child(icon_button("annot-squiggly", ANNOT_SQUIGGLY_SVG).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.apply_markup_subtype(MarkupSubtype::Squiggly, cx)
                             }),
+                        ))
+                        .child(
+                            icon_button("annot-strikeout", ANNOT_STRIKEOUT_SVG).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.apply_markup_subtype(MarkupSubtype::Strikeout, cx)
+                                }),
+                            ),
+                        )
+                        .child(
+                            icon_button("annot-note", ANNOT_NOTE_SVG).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    if let Some(panel) = this.annotation_panel.as_mut() {
+                                        panel.note_editing = true;
+                                    }
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(div().w(px(1.)).h(px(12.)).mx(px(8.)).bg(border))
+                        .child(
+                            icon_button("annot-lookup", ANNOT_LOOKUP_SVG).on_click(cx.listener(
+                                |this, _, _, _cx| {
+                                    let text = this
+                                        .annotation_panel
+                                        .as_ref()
+                                        .map(|panel| panel.snapshot.contents.clone())
+                                        .unwrap_or_default();
+                                    if !text.is_empty() {
+                                        crate::platform::native_lookup(&text);
+                                    }
+                                },
+                            )),
+                        )
+                        .child(
+                            icon_button("annot-translate", ANNOT_TRANSLATE_SVG).on_click(
+                                cx.listener(|this, _, _, _cx| {
+                                    let text = this
+                                        .annotation_panel
+                                        .as_ref()
+                                        .map(|panel| panel.snapshot.contents.clone())
+                                        .unwrap_or_default();
+                                    if !text.is_empty() {
+                                        crate::platform::native_translate(&text);
+                                    }
+                                }),
+                            ),
                         ),
-                    )
-                    .child(
-                        icon_button("annot-strikeout", ANNOT_STRIKEOUT_SVG).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.apply_markup_subtype(MarkupSubtype::Strikeout, cx)
-                            }),
-                        ),
-                    )
-                    .child(
-                        icon_button("annot-note", ANNOT_NOTE_SVG).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                if let Some(panel) = this.annotation_panel.as_mut() {
-                                    panel.note_editing = true;
-                                }
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(div().w(px(1.)).h(px(12.)).mx(px(8.)).bg(border))
-                    .child(
-                        icon_button("annot-lookup", ANNOT_LOOKUP_SVG).on_click(cx.listener(
-                            |this, _, _, _cx| {
-                                let text = this
-                                    .annotation_panel
-                                    .as_ref()
-                                    .map(|panel| panel.snapshot.contents.clone())
-                                    .unwrap_or_default();
-                                if !text.is_empty() {
-                                    crate::platform::native_lookup(&text);
-                                }
-                            },
-                        )),
-                    )
-                    .child(
-                        icon_button("annot-translate", ANNOT_TRANSLATE_SVG).on_click(cx.listener(
-                            |this, _, _, _cx| {
-                                let text = this
-                                    .annotation_panel
-                                    .as_ref()
-                                    .map(|panel| panel.snapshot.contents.clone())
-                                    .unwrap_or_default();
-                                if !text.is_empty() {
-                                    crate::platform::native_translate(&text);
-                                }
-                            },
-                        )),
-                    ),
-            )
-            .child(self.annotation_color_row("annot-markup-color", border, cx));
+                )
+                .child(self.annotation_color_row("annot-markup-color", border, cx));
         } else if is_shape {
             root = root
                 .child(
@@ -576,11 +587,9 @@ impl PdfWindow {
                         .items_center()
                         .gap(px(4.))
                         .child(
-                            icon_button("annot-border", ANNOT_BORDER_SVG).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.apply_annotation_color((0.0, 0.48, 1.0), cx)
-                                }),
-                            ),
+                            icon_button("annot-border", ANNOT_BORDER_SVG).on_click(cx.listener(
+                                |this, _, _, cx| this.apply_annotation_color((0.0, 0.48, 1.0), cx),
+                            )),
                         )
                         .child(
                             icon_button("annot-fill", ANNOT_FILL_SVG).on_click(cx.listener(
@@ -597,16 +606,14 @@ impl PdfWindow {
                             ),
                         )
                         .child(div().w(px(1.)).h(px(12.)).mx(px(8.)).bg(border))
-                        .child(
-                            icon_button("annot-shape-note", ANNOT_NOTE_SVG).on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    if let Some(panel) = this.annotation_panel.as_mut() {
-                                        panel.note_editing = true;
-                                    }
-                                    cx.notify();
-                                },
-                            )),
-                        ),
+                        .child(icon_button("annot-shape-note", ANNOT_NOTE_SVG).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(panel) = this.annotation_panel.as_mut() {
+                                    panel.note_editing = true;
+                                }
+                                cx.notify();
+                            }),
+                        )),
                 )
                 .child(self.annotation_color_row("annot-shape-color", border, cx));
         } else {
@@ -684,9 +691,11 @@ impl PdfWindow {
                                 .h(px(18.))
                                 .cursor_pointer()
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.delete_selected_annotation(cx)
-                                }))
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.delete_selected_annotation(cx)
+                                    }),
+                                )
                                 .child(
                                     svg()
                                         .data(ANNOT_DELETE_SVG)

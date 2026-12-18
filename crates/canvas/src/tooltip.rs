@@ -17,6 +17,8 @@ use gpui::{
 };
 
 /// Radix's offset between the trigger and the bubble.
+type ArrowBuilder = Box<dyn Fn(&mut PathBuilder)>;
+
 const TIP_GAP: f32 = 10.;
 /// Half-width of the arrow; the triangle sticks out this far from the bubble.
 const TIP_ARROW: f32 = 5.;
@@ -80,9 +82,7 @@ fn tip_fg(window: &Window) -> Hsla {
 
 impl Render for Tooltip {
     fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        if self.label.is_empty()
-            || (self.anchor.is_some() && TIP_PRESSED.get() == self.anchor)
-        {
+        if self.label.is_empty() || (self.anchor.is_some() && TIP_PRESSED.get() == self.anchor) {
             return div().into_any_element();
         }
         let lines: Vec<SharedString> = self
@@ -137,68 +137,71 @@ impl Render for Tooltip {
         let s = px(TIP_ARROW);
 
         // (bubble origin, arrow path builder)
-        let (x, y, arrow): (Pixels, Pixels, Box<dyn Fn(&mut PathBuilder)>) =
-            if self.side == TipSide::Right
-                && (anchor.right() + gap + w <= vp.width || anchor.left() - gap - w < px(0.))
-            {
-                let x = anchor.right() + gap;
-                let cy = anchor.center().y;
-                let y = (cy - h / 2.).min(vp.height - h).max(px(0.));
-                let tip_y = cy.max(y + px(10.)).min(y + h - px(10.));
-                (
-                    x,
-                    y,
-                    Box::new(move |p: &mut PathBuilder| {
-                        p.move_to(point(x, tip_y - s));
-                        p.line_to(point(x - s * 0.88, tip_y - px(0.8)));
-                        p.line_to(point(x - s * 0.88, tip_y + px(0.8)));
-                        p.line_to(point(x, tip_y + s));
-                    }),
-                )
-            } else if self.side == TipSide::Right {
-                let x = anchor.left() - gap - w;
-                let cy = anchor.center().y;
-                let y = (cy - h / 2.).min(vp.height - h).max(px(0.));
-                let tip_y = cy.max(y + px(10.)).min(y + h - px(10.));
-                let bx = x + w;
-                (
-                    x,
-                    y,
-                    Box::new(move |p: &mut PathBuilder| {
-                        p.move_to(point(bx, tip_y - s));
-                        p.line_to(point(bx + s * 0.88, tip_y - px(0.8)));
-                        p.line_to(point(bx + s * 0.88, tip_y + px(0.8)));
-                        p.line_to(point(bx, tip_y + s));
-                    }),
-                )
+        let (x, y, arrow): (Pixels, Pixels, ArrowBuilder) = if self.side == TipSide::Right
+            && (anchor.right() + gap + w <= vp.width || anchor.left() - gap - w < px(0.))
+        {
+            let x = anchor.right() + gap;
+            let cy = anchor.center().y;
+            let y = (cy - h / 2.).min(vp.height - h).max(px(0.));
+            let tip_y = cy.max(y + px(10.)).min(y + h - px(10.));
+            (
+                x,
+                y,
+                Box::new(move |p: &mut PathBuilder| {
+                    p.move_to(point(x, tip_y - s));
+                    p.line_to(point(x - s * 0.88, tip_y - px(0.8)));
+                    p.line_to(point(x - s * 0.88, tip_y + px(0.8)));
+                    p.line_to(point(x, tip_y + s));
+                }),
+            )
+        } else if self.side == TipSide::Right {
+            let x = anchor.left() - gap - w;
+            let cy = anchor.center().y;
+            let y = (cy - h / 2.).min(vp.height - h).max(px(0.));
+            let tip_y = cy.max(y + px(10.)).min(y + h - px(10.));
+            let bx = x + w;
+            (
+                x,
+                y,
+                Box::new(move |p: &mut PathBuilder| {
+                    p.move_to(point(bx, tip_y - s));
+                    p.line_to(point(bx + s * 0.88, tip_y - px(0.8)));
+                    p.line_to(point(bx + s * 0.88, tip_y + px(0.8)));
+                    p.line_to(point(bx, tip_y + s));
+                }),
+            )
+        } else {
+            let cx = anchor.center().x;
+            let x = (cx - w / 2.).min(vp.width - w).max(px(0.));
+            let fits_below = anchor.bottom() + gap + h <= vp.height;
+            let fits_above = anchor.top() - gap - h >= px(0.);
+            let below = if self.side == TipSide::Above {
+                !fits_above
             } else {
-                let cx = anchor.center().x;
-                let x = (cx - w / 2.).min(vp.width - w).max(px(0.));
-                let fits_below = anchor.bottom() + gap + h <= vp.height;
-                let fits_above = anchor.top() - gap - h >= px(0.);
-                let below = if self.side == TipSide::Above {
-                    !fits_above
-                } else {
-                    fits_below
-                };
-                let y = if below {
-                    anchor.bottom() + gap
-                } else {
-                    anchor.top() - gap - h
-                };
-                let tip_x = cx.max(x + px(10.)).min(x + w - px(10.));
-                let (base, apex) = if below { (y, y - s) } else { (y + h, y + h + s) };
-                (
-                    x,
-                    y,
-                    Box::new(move |p: &mut PathBuilder| {
-                        p.move_to(point(tip_x - s, base));
-                        p.line_to(point(tip_x - px(0.8), apex + (base - apex) * 0.12));
-                        p.line_to(point(tip_x + px(0.8), apex + (base - apex) * 0.12));
-                        p.line_to(point(tip_x + s, base));
-                    }),
-                )
+                fits_below
             };
+            let y = if below {
+                anchor.bottom() + gap
+            } else {
+                anchor.top() - gap - h
+            };
+            let tip_x = cx.max(x + px(10.)).min(x + w - px(10.));
+            let (base, apex) = if below {
+                (y, y - s)
+            } else {
+                (y + h, y + h + s)
+            };
+            (
+                x,
+                y,
+                Box::new(move |p: &mut PathBuilder| {
+                    p.move_to(point(tip_x - s, base));
+                    p.line_to(point(tip_x - px(0.8), apex + (base - apex) * 0.12));
+                    p.line_to(point(tip_x + px(0.8), apex + (base - apex) * 0.12));
+                    p.line_to(point(tip_x + s, base));
+                }),
+            )
+        };
 
         let o = self.origin;
         let bg = tip_bg(window);

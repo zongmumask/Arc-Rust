@@ -126,13 +126,15 @@ impl Pasteboard {
         let types = self.inner.types()?;
         if types.containsObject(ut_type.inner()) {
             // quiet.md: an empty image representation is skipped.
-            self.data_for_type(ut_type.inner()).filter(|bytes| !bytes.is_empty()).map(|bytes| {
-                let id = hash(&bytes);
+            self.data_for_type(ut_type.inner())
+                .filter(|bytes| !bytes.is_empty())
+                .map(|bytes| {
+                    let id = hash(&bytes);
 
-                ClipboardItem {
-                    entries: vec![ClipboardEntry::Image(Image { format, bytes, id })],
-                }
-            })
+                    ClipboardItem {
+                        entries: vec![ClipboardEntry::Image(Image { format, bytes, id })],
+                    }
+                })
         } else {
             None
         }
@@ -324,7 +326,9 @@ mod tests {
     // quiet.md: a private pasteboard, never the user's clipboard.
     fn add_image(pasteboard: &Pasteboard, image: &Image) {
         let bytes = NSData::with_bytes(&image.bytes);
-        pasteboard.inner.setData_forType(Some(&bytes), UTType::from(image.format).inner());
+        pasteboard
+            .inner
+            .setData_forType(Some(&bytes), UTType::from(image.format).inner());
     }
 
     #[test]
@@ -343,11 +347,23 @@ mod tests {
     fn test_png_preferred_over_tiff() {
         let pasteboard = Pasteboard::unique();
         let tiff = Image::from_bytes(ImageFormat::Tiff, vec![4, 5, 6]);
-        pasteboard.write(ClipboardItem { entries: vec![ClipboardEntry::Image(tiff.clone())] });
-        assert_eq!(pasteboard.read(), Some(ClipboardItem { entries: vec![ClipboardEntry::Image(tiff)] }));
+        pasteboard.write(ClipboardItem {
+            entries: vec![ClipboardEntry::Image(tiff.clone())],
+        });
+        assert_eq!(
+            pasteboard.read(),
+            Some(ClipboardItem {
+                entries: vec![ClipboardEntry::Image(tiff)]
+            })
+        );
         let png = Image::from_bytes(ImageFormat::Png, vec![1, 2, 3]);
         add_image(&pasteboard, &png);
-        assert_eq!(pasteboard.read(), Some(ClipboardItem { entries: vec![ClipboardEntry::Image(png)] }));
+        assert_eq!(
+            pasteboard.read(),
+            Some(ClipboardItem {
+                entries: vec![ClipboardEntry::Image(png)]
+            })
+        );
     }
 
     #[test]

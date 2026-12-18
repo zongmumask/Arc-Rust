@@ -4,6 +4,7 @@
 //! and Search are backed by send-safe snapshots from the PDFium actor.
 
 use super::annotations::{AnnotationKey, AnnotationPreview};
+use arc_pdf_canvas::tooltip::TipExt;
 use arc_pdf_canvas::{
     AnnotationEdited, AnnotationSelected, AnnotationSelectionCleared, NavigationEvent,
     VisiblePageChanged,
@@ -15,9 +16,8 @@ use gpui::{
     ParentElement, Pixels, Render, RenderImage, ScrollHandle, StatefulInteractiveElement, Styled,
     Subscription, UTF16Selection, Window,
 };
-use arc_pdf_canvas::tooltip::TipExt;
-use std::ops::Range;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -375,26 +375,34 @@ impl NavigationPanelState {
                 in_flight: false,
             })
             .collect();
-        self.page_subscription = Some(cx.subscribe(pdf_view, |this, _, event: &VisiblePageChanged, cx| {
-            this.current_page = event.0;
-            this.ensure_visible_thumbnail(event.0, cx);
-            cx.notify();
-        }));
+        self.page_subscription = Some(cx.subscribe(
+            pdf_view,
+            |this, _, event: &VisiblePageChanged, cx| {
+                this.current_page = event.0;
+                this.ensure_visible_thumbnail(event.0, cx);
+                cx.notify();
+            },
+        ));
         self.annotation_subscriptions.clear();
-        self.annotation_subscriptions
-            .push(cx.subscribe(pdf_view, |this, _, event: &AnnotationSelected, cx| {
+        self.annotation_subscriptions.push(cx.subscribe(
+            pdf_view,
+            |this, _, event: &AnnotationSelected, cx| {
                 this.selected_annotation = Some((event.0.page.0 as usize, event.0.index));
                 this.pending_annotation_scroll = true;
                 cx.notify();
-            }));
-        self.annotation_subscriptions
-            .push(cx.subscribe(pdf_view, |this, _, _: &AnnotationSelectionCleared, cx| {
+            },
+        ));
+        self.annotation_subscriptions.push(cx.subscribe(
+            pdf_view,
+            |this, _, _: &AnnotationSelectionCleared, cx| {
                 this.selected_annotation = None;
                 this.pending_annotation_scroll = false;
                 cx.notify();
-            }));
-        self.annotation_subscriptions
-            .push(cx.subscribe(pdf_view, |this, _, _: &AnnotationEdited, cx| {
+            },
+        ));
+        self.annotation_subscriptions.push(cx.subscribe(
+            pdf_view,
+            |this, _, _: &AnnotationEdited, cx| {
                 this.annotation_previews.clear();
                 this.annotation_preview_inflight.clear();
                 // Only refresh when the list is actually visible. Otherwise
@@ -405,7 +413,8 @@ impl NavigationPanelState {
                 } else {
                     this.annotations_loaded = false;
                 }
-            }));
+            },
+        ));
         self.ensure_visible_thumbnail(self.current_page, cx);
         self.annotations.clear();
         self.annotations_loaded = false;
@@ -627,7 +636,11 @@ impl NavigationPanelState {
             placeholder,
             query,
             focused.then_some(self.search_caret_utf16),
-            if focused { self.search_marked.as_deref() } else { None },
+            if focused {
+                self.search_marked.as_deref()
+            } else {
+                None
+            },
             colors.dark,
         )
         .mx(px(10.))
@@ -640,38 +653,39 @@ impl NavigationPanelState {
             window.focus(&this.search_focus.clone(), cx);
             cx.notify();
         }))
-        .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
-            let key = event.keystroke.key.as_str();
-            let modified = event.keystroke.modifiers.modified();
-            let mut changed = false;
-            let mut consumed = true;
-            match key {
-                "backspace" if !modified => changed = this.delete_search_codepoint(true),
-                "delete" if !modified => changed = this.delete_search_codepoint(false),
-                "left" if !modified => this.move_search_caret(-1),
-                "right" if !modified => this.move_search_caret(1),
-                "home" if !modified => this.search_caret_utf16 = 0,
-                "end" if !modified => {
-                    this.search_caret_utf16 = utf16_len(this.active_search_query());
-
-                }
-                "enter" => {
-                    if kind == NavSearchKind::Search {
-                        this.run_search_now(cx);
+        .on_key_down(
+            cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                let key = event.keystroke.key.as_str();
+                let modified = event.keystroke.modifiers.modified();
+                let mut changed = false;
+                let mut consumed = true;
+                match key {
+                    "backspace" if !modified => changed = this.delete_search_codepoint(true),
+                    "delete" if !modified => changed = this.delete_search_codepoint(false),
+                    "left" if !modified => this.move_search_caret(-1),
+                    "right" if !modified => this.move_search_caret(1),
+                    "home" if !modified => this.search_caret_utf16 = 0,
+                    "end" if !modified => {
+                        this.search_caret_utf16 = utf16_len(this.active_search_query());
                     }
-                    window.blur(cx);
+                    "enter" => {
+                        if kind == NavSearchKind::Search {
+                            this.run_search_now(cx);
+                        }
+                        window.blur(cx);
+                    }
+                    "escape" => changed = this.clear_search_query(),
+                    _ => consumed = false,
                 }
-                "escape" => changed = this.clear_search_query(),
-                _ => consumed = false,
-            }
-            if changed {
-                this.after_search_edit(cx);
-                cx.notify();
-            }
-            if consumed {
-                cx.stop_propagation();
-            }
-        }));
+                if changed {
+                    this.after_search_edit(cx);
+                    cx.notify();
+                }
+                if consumed {
+                    cx.stop_propagation();
+                }
+            }),
+        );
 
         // Register the native text-input handler for this focus handle so
         // printable keys and IME composition reach the field (NSSearchField).
@@ -937,10 +951,13 @@ impl Render for NavigationPanelState {
                     .child(self.render_panel_content(window, cx, width, viewport_height, &colors)),
             )
             .child(if tab_animating {
-                gpui::canvas(|_, _, _| {}, |_, _, window, _| window.request_animation_frame())
-                    .absolute()
-                    .size_0()
-                    .into_any_element()
+                gpui::canvas(
+                    |_, _, _| {},
+                    |_, _, window, _| window.request_animation_frame(),
+                )
+                .absolute()
+                .size_0()
+                .into_any_element()
             } else {
                 div().size_0().into_any_element()
             })

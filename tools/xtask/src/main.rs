@@ -12,8 +12,26 @@ fn main() {
         ("model", &["gpui", "arc-pdfium", "arc-pdf-worker"]),
         ("pdfium", &["gpui", "arc-pdf-canvas", "arc-pdf-shell"]),
         ("render", &["gpui", "arc-pdfium", "arc-pdf-worker"]),
-        ("worker", &["arc-pdf-canvas", "arc-pdf-shell", "arc-pdf-navigation", "arc-pdf-library", "arc-pdf-shell"]),
-        ("engine", &["gpui", "arc-pdf-canvas", "arc-pdf-shell", "arc-pdf-navigation", "arc-pdf-library"]),
+        (
+            "worker",
+            &[
+                "arc-pdf-canvas",
+                "arc-pdf-shell",
+                "arc-pdf-navigation",
+                "arc-pdf-library",
+                "arc-pdf-shell",
+            ],
+        ),
+        (
+            "engine",
+            &[
+                "gpui",
+                "arc-pdf-canvas",
+                "arc-pdf-shell",
+                "arc-pdf-navigation",
+                "arc-pdf-library",
+            ],
+        ),
         ("canvas", &["arc-pdf-shell"]),
         ("navigation", &["arc-pdf-shell"]),
         ("library", &["arc-pdf-shell"]),
@@ -21,7 +39,9 @@ fn main() {
 
     for (dir, banned) in forbidden {
         let manifest = root.join("crates").join(dir).join("Cargo.toml");
-        let Ok(text) = fs::read_to_string(manifest) else { continue };
+        let Ok(text) = fs::read_to_string(manifest) else {
+            continue;
+        };
         for dep in *banned {
             if text.contains(&format!("{dep} = {{")) {
                 failures.push(format!("{dir} must not depend on {dep}"));

@@ -335,8 +335,8 @@ mod tests {
     #[test]
     fn dirty_flags_and_generation_track_changes() {
         let runtime = crate::PdfiumRuntime::init();
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/smoke.pdf");
+        let fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/smoke.pdf");
         let doc = runtime.open_document(&fixture).expect("open fixture");
         let mut editor = DocumentEditor::new(doc);
         assert!(!editor.dirty().any());

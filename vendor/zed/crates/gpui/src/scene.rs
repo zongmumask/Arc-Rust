@@ -743,7 +743,9 @@ impl PrimitiveBatch {
                     texture_id.index
                 )
             }
-            Self::PolychromeSprites { texture_id, range, .. } => {
+            Self::PolychromeSprites {
+                texture_id, range, ..
+            } => {
                 format!(
                     "polychrome sprites ({}) on atlas {}",
                     range.len(),

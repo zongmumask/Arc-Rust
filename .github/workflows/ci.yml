@@ -40,12 +40,13 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: '1.100.0'
-          components: clippy
+          components: clippy, rustfmt
 
       - name: Verify pinned toolchain
         run: |
           rustc --version
           cargo clippy --version
+          cargo fmt --version
           rustc --version | grep -q '1.100.0'
 
       - name: Validate build scripts and all target plans
@@ -57,11 +58,14 @@ jobs:
             echo "plan OK: $target"
           done
 
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
       - name: Check PDFium-free crates
         run: |
-          cargo check -p arc-pdf-core --locked
-          cargo test -p arc-pdf-core --locked
-          cargo clippy -p arc-pdf-core --all-targets --locked -- -D warnings
+          cargo check -p arc-pdf-model --locked
+          cargo test -p arc-pdf-model --locked
+          cargo clippy -p arc-pdf-model --all-targets --locked -- -D warnings
 
   # Per-OS full PDFium builds. PDFium GN toolchains are host-specific
   # (validate_host_for_target in scripts/build-pdfium), so each target runs on
@@ -207,7 +211,7 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: '1.100.0'
-          components: clippy
+          components: clippy, rustfmt
 
       - name: Set up Python
         uses: actions/setup-python@v5

@@ -72,7 +72,12 @@ mod any_image_cache {
         resource: &Resource,
         cx: &App,
     ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
-        cache.clone().downcast::<I>().unwrap().read(cx).peek(resource)
+        cache
+            .clone()
+            .downcast::<I>()
+            .unwrap()
+            .read(cx)
+            .peek(resource)
     }
 
     pub(crate) fn load<I: 'static + ImageCache>(

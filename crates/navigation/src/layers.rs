@@ -1,8 +1,11 @@
 //! Navigation tab implementation; mirrors one Swift child controller.
 
 use super::{NavColors, NavigationEvent};
+use gpui::{
+    div, px, InteractiveElement, IntoElement, ParentElement, Pixels, StatefulInteractiveElement,
+    Styled,
+};
 use gpui::{AppContext, Context};
-use gpui::{div, px, InteractiveElement, IntoElement, ParentElement, Pixels, StatefulInteractiveElement, Styled};
 
 impl super::NavigationPanelState {
     pub(crate) fn load_layers(&mut self, cx: &mut Context<Self>) {
@@ -38,7 +41,11 @@ impl super::NavigationPanelState {
                     .px(px(8.))
                     .gap(px(8.))
                     .rounded(px(6.))
-                    .bg(if active { colors.accent } else { colors.segmented_bg })
+                    .bg(if active {
+                        colors.accent
+                    } else {
+                        colors.segmented_bg
+                    })
                     .text_size(px(13.))
                     .text_color(if active {
                         gpui::Hsla::from(gpui::rgb(0xFFFFFF))
@@ -69,5 +76,4 @@ impl super::NavigationPanelState {
             .children(rows)
             .into_any_element()
     }
-
 }

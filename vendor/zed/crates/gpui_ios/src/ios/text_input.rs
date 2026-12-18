@@ -551,30 +551,60 @@ impl TextInputView {
     }
 
     fn key(&self, key: &str, modifiers: gpui::Modifiers) -> bool {
-        let keystroke = gpui::Keystroke { modifiers, key: key.into(), key_char: None };
-        self.ivars().window.with_window(|window| window.dispatch_key(keystroke)).unwrap_or(false)
+        let keystroke = gpui::Keystroke {
+            modifiers,
+            key: key.into(),
+            key_char: None,
+        };
+        self.ivars()
+            .window
+            .with_window(|window| window.dispatch_key(keystroke))
+            .unwrap_or(false)
     }
 
     fn hardware_key(&self, press: &UIPress) -> bool {
-        let Some(key) = press.key(self.mtm()) else { return false };
+        let Some(key) = press.key(self.mtm()) else {
+            return false;
+        };
         // Composition owns the keys until it commits.
-        if self.with_handler(|handler| handler.marked_text_range().is_some()).unwrap_or(false) { return false; }
+        if self
+            .with_handler(|handler| handler.marked_text_range().is_some())
+            .unwrap_or(false)
+        {
+            return false;
+        }
         let flags = key.modifierFlags();
         let modifiers = gpui::Modifiers {
-            control: flags.contains(UIKeyModifierFlags::Control), alt: flags.contains(UIKeyModifierFlags::Alternate),
-            shift: flags.contains(UIKeyModifierFlags::Shift), platform: flags.contains(UIKeyModifierFlags::Command), function: false,
+            control: flags.contains(UIKeyModifierFlags::Control),
+            alt: flags.contains(UIKeyModifierFlags::Alternate),
+            shift: flags.contains(UIKeyModifierFlags::Shift),
+            platform: flags.contains(UIKeyModifierFlags::Command),
+            function: false,
         };
         let named = match key.keyCode() {
-            UIKeyboardHIDUsage::KeyboardReturnOrEnter => "enter", UIKeyboardHIDUsage::KeyboardDeleteOrBackspace => "backspace",
-            UIKeyboardHIDUsage::KeyboardTab => "tab", UIKeyboardHIDUsage::KeyboardEscape => "escape",
-            UIKeyboardHIDUsage::KeyboardDeleteForward => "delete", UIKeyboardHIDUsage::KeyboardLeftArrow => "left",
-            UIKeyboardHIDUsage::KeyboardRightArrow => "right", UIKeyboardHIDUsage::KeyboardUpArrow => "up",
-            UIKeyboardHIDUsage::KeyboardDownArrow => "down", UIKeyboardHIDUsage::KeyboardHome => "home",
-            UIKeyboardHIDUsage::KeyboardEnd => "end", UIKeyboardHIDUsage::KeyboardPageUp => "pageup",
-            UIKeyboardHIDUsage::KeyboardPageDown => "pagedown", _ => "",
+            UIKeyboardHIDUsage::KeyboardReturnOrEnter => "enter",
+            UIKeyboardHIDUsage::KeyboardDeleteOrBackspace => "backspace",
+            UIKeyboardHIDUsage::KeyboardTab => "tab",
+            UIKeyboardHIDUsage::KeyboardEscape => "escape",
+            UIKeyboardHIDUsage::KeyboardDeleteForward => "delete",
+            UIKeyboardHIDUsage::KeyboardLeftArrow => "left",
+            UIKeyboardHIDUsage::KeyboardRightArrow => "right",
+            UIKeyboardHIDUsage::KeyboardUpArrow => "up",
+            UIKeyboardHIDUsage::KeyboardDownArrow => "down",
+            UIKeyboardHIDUsage::KeyboardHome => "home",
+            UIKeyboardHIDUsage::KeyboardEnd => "end",
+            UIKeyboardHIDUsage::KeyboardPageUp => "pageup",
+            UIKeyboardHIDUsage::KeyboardPageDown => "pagedown",
+            _ => "",
         };
         let chars = key.charactersIgnoringModifiers().to_string().to_lowercase();
-        let name = if !named.is_empty() { named.to_string() } else if modifiers.platform || modifiers.control { chars } else { return false };
+        let name = if !named.is_empty() {
+            named.to_string()
+        } else if modifiers.platform || modifiers.control {
+            chars
+        } else {
+            return false;
+        };
         !name.is_empty() && self.key(&name, modifiers)
     }
 

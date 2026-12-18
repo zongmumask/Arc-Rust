@@ -141,11 +141,7 @@ impl PriorityRenderQueue {
             let victim = self
                 .heap
                 .iter()
-                .min_by(|a, b| {
-                    a.priority
-                        .cmp(&b.priority)
-                        .then_with(|| b.seq.cmp(&a.seq))
-                })
+                .min_by(|a, b| a.priority.cmp(&b.priority).then_with(|| b.seq.cmp(&a.seq)))
                 .copied();
             if let Some(victim) = victim {
                 if victim.priority >= priority {
@@ -212,7 +208,8 @@ impl PriorityRenderQueue {
 
     pub fn cancel_token(&mut self, token: RequestToken) {
         self.heap.retain(|item| item.token != token);
-        self.queued.retain(|key| self.heap.iter().any(|item| &item.key == key));
+        self.queued
+            .retain(|key| self.heap.iter().any(|item| &item.key == key));
         self.in_flight.retain(|_, value| *value != token);
     }
 
@@ -222,8 +219,6 @@ impl PriorityRenderQueue {
         self.heap.retain(|item| item.key.generation != generation);
         self.queued
             .retain(|key| self.heap.iter().any(|item| &item.key == key));
-        self.in_flight
-            .retain(|key, _| key.generation != generation);
+        self.in_flight.retain(|key, _| key.generation != generation);
     }
 }
-

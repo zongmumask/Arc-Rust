@@ -76,10 +76,14 @@ impl TabbedPdfWindow {
         let tab = cx.new(|cx| PdfWindow::new(path, cx));
         match zoom {
             crate::settings::DefaultPageZoom::FitWidth => {
-                tab.update(cx, |tab, cx| tab.reader.update(cx, |reader, cx| reader.set_fit_width(cx)));
+                tab.update(cx, |tab, cx| {
+                    tab.reader.update(cx, |reader, cx| reader.set_fit_width(cx))
+                });
             }
             crate::settings::DefaultPageZoom::FitPage => {
-                tab.update(cx, |tab, cx| tab.reader.update(cx, |reader, cx| reader.set_fit_page(cx)));
+                tab.update(cx, |tab, cx| {
+                    tab.reader.update(cx, |reader, cx| reader.set_fit_page(cx))
+                });
             }
         }
         self.tabs.push(tab);

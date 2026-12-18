@@ -5,9 +5,9 @@
 //! send-safe snapshot, this module writes the PDFium annotation and a
 //! hand-built appearance stream, and undo/redo replay uses the same snapshot.
 
-use arc_pdfium::{to_pdfium, with_pdfium, Annotation, EngineError, Page, Result};
 use crate::markup;
 use arc_pdf_model::{AnnotationEdit, AnnotationKind, AnnotationState, Rect};
+use arc_pdfium::{to_pdfium, with_pdfium, Annotation, EngineError, Page, Result};
 use arc_pdfium_ext as ext;
 use arc_pdfium_sys as sys;
 use std::os::raw::c_char;
@@ -15,6 +15,8 @@ use std::ptr::NonNull;
 
 const SHAPE_TYPE_KEY: &[u8] = b"QLShapeType\0";
 const SHAPE_TYPE_KEY_NAME: &str = "QLShapeType";
+
+type InkStrokes = Vec<Vec<sys::FS_POINTF>>;
 
 /// Create one drawing annotation and return its index on the page.
 pub fn create_annotation(page: &Page<'_>, edit: &AnnotationEdit) -> Result<usize> {
@@ -40,9 +42,7 @@ pub fn create_annotation(page: &Page<'_>, edit: &AnnotationEdit) -> Result<usize
         top,
     };
 
-    let annot = with_pdfium(|| unsafe {
-        sys::FPDFPage_CreateAnnot(page.handle(), raw.value())
-    });
+    let annot = with_pdfium(|| unsafe { sys::FPDFPage_CreateAnnot(page.handle(), raw.value()) });
     if annot.is_null() {
         return Err(EngineError::new("FPDFPage_CreateAnnot failed"));
     }
@@ -80,11 +80,7 @@ pub fn create_annotation(page: &Page<'_>, edit: &AnnotationEdit) -> Result<usize
     if !edit.contents.is_empty() {
         let value = to_pdfium(&edit.contents);
         with_pdfium(|| unsafe {
-            sys::FPDFAnnot_SetStringValue(
-                annot,
-                b"Contents\0".as_ptr() as *const std::os::raw::c_char,
-                value.as_ptr(),
-            )
+            sys::FPDFAnnot_SetStringValue(annot, c"Contents".as_ptr(), value.as_ptr())
         });
     }
     if matches!(
@@ -119,9 +115,7 @@ pub fn create_annotation(page: &Page<'_>, edit: &AnnotationEdit) -> Result<usize
         return Err(EngineError::new("FPDFAnnot_SetAppearance failed"));
     }
 
-    let index = with_pdfium(|| unsafe {
-        sys::FPDFPage_GetAnnotIndex(page.handle(), annot)
-    });
+    let index = with_pdfium(|| unsafe { sys::FPDFPage_GetAnnotIndex(page.handle(), annot) });
     if index < 0 {
         return Err(EngineError::new("FPDFPage_GetAnnotIndex failed"));
     }
@@ -166,13 +160,16 @@ pub fn annotation_state_at(page: &Page<'_>, index: usize) -> Option<AnnotationSt
         return None;
     }
 
-    let (color, alpha) = read_color_from_dict(raw, ext::FPDFANNOT_COLORTYPE_FPDFANNOT_COLORTYPE_Color)
-        .unwrap_or(((0.0, 0.0, 0.0), 1.0));
-    let (fill_color, fill_alpha) =
-        match read_color_from_dict(raw, ext::FPDFANNOT_COLORTYPE_FPDFANNOT_COLORTYPE_InteriorColor) {
-            Some((rgb, a)) => (Some(rgb), a),
-            None => (None, 1.0),
-        };
+    let (color, alpha) =
+        read_color_from_dict(raw, ext::FPDFANNOT_COLORTYPE_FPDFANNOT_COLORTYPE_Color)
+            .unwrap_or(((0.0, 0.0, 0.0), 1.0));
+    let (fill_color, fill_alpha) = match read_color_from_dict(
+        raw,
+        ext::FPDFANNOT_COLORTYPE_FPDFANNOT_COLORTYPE_InteriorColor,
+    ) {
+        Some((rgb, a)) => (Some(rgb), a),
+        None => (None, 1.0),
+    };
 
     let quads = (0..annot.quad_count())
         .filter_map(|quad_index| annot.quad(quad_index))
@@ -301,9 +298,10 @@ pub fn annotation_edit_at(page: &Page<'_>, index: usize) -> Option<AnnotationEdi
     if annot.is_null() {
         return None;
     }
-    let subtype = AnnotationSubtypeLocal::from_raw(with_pdfium(|| unsafe {
-        sys::FPDFAnnot_GetSubtype(annot)
-    }) as i32);
+    let subtype =
+        AnnotationSubtypeLocal::from_raw(
+            with_pdfium(|| unsafe { sys::FPDFAnnot_GetSubtype(annot) }) as i32,
+        );
     let height = page.size().ok()?.height;
     let mut pdf_rect = sys::FS_RECTF {
         left: 0.,
@@ -340,15 +338,17 @@ pub fn annotation_edit_at(page: &Page<'_>, index: usize) -> Option<AnnotationEdi
             let read = with_pdfium(|| unsafe {
                 sys::FPDFAnnot_GetInkListPath(annot, path, buffer.as_mut_ptr(), len)
             });
-            points.extend(buffer.into_iter().take(read as usize).map(|p| {
-                arc_pdf_model::Vec2::new(p.x, height - p.y)
-            }));
+            points.extend(
+                buffer
+                    .into_iter()
+                    .take(read as usize)
+                    .map(|p| arc_pdf_model::Vec2::new(p.x, height - p.y)),
+            );
         }
     } else if subtype == AnnotationSubtypeLocal::Line {
         let mut start = sys::FS_POINTF { x: 0., y: 0. };
         let mut end = sys::FS_POINTF { x: 0., y: 0. };
-        if with_pdfium(|| unsafe { sys::FPDFAnnot_GetLine(annot, &mut start, &mut end) }) != 0
-        {
+        if with_pdfium(|| unsafe { sys::FPDFAnnot_GetLine(annot, &mut start, &mut end) }) != 0 {
             points = vec![
                 arc_pdf_model::Vec2::new(start.x, height - start.y),
                 arc_pdf_model::Vec2::new(end.x, height - end.y),
@@ -397,7 +397,7 @@ pub fn move_ink_annotation(
     index: usize,
     dx: f32,
     dy: f32,
-) -> Result<(Vec<Vec<sys::FS_POINTF>>, Vec<Vec<sys::FS_POINTF>>)> {
+) -> Result<(InkStrokes, InkStrokes)> {
     let annot = with_pdfium(|| unsafe {
         sys::FPDFPage_GetAnnot(page.handle(), index as std::os::raw::c_int)
     });
@@ -420,19 +420,17 @@ pub fn move_ink_annotation(
                 continue;
             }
             let mut buffer = vec![sys::FS_POINTF { x: 0., y: 0. }; len as usize];
-            let written = sys::FPDFAnnot_GetInkListPath(
-                annot,
-                path,
-                buffer.as_mut_ptr(),
-                len,
-            );
+            let written = sys::FPDFAnnot_GetInkListPath(annot, path, buffer.as_mut_ptr(), len);
             strokes.push(buffer[..(written as usize).min(buffer.len())].to_vec());
         }
         strokes
     });
     log::info!(
         "[InkDrag] engine move_ink: index={} dx={:.2} dy={:.2} strokes={} pts0={}",
-        index, dx, dy, old_strokes.len(),
+        index,
+        dx,
+        dy,
+        old_strokes.len(),
         old_strokes.first().map(|s| s.len()).unwrap_or(0),
     );
     if old_strokes.is_empty() {
@@ -488,8 +486,13 @@ pub fn move_ink_annotation(
     let pdf_rect = view_rect_to_pdf(edit.rect, height);
     let stream = appearance_stream(&edit, &pdf_rect, height);
     set_appearance(annot, &stream, b"Normal\0")?;
-    log::info!("[InkDrag] engine move_ink OK: appearance rebuilt, rect=({:.1},{:.1},{:.1},{:.1})",
-        new_rect.left, new_rect.bottom, new_rect.right, new_rect.top);
+    log::info!(
+        "[InkDrag] engine move_ink OK: appearance rebuilt, rect=({:.1},{:.1},{:.1},{:.1})",
+        new_rect.left,
+        new_rect.bottom,
+        new_rect.right,
+        new_rect.top
+    );
 
     Ok((old_strokes, new_strokes))
 }
@@ -585,18 +588,14 @@ fn write_quads(annot: sys::FPDF_ANNOTATION, quads: &[[f32; 8]]) -> Result<()> {
     let existing = with_pdfium(|| unsafe { sys::FPDFAnnot_CountAttachmentPoints(annot) });
     let zero = quad_from_array([0.0; 8]);
     for _ in existing..quads.len() {
-        if with_pdfium(|| unsafe {
-            ext::FPDFAnnot_AppendAttachmentPoints(ext_annot, &zero)
-        }) == 0
-        {
+        if with_pdfium(|| unsafe { ext::FPDFAnnot_AppendAttachmentPoints(ext_annot, &zero) }) == 0 {
             return Err(EngineError::new("FPDFAnnot_AppendAttachmentPoints failed"));
         }
     }
     for (index, values) in quads.iter().enumerate() {
         let quad = quad_from_array(*values);
-        if with_pdfium(|| unsafe {
-            ext::FPDFAnnot_SetAttachmentPoints(ext_annot, index, &quad)
-        }) == 0
+        if with_pdfium(|| unsafe { ext::FPDFAnnot_SetAttachmentPoints(ext_annot, index, &quad) })
+            == 0
         {
             return Err(EngineError::new("FPDFAnnot_SetAttachmentPoints failed"));
         }
@@ -605,9 +604,8 @@ fn write_quads(annot: sys::FPDF_ANNOTATION, quads: &[[f32; 8]]) -> Result<()> {
     // zero-area point so they cannot affect the rebuilt appearance while the
     // annotation index remains stable.
     for index in quads.len()..existing.max(quads.len()) {
-        if with_pdfium(|| unsafe {
-            ext::FPDFAnnot_SetAttachmentPoints(ext_annot, index, &zero)
-        }) == 0
+        if with_pdfium(|| unsafe { ext::FPDFAnnot_SetAttachmentPoints(ext_annot, index, &zero) })
+            == 0
         {
             return Err(EngineError::new("FPDFAnnot_SetAttachmentPoints failed"));
         }
@@ -637,9 +635,8 @@ fn regenerate_appearance(
         3 | 13 => {
             // FreeText/Stamp already know how to regenerate from their
             // dictionary keys through the extension bridge.
-            if with_pdfium(|| unsafe {
-                ext::FPDFAnnot_GenerateAP(annot as ext::FPDF_ANNOTATION)
-            }) == 0
+            if with_pdfium(|| unsafe { ext::FPDFAnnot_GenerateAP(annot as ext::FPDF_ANNOTATION) })
+                == 0
             {
                 return Err(EngineError::new("FPDFAnnot_GenerateAP failed"));
             }
@@ -679,14 +676,24 @@ fn set_appearance(annot: sys::FPDF_ANNOTATION, stream: &str, blend: &[u8]) -> Re
 
 fn read_string(annot: sys::FPDF_ANNOTATION, key: &[u8]) -> String {
     let len = with_pdfium(|| unsafe {
-        sys::FPDFAnnot_GetStringValue(annot, key.as_ptr() as *const std::os::raw::c_char, std::ptr::null_mut(), 0)
+        sys::FPDFAnnot_GetStringValue(
+            annot,
+            key.as_ptr() as *const std::os::raw::c_char,
+            std::ptr::null_mut(),
+            0,
+        )
     });
     if len <= 1 {
         return String::new();
     }
     let mut buffer = vec![0u16; len as usize];
     with_pdfium(|| unsafe {
-        sys::FPDFAnnot_GetStringValue(annot, key.as_ptr() as *const std::os::raw::c_char, buffer.as_mut_ptr(), len)
+        sys::FPDFAnnot_GetStringValue(
+            annot,
+            key.as_ptr() as *const std::os::raw::c_char,
+            buffer.as_mut_ptr(),
+            len,
+        )
     });
     buffer.pop();
     String::from_utf16_lossy(&buffer)
@@ -882,7 +889,7 @@ fn appearance_stream(edit: &AnnotationEdit, rect: &sys::FS_RECTF, height: f32) -
         AnnotationKind::Circle => {
             let rx = (rect.right - rect.left) / 2.;
             let ry = (rect.top - rect.bottom) / 2.;
-            let k = 0.5522847498;
+            let k = 0.552_284_8_f32;
             format!(
                 "q {r:.3} {g:.3} {b:.3} RG {width:.2} w {:.2} {:.2} m {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c h S Q\n",
                 cx, rect.top, cx + k * rx, rect.top, rect.right, cy + k * ry, rect.right, cy,
@@ -984,8 +991,7 @@ mod tests {
     #[test]
     fn update_annotation_can_convert_markup_subtype_and_color() {
         let runtime = arc_pdfium::PdfiumRuntime::init();
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/smoke.pdf");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/smoke.pdf");
         let document = runtime.open_document(&fixture).expect("open fixture");
         let page = document.page(PageId(0)).expect("page");
         let index = crate::create_text_markup(

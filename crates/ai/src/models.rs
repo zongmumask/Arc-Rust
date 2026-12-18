@@ -56,7 +56,10 @@ impl AIProviderType {
 
     /// `supportsVision` in Swift — the `render_page` tool is withheld when false.
     pub fn supports_vision(self) -> bool {
-        matches!(self, Self::Openai | Self::Anthropic | Self::Google | Self::Grok)
+        matches!(
+            self,
+            Self::Openai | Self::Anthropic | Self::Google | Self::Grok
+        )
     }
 }
 
@@ -353,16 +356,37 @@ mod tests {
 
     #[test]
     fn enum_raw_values_match_swift() {
-        assert_eq!(serde_json::to_string(&AIProviderType::Openai).unwrap(), "\"openai\"");
-        assert_eq!(serde_json::to_string(&AIProviderType::Anthropic).unwrap(), "\"anthropic\"");
-        assert_eq!(serde_json::to_string(&AIProviderType::Glm).unwrap(), "\"glm\"");
-        assert_eq!(serde_json::to_string(&AIResponseType::Mindmap).unwrap(), "\"mindmap\"");
-        assert_eq!(serde_json::to_string(&Language::ChineseSimplified).unwrap(), "\"zh-Hans\"");
-        assert_eq!(serde_json::to_string(&AIMessageRole::Tool).unwrap(), "\"tool\"");
+        assert_eq!(
+            serde_json::to_string(&AIProviderType::Openai).unwrap(),
+            "\"openai\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AIProviderType::Anthropic).unwrap(),
+            "\"anthropic\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AIProviderType::Glm).unwrap(),
+            "\"glm\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AIResponseType::Mindmap).unwrap(),
+            "\"mindmap\""
+        );
+        assert_eq!(
+            serde_json::to_string(&Language::ChineseSimplified).unwrap(),
+            "\"zh-Hans\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AIMessageRole::Tool).unwrap(),
+            "\"tool\""
+        );
     }
 
     #[test]
     fn default_models_are_first_two() {
-        assert_eq!(default_models(AIProviderType::Openai), vec!["gpt-5.2", "gpt-5.1"]);
+        assert_eq!(
+            default_models(AIProviderType::Openai),
+            vec!["gpt-5.2", "gpt-5.1"]
+        );
     }
 }

@@ -4,8 +4,8 @@
 //! reuses the reversible Ink annotation path.
 
 use arc_pdf_comment::create_annotation;
-use arc_pdfium::{to_pdfium, with_pdfium, Annotation, EngineError, Page, Result};
 use arc_pdf_model::{AnnotationEdit, FillSignEdit, FillSignTool};
+use arc_pdfium::{to_pdfium, with_pdfium, Annotation, EngineError, Page, Result};
 use arc_pdfium_ext as ext;
 use arc_pdfium_sys as sys;
 use image::{ImageFormat, RgbaImage};
@@ -22,14 +22,7 @@ pub fn create_fill_sign(page: &Page<'_>, edit: &FillSignEdit) -> Result<usize> {
         return create_image_stamp(page, edit, bytes);
     }
     if edit.tool == FillSignTool::Signature && !edit.points.is_empty() {
-        let ink = AnnotationEdit::ink(
-            page.id(),
-            edit.points.clone(),
-            edit.color,
-            1.0,
-            2.5,
-            false,
-        );
+        let ink = AnnotationEdit::ink(page.id(), edit.points.clone(), edit.color, 1.0, 2.5, false);
         return create_annotation(page, &ink);
     }
 
@@ -75,12 +68,14 @@ pub fn create_fill_sign(page: &Page<'_>, edit: &FillSignEdit) -> Result<usize> {
             ),
         }
     });
-    let handle = NonNull::new(handle).ok_or_else(|| EngineError::new("fill-sign creation failed"))?;
+    let handle =
+        NonNull::new(handle).ok_or_else(|| EngineError::new("fill-sign creation failed"))?;
     // The two bindgen crates describe the same C type with distinct Rust
     // nominal structs, so cross the boundary with an explicit pointer cast.
     let sys_handle = handle.as_ptr() as *mut sys::fpdf_annotation_t__;
     let annotation = Annotation::load(
-        NonNull::new(sys_handle).ok_or_else(|| EngineError::new("fill-sign handle conversion failed"))?,
+        NonNull::new(sys_handle)
+            .ok_or_else(|| EngineError::new("fill-sign handle conversion failed"))?,
     );
     annotation
         .set_string_value("Name", edit.tool.annot_name())
@@ -93,9 +88,7 @@ pub fn create_fill_sign(page: &Page<'_>, edit: &FillSignEdit) -> Result<usize> {
     // Swift regenerates the AP from the stored style after creation. Use the
     // subtype-aware dispatcher so FreeText keeps its own AP shape.
     with_pdfium(|| unsafe { ext::FPDFAnnot_GenerateAP(handle.as_ptr()) });
-    let index = with_pdfium(|| unsafe {
-        sys::FPDFPage_GetAnnotIndex(page.handle(), sys_handle)
-    });
+    let index = with_pdfium(|| unsafe { sys::FPDFPage_GetAnnotIndex(page.handle(), sys_handle) });
     if index < 0 {
         return Err(EngineError::new("FPDFPage_GetAnnotIndex failed"));
     }
@@ -134,21 +127,17 @@ fn create_image_stamp(page: &Page<'_>, edit: &FillSignEdit, bytes: &[u8]) -> Res
             premultiplied.len() as c_ulong,
         )
     });
-    let handle = NonNull::new(handle).ok_or_else(|| {
-        EngineError::new("fill-sign image stamp creation failed")
-    })?;
+    let handle = NonNull::new(handle)
+        .ok_or_else(|| EngineError::new("fill-sign image stamp creation failed"))?;
     let sys_handle = handle.as_ptr() as *mut sys::fpdf_annotation_t__;
     let annotation = Annotation::load(
-        NonNull::new(sys_handle).ok_or_else(|| {
-            EngineError::new("fill-sign image stamp handle conversion failed")
-        })?,
+        NonNull::new(sys_handle)
+            .ok_or_else(|| EngineError::new("fill-sign image stamp handle conversion failed"))?,
     );
     annotation
         .set_string_value("Name", edit.tool.annot_name())
         .map_err(|_| EngineError::new("fill-sign image stamp /Name write failed"))?;
-    let index = with_pdfium(|| unsafe {
-        sys::FPDFPage_GetAnnotIndex(page.handle(), sys_handle)
-    });
+    let index = with_pdfium(|| unsafe { sys::FPDFPage_GetAnnotIndex(page.handle(), sys_handle) });
     if index < 0 {
         return Err(EngineError::new("FPDFPage_GetAnnotIndex failed"));
     }
@@ -160,7 +149,7 @@ fn create_image_stamp(page: &Page<'_>, edit: &FillSignEdit, bytes: &[u8]) -> Res
 /// which also stores a PNG rather than a live text annotation.
 pub fn render_typed_signature(text: &str) -> Result<Vec<u8>> {
     let font_size = 48.0_f32;
-    let page_width = ((text.chars().count() as f32 * font_size * 0.62).max(80.0)).min(600.0);
+    let page_width = (text.chars().count() as f32 * font_size * 0.62).clamp(80.0, 600.0);
     let page_height = font_size * 1.8;
     with_pdfium(|| unsafe {
         let document = sys::FPDF_CreateNewDocument();

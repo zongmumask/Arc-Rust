@@ -118,8 +118,10 @@ impl UndoStack {
     /// Drop undo entries owned by a temporary session token while preserving
     /// committed model-level entries. The token identity is the grouping key.
     pub fn remove_session_actions(&mut self, token: usize) {
-        self.undo.retain(|entry| entry.undo.session_token() != token);
-        self.redo.retain(|entry| entry.redo.session_token() != token);
+        self.undo
+            .retain(|entry| entry.undo.session_token() != token);
+        self.redo
+            .retain(|entry| entry.redo.session_token() != token);
     }
 }
 
@@ -148,7 +150,12 @@ mod tests {
             "counter"
         }
         fn execute(&self) -> super::super::Result<Box<dyn Command>> {
-            self.target.store(self.target.load(Ordering::SeqCst).wrapping_add(self.delta as usize), Ordering::SeqCst);
+            self.target.store(
+                self.target
+                    .load(Ordering::SeqCst)
+                    .wrapping_add(self.delta as usize),
+                Ordering::SeqCst,
+            );
             Ok(Box::new(Counter {
                 target: self.target.clone(),
                 delta: -self.delta,

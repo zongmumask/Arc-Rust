@@ -143,7 +143,9 @@ pub unsafe extern "C" fn arcpdf_document_page_count(
 #[no_mangle]
 pub extern "C" fn arcpdf_document_close(handle: ArcPdfDocument) -> ArcPdfStatus {
     with_state(|state| {
-        let Ok(index) = (handle.0 as usize).checked_sub(1).ok_or(ArcPdfStatus::ERR_INVALID_HANDLE)
+        let Ok(index) = (handle.0 as usize)
+            .checked_sub(1)
+            .ok_or(ArcPdfStatus::ERR_INVALID_HANDLE)
         else {
             return ArcPdfStatus::ERR_INVALID_HANDLE;
         };
@@ -352,10 +354,13 @@ pub unsafe extern "C" fn arcpdf_smoke(
     let mut text = vec![0u16; 512];
     let text_len = arcpdf_page_text(document, 0, text.as_mut_ptr(), text.len());
     if text_len == 0 {
-        write_c_string("smoke text extraction produced no text", error_out, error_len);
+        write_c_string(
+            "smoke text extraction produced no text",
+            error_out,
+            error_len,
+        );
         arcpdf_document_close(document);
         return ArcPdfStatus::ERR_ENGINE;
     }
     arcpdf_document_close(document)
 }
-

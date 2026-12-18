@@ -7,9 +7,11 @@
 use super::PdfView;
 use crate::annotation_layer::VectorPaintPath;
 use crate::tool_state::ToolKind;
-use arc_pdf_model::{AnnotationEdit, AnnotationKind, PageId, Rect, Vec2};
 use arc_pdf_engine::AnnotationSubtype;
-use gpui::{AppContext, Context, EventEmitter, PathBuilder, Point, Pixels, Rgba, Window, point, px};
+use arc_pdf_model::{AnnotationEdit, AnnotationKind, PageId, Rect, Vec2};
+use gpui::{
+    point, px, AppContext, Context, EventEmitter, PathBuilder, Pixels, Point, Rgba, Window,
+};
 use std::collections::HashSet;
 
 /// Emitted after any drawing annotation is created or erased so the window
@@ -18,8 +20,9 @@ pub struct AnnotationEdited;
 
 impl EventEmitter<AnnotationEdited> for PdfView {}
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) enum DrawingDraft {
+    #[default]
     None,
     Pan {
         start: Point<Pixels>,
@@ -37,12 +40,6 @@ pub(crate) enum DrawingDraft {
     Eraser {
         erased: HashSet<(u32, usize)>,
     },
-}
-
-impl Default for DrawingDraft {
-    fn default() -> Self {
-        Self::None
-    }
 }
 
 impl PdfView {
@@ -119,12 +116,7 @@ impl PdfView {
                         } else {
                             AnnotationKind::TextNote
                         },
-                        rect: Rect::new(
-                            point.x - size / 2.0,
-                            point.y - size / 2.0,
-                            size,
-                            size,
-                        ),
+                        rect: Rect::new(point.x - size / 2.0, point.y - size / 2.0, size, size),
                         points: Vec::new(),
                         color: if self.tool_state.tool() == ToolKind::Stamp {
                             self.draw_color
@@ -156,10 +148,7 @@ impl PdfView {
                 }
                 true
             }
-            ToolKind::Rectangle
-            | ToolKind::Circle
-            | ToolKind::Line
-            | ToolKind::Arrow => {
+            ToolKind::Rectangle | ToolKind::Circle | ToolKind::Line | ToolKind::Arrow => {
                 if let Some((page, point)) = self.point_on_page(position) {
                     self.drawing = DrawingDraft::Shape {
                         page,
@@ -197,17 +186,15 @@ impl PdfView {
         match &mut self.drawing {
             DrawingDraft::Pan { start, offset } => {
                 let delta = gpui::point(position.x - start.x, position.y - start.y);
-                self.scroll_handle.set_offset(gpui::point(
-                    offset.x - delta.x,
-                    offset.y - delta.y,
-                ));
+                self.scroll_handle
+                    .set_offset(gpui::point(offset.x - delta.x, offset.y - delta.y));
                 cx.notify();
                 true
             }
             DrawingDraft::Ink { page, points } => {
                 if let Some((point_page, point)) = page_point {
                     if point_page == *page
-                        && points.last().map_or(true, |last| {
+                        && points.last().is_none_or(|last| {
                             (last.x - point.x).abs() + (last.y - point.y).abs() > 1.0
                         })
                     {
@@ -304,7 +291,11 @@ impl PdfView {
         let this = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
             let created = actor.create_annotation(edit).await;
-            let snapshots = actor.annotations().await.ok().and_then(|result| result.ok());
+            let snapshots = actor
+                .annotations()
+                .await
+                .ok()
+                .and_then(|result| result.ok());
             if let Some(this) = this.upgrade() {
                 cx.update_entity(&this, |view: &mut Self, cx| {
                     if let Some(items) = snapshots {

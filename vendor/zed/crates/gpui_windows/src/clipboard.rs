@@ -135,31 +135,54 @@ pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
 /// line, when there is no text.
 fn quiet_md_adjust(entries: &mut Vec<ClipboardEntry>) {
     let available = |f: u32| unsafe { IsClipboardFormatAvailable(f) }.is_ok();
-    let image_ix = entries.iter().position(|e| matches!(e, ClipboardEntry::Image(_)));
+    let image_ix = entries
+        .iter()
+        .position(|e| matches!(e, ClipboardEntry::Image(_)));
     if let Some(ix) = image_ix
         && let ClipboardEntry::Image(image) = &entries[ix]
         && image.format == ImageFormat::Bmp
     {
-        let png = [*CLIPBOARD_PNG_FORMAT, *CLIPBOARD_JPG_FORMAT, *CLIPBOARD_GIF_FORMAT, *CLIPBOARD_SVG_FORMAT]
-            .into_iter()
-            .filter(|f| available(*f))
-            .find_map(read_image)
-            .or_else(|| {
-                let bytes = convert_to_png(&dib_to_bmp(get_clipboard_data(CF_DIB.0 as u32)?.as_bytes())?, ImageFormat::Bmp)?;
-                let id = hash(&bytes);
-                Some(ClipboardEntry::Image(Image { format: ImageFormat::Png, bytes, id }))
-            });
+        let png = [
+            *CLIPBOARD_PNG_FORMAT,
+            *CLIPBOARD_JPG_FORMAT,
+            *CLIPBOARD_GIF_FORMAT,
+            *CLIPBOARD_SVG_FORMAT,
+        ]
+        .into_iter()
+        .filter(|f| available(*f))
+        .find_map(read_image)
+        .or_else(|| {
+            let bytes = convert_to_png(
+                &dib_to_bmp(get_clipboard_data(CF_DIB.0 as u32)?.as_bytes())?,
+                ImageFormat::Bmp,
+            )?;
+            let id = hash(&bytes);
+            Some(ClipboardEntry::Image(Image {
+                format: ImageFormat::Png,
+                bytes,
+                id,
+            }))
+        });
         match png {
             Some(png) => entries[ix] = png,
-            None => { entries.remove(ix); }
+            None => {
+                entries.remove(ix);
+            }
         }
     }
-    let has_image = entries.iter().any(|e| matches!(e, ClipboardEntry::Image(_)));
-    let has_text = entries.iter().any(|e| matches!(e, ClipboardEntry::String(_)));
-    let files: Vec<std::path::PathBuf> = entries.iter().find_map(|e| match e {
-        ClipboardEntry::ExternalPaths(paths) => Some(paths.paths().to_vec()),
-        _ => None,
-    }).unwrap_or_default();
+    let has_image = entries
+        .iter()
+        .any(|e| matches!(e, ClipboardEntry::Image(_)));
+    let has_text = entries
+        .iter()
+        .any(|e| matches!(e, ClipboardEntry::String(_)));
+    let files: Vec<std::path::PathBuf> = entries
+        .iter()
+        .find_map(|e| match e {
+            ClipboardEntry::ExternalPaths(paths) => Some(paths.paths().to_vec()),
+            _ => None,
+        })
+        .unwrap_or_default();
     if !has_image && !files.is_empty() {
         let images: Vec<_> = files.iter().map_while(|f| read_image_file(f)).collect();
         if images.len() == files.len() {
@@ -183,7 +206,9 @@ fn read_image_file(path: &std::path::Path) -> Option<ClipboardEntry> {
         "svg" => ImageFormat::Svg,
         _ => return None,
     };
-    let bytes = std::fs::read(path).map_err(|e| log::warn!("Failed to read copied image {path:?}: {e}")).ok()?;
+    let bytes = std::fs::read(path)
+        .map_err(|e| log::warn!("Failed to read copied image {path:?}: {e}"))
+        .ok()?;
     let id = hash(&bytes);
     Some(ClipboardEntry::Image(Image { format, bytes, id }))
 }
@@ -206,7 +231,13 @@ fn dib_to_bmp(dib: &[u8]) -> Option<Vec<u8>> {
         (40, 6) => 16,
         _ => 0,
     };
-    let colors = if used > 0 { used } else if bits <= 8 { 1 << bits } else { 0 };
+    let colors = if used > 0 {
+        used
+    } else if bits <= 8 {
+        1 << bits
+    } else {
+        0
+    };
     let offset = 14 + header + masks + colors * 4;
     let mut bmp = Vec::with_capacity(14 + dib.len());
     bmp.extend_from_slice(b"BM");

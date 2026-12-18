@@ -58,8 +58,7 @@ impl TextEditSession {
     /// Dynamic `isEmpty`: true until a semantic change differs from the
     /// captured baseline, and again after `mark_saved`.
     pub fn is_empty(&self) -> bool {
-        self.saved
-            || self.current.semantic_string() == self.before.semantic_string()
+        self.saved || self.current.semantic_string() == self.before.semantic_string()
     }
 
     /// Build the reversible command for the current edit. Empty sessions

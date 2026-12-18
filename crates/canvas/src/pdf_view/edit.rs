@@ -7,9 +7,9 @@
 
 use super::PdfView;
 use crate::tool_state::{ToolKind, WorkMode};
-use arc_pdf_model::{PageId, Rect, Vec2};
 use arc_pdf_engine::{element_at, PageElement, PageElementKind, ParagraphSnapshot};
-use gpui::{AppContext, Context, PathBuilder, Point, Pixels, point, px};
+use arc_pdf_model::{PageId, Rect, Vec2};
+use gpui::{point, px, AppContext, Context, PathBuilder, Pixels, Point};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,11 +84,7 @@ impl PdfView {
 
     /// Swift `EditableHoverController.filterElement`: each creation mode
     /// highlights only its own element type; the selection tool sees all.
-    fn filtered_hover_element(
-        &self,
-        element: PageElement,
-        tool: ToolKind,
-    ) -> Option<PageElement> {
+    fn filtered_hover_element(&self, element: PageElement, tool: ToolKind) -> Option<PageElement> {
         let matches = match tool {
             ToolKind::Read => true,
             ToolKind::Text => matches!(element.kind, PageElementKind::Paragraph(_)),
@@ -305,7 +301,12 @@ impl PdfView {
         let border_top = outer_top + EDIT_CONTROL_MARGIN_PT * zoom;
         let border_right = outer_right - EDIT_CONTROL_MARGIN_PT * zoom;
         let border_bottom = outer_bottom - EDIT_CONTROL_MARGIN_PT * zoom;
-        let blue = Rgba { r: 0.0, g: 0.478, b: 1.0, a: 1.0 };
+        let blue = Rgba {
+            r: 0.0,
+            g: 0.478,
+            b: 1.0,
+            a: 1.0,
+        };
         let mut out = Vec::new();
 
         let mut border = PathBuilder::stroke(px(0.6)).dash_array(&[px(4.), px(2.)]);
@@ -329,7 +330,12 @@ impl PdfView {
             if let Ok(path) = fill.build() {
                 out.push(crate::annotation_layer::VectorPaintPath {
                     path,
-                    color: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
+                    color: Rgba {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 1.0,
+                    },
                 });
             }
             let mut stroke = PathBuilder::stroke(px(1.0));

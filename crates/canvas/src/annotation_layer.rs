@@ -5,10 +5,10 @@
 //! lifecycle. This module models only the choice and stable identity; the
 //! raster itself is produced by the PDFium actor from a send-safe snapshot.
 
-use arc_pdf_model::{PageId, Rect, Vec2};
 use arc_pdf_engine::{
     AnnotationSubtype, AnnotationVectorSnapshot, AppearancePath, PathOp, Rgb, VectorGeometry,
 };
+use arc_pdf_model::{PageId, Rect, Vec2};
 use arc_pdf_render::ScaleBucket;
 use gpui::{
     px, FillOptions, FillRule, LineCap, LineJoin, Path, PathBuilder, PathStyle, Pixels,
@@ -206,14 +206,23 @@ pub(crate) fn build_vector_paths(
         VectorGeometry::Paths { paths, .. } => {
             for path in paths {
                 if path.has_fill {
-                    let mut builder = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
-                        fill_rule: if path.fill_type == 2 {
-                            FillRule::EvenOdd
-                        } else {
-                            FillRule::NonZero
-                        },
-                    }));
-                    append_ops(&mut builder, path, origin_x, origin_y, page_height, zoom, inset);
+                    let mut builder =
+                        PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+                            fill_rule: if path.fill_type == 2 {
+                                FillRule::EvenOdd
+                            } else {
+                                FillRule::NonZero
+                            },
+                        }));
+                    append_ops(
+                        &mut builder,
+                        path,
+                        origin_x,
+                        origin_y,
+                        page_height,
+                        zoom,
+                        inset,
+                    );
                     if let (Ok(gpui_path), Some(color)) = (builder.build(), path.fill) {
                         out.push(VectorPaintPath {
                             path: gpui_path,
@@ -244,7 +253,15 @@ pub(crate) fn build_vector_paths(
                     let mut builder = PathBuilder::stroke(px(options.line_width))
                         .with_style(PathStyle::Stroke(options))
                         .dash_array(&dash);
-                    append_ops(&mut builder, path, origin_x, origin_y, page_height, zoom, inset);
+                    append_ops(
+                        &mut builder,
+                        path,
+                        origin_x,
+                        origin_y,
+                        page_height,
+                        zoom,
+                        inset,
+                    );
                     if let (Ok(gpui_path), Some(color)) = (builder.build(), path.stroke) {
                         out.push(VectorPaintPath {
                             path: gpui_path,
@@ -367,7 +384,10 @@ mod tests {
                 line_width: 2.0,
             },
         };
-        assert_eq!(build_vector_paths(&base, 0.0, 0.0, 200.0, 2.0, 0.0).len(), 1);
+        assert_eq!(
+            build_vector_paths(&base, 0.0, 0.0, 200.0, 2.0, 0.0).len(),
+            1
+        );
 
         let shape = AnnotationVectorSnapshot {
             subtype: AnnotationSubtype::Square,
@@ -395,6 +415,9 @@ mod tests {
                 }],
             },
         };
-        assert_eq!(build_vector_paths(&shape, 0.0, 0.0, 200.0, 2.0, 0.0).len(), 1);
+        assert_eq!(
+            build_vector_paths(&shape, 0.0, 0.0, 200.0, 2.0, 0.0).len(),
+            1
+        );
     }
 }

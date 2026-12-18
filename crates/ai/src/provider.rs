@@ -6,7 +6,7 @@ use futures::StreamExt;
 use serde::Serialize;
 
 use crate::error::{AIError, Result};
-use crate::models::{AIProviderType, AIResponse, AIMessage};
+use crate::models::{AIMessage, AIProviderType, AIResponse};
 
 /// Provider wire protocol family.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -233,22 +233,41 @@ where
             if let Some(delta) = extract_delta(protocol, &json) {
                 if !delta.is_empty() {
                     accumulated.push_str(&delta);
-                    on_chunk(StreamEvent { accumulated: accumulated.clone() });
+                    on_chunk(StreamEvent {
+                        accumulated: accumulated.clone(),
+                    });
                 }
             }
             // Accumulate tool-call fragments by index (OpenAIProvider.swift
             // ToolCallAccumulator): delta.tool_calls[i].function.arguments/id/name.
             if protocol == Protocol::OpenAi {
-                if let Some(calls) = json.get("choices").and_then(|c| c.get(0)).and_then(|c| c.get("delta")).and_then(|d| d.get("tool_calls")).and_then(|v| v.as_array()) {
-                    let mut acc = tool_calls.take().and_then(|v| v.as_array().cloned()).unwrap_or_default();
+                if let Some(calls) = json
+                    .get("choices")
+                    .and_then(|c| c.get(0))
+                    .and_then(|c| c.get("delta"))
+                    .and_then(|d| d.get("tool_calls"))
+                    .and_then(|v| v.as_array())
+                {
+                    let mut acc = tool_calls
+                        .take()
+                        .and_then(|v| v.as_array().cloned())
+                        .unwrap_or_default();
                     for call in calls {
-                        let index = call.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-                        while acc.len() <= index { acc.push(serde_json::json!({"id": "", "name": "", "arguments": ""})); }
-                        if let Some(id) = call.get("id").and_then(|v| v.as_str()) { acc[index]["id"] = serde_json::Value::String(id.to_string()); }
+                        let index =
+                            call.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                        while acc.len() <= index {
+                            acc.push(serde_json::json!({"id": "", "name": "", "arguments": ""}));
+                        }
+                        if let Some(id) = call.get("id").and_then(|v| v.as_str()) {
+                            acc[index]["id"] = serde_json::Value::String(id.to_string());
+                        }
                         if let Some(function) = call.get("function") {
-                            if let Some(name) = function.get("name").and_then(|v| v.as_str()) { acc[index]["name"] = serde_json::Value::String(name.to_string()); }
+                            if let Some(name) = function.get("name").and_then(|v| v.as_str()) {
+                                acc[index]["name"] = serde_json::Value::String(name.to_string());
+                            }
                             if let Some(args) = function.get("arguments").and_then(|v| v.as_str()) {
-                                let cur = acc[index]["arguments"].as_str().unwrap_or("").to_string();
+                                let cur =
+                                    acc[index]["arguments"].as_str().unwrap_or("").to_string();
                                 acc[index]["arguments"] = serde_json::Value::String(cur + args);
                             }
                         }

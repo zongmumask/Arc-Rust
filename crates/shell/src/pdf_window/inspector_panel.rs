@@ -203,12 +203,7 @@ impl PdfWindow {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.adjust_image_size(width, 1.0, cx);
                             }))
-                            .child(
-                                svg()
-                                    .data(STEPPER_UP)
-                                    .size(px(8.))
-                                    .text_color(muted),
-                            ),
+                            .child(svg().data(STEPPER_UP).size(px(8.)).text_color(muted)),
                     )
                     .child(
                         div()
@@ -222,12 +217,7 @@ impl PdfWindow {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.adjust_image_size(width, -1.0, cx);
                             }))
-                            .child(
-                                svg()
-                                    .data(STEPPER_DOWN)
-                                    .size(px(8.))
-                                    .text_color(muted),
-                            ),
+                            .child(svg().data(STEPPER_DOWN).size(px(8.)).text_color(muted)),
                     ),
             );
         }
@@ -278,7 +268,12 @@ impl PdfWindow {
                 dark,
                 cx,
             ))
-            .child(div().text_size(px(13.)).text_color(Self::muted(dark)).child(":"))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(Self::muted(dark))
+                    .child(":"),
+            )
             .child(Self::image_stepper(
                 "image-height-stepper",
                 self.image_height,
@@ -303,12 +298,13 @@ impl PdfWindow {
             })
             .hover(|style| style.bg(HOVER_BG))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .text_size(px(14.))
-                    .text_color(Self::fg(dark))
-                    .child(if self.image_aspect_locked { "🔒" } else { "🔓" }),
-            );
+            .child(div().text_size(px(14.)).text_color(Self::fg(dark)).child(
+                if self.image_aspect_locked {
+                    "🔒"
+                } else {
+                    "🔓"
+                },
+            ));
         size_row = if dimmed {
             size_row.child(lock)
         } else {
@@ -323,29 +319,23 @@ impl PdfWindow {
 
         // Rotate & Flip
         body = body.child(Self::heading(tr("Rotate & Flip"), dark));
-        let rotations: [(&'static str, &'static [u8], fn(&mut Self, &mut Context<Self>)); 4] = [
-            (
-                "image-rotate-ccw",
-                ROTATE_CCW,
-                |this, cx| {
-                    this.transform_selected_image(|m| arc_pdf_engine::rotate(m, false), cx)
-                },
-            ),
-            (
-                "image-rotate-cw",
-                ROTATE_CW,
-                |this, cx| this.transform_selected_image(|m| arc_pdf_engine::rotate(m, true), cx),
-            ),
-            (
-                "image-flip-h",
-                FLIP_H,
-                |this, cx| this.transform_selected_image(|m| arc_pdf_engine::flip(m, true), cx),
-            ),
-            (
-                "image-flip-v",
-                FLIP_V,
-                |this, cx| this.transform_selected_image(|m| arc_pdf_engine::flip(m, false), cx),
-            ),
+        let rotations: [(
+            &'static str,
+            &'static [u8],
+            fn(&mut Self, &mut Context<Self>),
+        ); 4] = [
+            ("image-rotate-ccw", ROTATE_CCW, |this, cx| {
+                this.transform_selected_image(|m| arc_pdf_engine::rotate(m, false), cx)
+            }),
+            ("image-rotate-cw", ROTATE_CW, |this, cx| {
+                this.transform_selected_image(|m| arc_pdf_engine::rotate(m, true), cx)
+            }),
+            ("image-flip-h", FLIP_H, |this, cx| {
+                this.transform_selected_image(|m| arc_pdf_engine::flip(m, true), cx)
+            }),
+            ("image-flip-v", FLIP_V, |this, cx| {
+                this.transform_selected_image(|m| arc_pdf_engine::flip(m, false), cx)
+            }),
         ];
         let mut rotate_row = div().h(px(28.)).flex().items_center().justify_between();
         for (id, icon, action) in rotations {
@@ -419,18 +409,15 @@ impl PdfWindow {
         if let Some(key) = self.selected_vector {
             if let Some(matrix) = self.page_vectors.get(&key).copied() {
                 let rect = Self::object_rect(matrix);
-                body = body.child(
-                    div()
-                        .text_size(px(13.))
-                        .text_color(Self::fg(dark))
-                        .child(format!(
-                            "Page {} · path {} · {:.0}×{:.0}",
-                            key.0.0 + 1,
-                            key.1,
-                            rect.size.width,
-                            rect.size.height
-                        )),
-                );
+                body = body.child(div().text_size(px(13.)).text_color(Self::fg(dark)).child(
+                    format!(
+                        "Page {} · path {} · {:.0}×{:.0}",
+                        key.0 .0 + 1,
+                        key.1,
+                        rect.size.width,
+                        rect.size.height
+                    ),
+                ));
                 if !dimmed {
                     body = body.child(
                         div()
@@ -482,7 +469,11 @@ impl PdfWindow {
                     .justify_center()
                     .rounded(px(14.))
                     .bg(if self.link_mode == LinkMode::Page {
-                        if dark { hsla(0., 0., 1., 0.15) } else { rgb(0xFFFFFF).into() }
+                        if dark {
+                            hsla(0., 0., 1., 0.15)
+                        } else {
+                            rgb(0xFFFFFF).into()
+                        }
                     } else {
                         hsla(0., 0., 0., 0.)
                     })
@@ -499,7 +490,11 @@ impl PdfWindow {
                     .justify_center()
                     .rounded(px(14.))
                     .bg(if self.link_mode == LinkMode::Web {
-                        if dark { hsla(0., 0., 1., 0.15) } else { rgb(0xFFFFFF).into() }
+                        if dark {
+                            hsla(0., 0., 1., 0.15)
+                        } else {
+                            rgb(0xFFFFFF).into()
+                        }
                     } else {
                         hsla(0., 0., 0., 0.)
                     })

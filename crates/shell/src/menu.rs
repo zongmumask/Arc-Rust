@@ -8,9 +8,9 @@ use crate::pdf_window::{
     EditMode, MarkupHighlight, MarkupNote, MarkupStrikeout, MarkupUnderline, PagesView, Redo, Save,
     Undo,
 };
+use crate::settings_window::SettingsWindow;
 use crate::tabbed_pdf_window::TabbedPdfWindow;
 use gpui::{App, Menu, MenuItem, OsAction};
-use crate::settings_window::SettingsWindow;
 use std::path::PathBuf;
 
 /// Action carrying a path for `File ▸ Open Recent` entries.

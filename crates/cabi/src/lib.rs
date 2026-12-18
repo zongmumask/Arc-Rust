@@ -33,12 +33,10 @@ pub use types::*;
 mod tests {
     use super::*;
     use std::ffi::{CStr, CString};
-    use std::os::raw::c_int;
-    use std::path::PathBuf;
 
     fn fixture_path() -> CString {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/smoke.pdf");
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/smoke.pdf");
         CString::new(path.to_string_lossy().as_bytes()).expect("fixture path")
     }
 
@@ -64,12 +62,7 @@ mod tests {
         let mut out = [0i8; 64];
         // SAFETY: all strings and the buffer are valid for the call.
         let status = unsafe {
-            arcpdf_resolve_string(
-                key.as_ptr(),
-                fallback.as_ptr(),
-                out.as_mut_ptr(),
-                out.len(),
-            )
+            arcpdf_resolve_string(key.as_ptr(), fallback.as_ptr(), out.as_mut_ptr(), out.len())
         };
         assert_eq!(status, ArcPdfStatus::OK);
         let resolved = unsafe { CStr::from_ptr(out.as_ptr()) }.to_string_lossy();

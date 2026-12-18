@@ -35,7 +35,11 @@ impl Matrix {
     };
 
     pub const fn translated(e: f32, f: f32) -> Self {
-        Self { e, f, ..Self::IDENTITY }
+        Self {
+            e,
+            f,
+            ..Self::IDENTITY
+        }
     }
 }
 
@@ -234,14 +238,22 @@ impl ParagraphModel {
             ($end:expr, $hard:expr) => {{
                 let hard_break: bool = $hard;
                 if current_indices.is_empty() {
-                    let extra = if hard_break || pending_para_after { para_after } else { 0.0 };
+                    let extra = if hard_break || pending_para_after {
+                        para_after
+                    } else {
+                        0.0
+                    };
                     pending_para_after = false;
                     let _prev = prev_line_max.unwrap_or(measured_font);
                     y_offset -= spacing * multiplier + extra;
                     prev_line_max = Some(0.0);
                 } else {
                     if prev_line_max.is_some() {
-                        let extra = if hard_break || pending_para_after { para_after } else { 0.0 };
+                        let extra = if hard_break || pending_para_after {
+                            para_after
+                        } else {
+                            0.0
+                        };
                         pending_para_after = false;
                         y_offset -= spacing * multiplier + extra;
                     }
@@ -494,7 +506,13 @@ impl ParagraphModel {
                 None
             };
             let (matrix, font_size, advance, char_spacing, word_spacing) = match &base {
-                Some(b) => (b.matrix, b.font_size, b.advance, b.char_spacing, b.word_spacing),
+                Some(b) => (
+                    b.matrix,
+                    b.font_size,
+                    b.advance,
+                    b.char_spacing,
+                    b.word_spacing,
+                ),
                 None => (
                     self.baseline_matrix,
                     self.typing_font_size,
@@ -593,7 +611,11 @@ mod tests {
             ..Default::default()
         };
         brk.advance = 0.0;
-        m.characters = vec![glyph("a", 0.0, 10.0, 12.0), brk, glyph("b", 0.0, 10.0, 12.0)];
+        m.characters = vec![
+            glyph("a", 0.0, 10.0, 12.0),
+            brk,
+            glyph("b", 0.0, 10.0, 12.0),
+        ];
         m.reflow();
         assert_eq!(m.reflowed_lines.len(), 2);
     }

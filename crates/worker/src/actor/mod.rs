@@ -46,9 +46,7 @@ impl PdfiumActor {
         receiver
     }
 
-    pub fn outline(
-        &self,
-    ) -> oneshot::Receiver<Result<Vec<arc_pdfium::OutlineNode>, ActorError>> {
+    pub fn outline(&self) -> oneshot::Receiver<Result<Vec<arc_pdfium::OutlineNode>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self.sender.unbounded_send(Request::Outline(reply));
         receiver
@@ -79,9 +77,7 @@ impl PdfiumActor {
         receiver
     }
 
-    pub fn layers(
-        &self,
-    ) -> oneshot::Receiver<Result<Vec<message::LayerSnapshot>, ActorError>> {
+    pub fn layers(&self) -> oneshot::Receiver<Result<Vec<message::LayerSnapshot>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self.sender.unbounded_send(Request::Layers(reply));
         receiver
@@ -117,7 +113,9 @@ impl PdfiumActor {
         page: PageId,
     ) -> oneshot::Receiver<Result<arc_pdf_model::TextModel, ActorError>> {
         let (reply, receiver) = oneshot::channel();
-        let _ = self.sender.unbounded_send(Request::ExtractText { page, reply });
+        let _ = self
+            .sender
+            .unbounded_send(Request::ExtractText { page, reply });
         receiver
     }
 
@@ -156,7 +154,9 @@ impl PdfiumActor {
         point: Vec2,
     ) -> oneshot::Receiver<Result<Option<usize>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
-        let _ = self.sender.unbounded_send(Request::HitTestText { page, point, reply });
+        let _ = self
+            .sender
+            .unbounded_send(Request::HitTestText { page, point, reply });
         receiver
     }
 
@@ -179,7 +179,9 @@ impl PdfiumActor {
         page: PageId,
     ) -> oneshot::Receiver<Result<Vec<arc_pdf_edit::PageElement>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
-        let _ = self.sender.unbounded_send(Request::ExtractElements { page, reply });
+        let _ = self
+            .sender
+            .unbounded_send(Request::ExtractElements { page, reply });
         receiver
     }
 
@@ -210,7 +212,9 @@ impl PdfiumActor {
         edit: edit::MarkupEdit,
     ) -> oneshot::Receiver<Result<Option<usize>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
-        let _ = self.sender.unbounded_send(Request::CreateMarkup { edit, reply });
+        let _ = self
+            .sender
+            .unbounded_send(Request::CreateMarkup { edit, reply });
         receiver
     }
 
@@ -220,7 +224,9 @@ impl PdfiumActor {
         edit: arc_pdf_model::AnnotationEdit,
     ) -> oneshot::Receiver<Result<Option<usize>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
-        let _ = self.sender.unbounded_send(Request::CreateAnnotation { edit, reply });
+        let _ = self
+            .sender
+            .unbounded_send(Request::CreateAnnotation { edit, reply });
         receiver
     }
 
@@ -230,30 +236,32 @@ impl PdfiumActor {
         edit: arc_pdf_model::FillSignEdit,
     ) -> oneshot::Receiver<Result<Option<usize>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
-        let _ = self.sender.unbounded_send(Request::CreateFillSign { edit, reply });
+        let _ = self
+            .sender
+            .unbounded_send(Request::CreateFillSign { edit, reply });
         receiver
     }
 
     /// Rotate one page clockwise.
     pub fn rotate_page(&self, index: usize) -> oneshot::Receiver<Result<bool, ActorError>> {
         let (reply, receiver) = oneshot::channel();
-        let _ = self.sender.unbounded_send(Request::RotatePage { index, reply });
+        let _ = self
+            .sender
+            .unbounded_send(Request::RotatePage { index, reply });
         receiver
     }
 
     /// Delete one page; undo restores it from an in-memory single-page PDF.
     pub fn delete_page(&self, index: usize) -> oneshot::Receiver<Result<bool, ActorError>> {
         let (reply, receiver) = oneshot::channel();
-        let _ = self.sender.unbounded_send(Request::DeletePage { index, reply });
+        let _ = self
+            .sender
+            .unbounded_send(Request::DeletePage { index, reply });
         receiver
     }
 
     /// Move one page to another position.
-    pub fn move_page(
-        &self,
-        from: usize,
-        to: usize,
-    ) -> oneshot::Receiver<Result<bool, ActorError>> {
+    pub fn move_page(&self, from: usize, to: usize) -> oneshot::Receiver<Result<bool, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self
             .sender
@@ -301,7 +309,9 @@ impl PdfiumActor {
         indices: Vec<usize>,
     ) -> oneshot::Receiver<Result<Vec<u8>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
-        let _ = self.sender.unbounded_send(Request::ExportPages { indices, reply });
+        let _ = self
+            .sender
+            .unbounded_send(Request::ExportPages { indices, reply });
         receiver
     }
 
@@ -380,14 +390,12 @@ impl PdfiumActor {
         state: arc_pdf_model::AnnotationState,
     ) -> oneshot::Receiver<Result<bool, ActorError>> {
         let (reply, receiver) = oneshot::channel();
-        let _ = self
-            .sender
-            .unbounded_send(Request::UpdateAnnotation {
-                page,
-                index,
-                state,
-                reply,
-            });
+        let _ = self.sender.unbounded_send(Request::UpdateAnnotation {
+            page,
+            index,
+            state,
+            reply,
+        });
         receiver
     }
 
@@ -401,15 +409,13 @@ impl PdfiumActor {
         dy: f32,
     ) -> oneshot::Receiver<Result<bool, ActorError>> {
         let (reply, receiver) = oneshot::channel();
-        let _ = self
-            .sender
-            .unbounded_send(Request::MoveInkAnnotation {
-                page,
-                index,
-                dx,
-                dy,
-                reply,
-            });
+        let _ = self.sender.unbounded_send(Request::MoveInkAnnotation {
+            page,
+            index,
+            dx,
+            dy,
+            reply,
+        });
         receiver
     }
 
@@ -418,7 +424,9 @@ impl PdfiumActor {
         edit: arc_pdf_edit::ImageEdit,
     ) -> oneshot::Receiver<Result<Option<usize>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
-        let _ = self.sender.unbounded_send(Request::CreateImage { edit, reply });
+        let _ = self
+            .sender
+            .unbounded_send(Request::CreateImage { edit, reply });
         receiver
     }
 
@@ -460,7 +468,9 @@ impl PdfiumActor {
         index: usize,
     ) -> oneshot::Receiver<Result<bool, ActorError>> {
         let (reply, receiver) = oneshot::channel();
-        let _ = self.sender.unbounded_send(Request::RemoveObject { edit, index, reply });
+        let _ = self
+            .sender
+            .unbounded_send(Request::RemoveObject { edit, index, reply });
         receiver
     }
 
@@ -526,7 +536,9 @@ impl PdfiumActor {
         command: edit::EditCommand,
     ) -> oneshot::Receiver<Result<u64, ActorError>> {
         let (reply, receiver) = oneshot::channel();
-        let _ = self.sender.unbounded_send(Request::BeginSession { command, reply });
+        let _ = self
+            .sender
+            .unbounded_send(Request::BeginSession { command, reply });
         receiver
     }
 
@@ -537,14 +549,18 @@ impl PdfiumActor {
         command: edit::EditCommand,
     ) -> oneshot::Receiver<Result<bool, ActorError>> {
         let (reply, receiver) = oneshot::channel();
-        let _ = self.sender.unbounded_send(Request::CommitSession { id, command, reply });
+        let _ = self
+            .sender
+            .unbounded_send(Request::CommitSession { id, command, reply });
         receiver
     }
 
     /// Cancel/end an active session without committing.
     pub fn end_session(&self, id: u64) -> oneshot::Receiver<Result<(), ActorError>> {
         let (reply, receiver) = oneshot::channel();
-        let _ = self.sender.unbounded_send(Request::EndSession { id, reply });
+        let _ = self
+            .sender
+            .unbounded_send(Request::EndSession { id, reply });
         receiver
     }
 
@@ -601,11 +617,9 @@ impl PdfiumActor {
         index: usize,
     ) -> oneshot::Receiver<Result<Option<arc_pdfium::AnnotationVectorSnapshot>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
-        let _ = self.sender.unbounded_send(Request::AnnotationGeometry {
-            page,
-            index,
-            reply,
-        });
+        let _ = self
+            .sender
+            .unbounded_send(Request::AnnotationGeometry { page, index, reply });
         receiver
     }
 
@@ -616,11 +630,9 @@ impl PdfiumActor {
         index: usize,
     ) -> oneshot::Receiver<Result<Option<arc_pdfium::AnnotationSnapshot>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
-        let _ = self.sender.unbounded_send(Request::AnnotationSnapshotAt {
-            page,
-            index,
-            reply,
-        });
+        let _ = self
+            .sender
+            .unbounded_send(Request::AnnotationSnapshotAt { page, index, reply });
         receiver
     }
 
@@ -631,11 +643,9 @@ impl PdfiumActor {
         index: usize,
     ) -> oneshot::Receiver<Result<Option<arc_pdf_model::AnnotationState>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
-        let _ = self.sender.unbounded_send(Request::AnnotationStateAt {
-            page,
-            index,
-            reply,
-        });
+        let _ = self
+            .sender
+            .unbounded_send(Request::AnnotationStateAt { page, index, reply });
         receiver
     }
 
@@ -646,17 +656,13 @@ impl PdfiumActor {
         index: usize,
     ) -> oneshot::Receiver<Result<Option<arc_pdf_model::AnnotationEdit>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
-        let _ = self.sender.unbounded_send(Request::AnnotationEditAt {
-            page,
-            index,
-            reply,
-        });
+        let _ = self
+            .sender
+            .unbounded_send(Request::AnnotationEditAt { page, index, reply });
         receiver
     }
 
-    pub fn edit_snapshot(
-        &self,
-    ) -> oneshot::Receiver<Result<edit::EditSnapshot, ActorError>> {
+    pub fn edit_snapshot(&self) -> oneshot::Receiver<Result<edit::EditSnapshot, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self.sender.unbounded_send(Request::EditSnapshot(reply));
         receiver
@@ -669,10 +675,6 @@ impl PdfiumActor {
         receiver
     }
 }
-
-
-
-
 
 #[cfg(test)]
 mod tests {
@@ -692,9 +694,14 @@ mod tests {
 
     #[test]
     fn text_edit_inverse_swaps_before_and_after_models() {
-        use arc_pdf_model::{GlyphInfo, PageId, Rect, TextRun, Vec2, TextModel};
+        use arc_pdf_model::{GlyphInfo, PageId, Rect, TextModel, TextRun, Vec2};
 
-        let glyph = GlyphInfo::simple(b'A' as u32, 'A', Vec2::new(10.0, 10.0), Rect::new(10.0, 10.0, 6.0, 12.0));
+        let glyph = GlyphInfo::simple(
+            b'A' as u32,
+            'A',
+            Vec2::new(10.0, 10.0),
+            Rect::new(10.0, 10.0, 6.0, 12.0),
+        );
         let run = TextRun {
             font_name: "Helvetica".into(),
             font_size: 12.0,

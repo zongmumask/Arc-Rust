@@ -10,9 +10,7 @@ mod viewport;
 mod webp;
 
 pub use cache::RenderCache;
-pub use scheduler::{
-    PriorityRenderQueue, RenderScheduler, SchedulerDecision, SubmitResult,
-};
+pub use scheduler::{PriorityRenderQueue, RenderScheduler, SchedulerDecision, SubmitResult};
 pub use viewport::{
     Priority, RenderFlags, RenderKey, RenderRequest, RenderRole, RequestToken, ScaleBucket,
     TileCoord, TileGrid, Viewport, PREFETCH_VERTICAL_FACTOR, TILE_SIZE_PT,
@@ -172,8 +170,14 @@ mod tests {
             RenderFlags::default(),
         );
         let mut queue = PriorityRenderQueue::new(8);
-        assert_eq!(queue.submit(low, Priority::Prefetch).decision, SchedulerDecision::Submit);
-        assert_eq!(queue.submit(high, Priority::VisibleTile).decision, SchedulerDecision::Submit);
+        assert_eq!(
+            queue.submit(low, Priority::Prefetch).decision,
+            SchedulerDecision::Submit
+        );
+        assert_eq!(
+            queue.submit(high, Priority::VisibleTile).decision,
+            SchedulerDecision::Submit
+        );
         assert_eq!(queue.pop().unwrap().0, high);
         assert_eq!(queue.pop().unwrap().0, low);
     }
@@ -192,9 +196,18 @@ mod tests {
             )
         };
         let mut queue = PriorityRenderQueue::new(2);
-        assert_eq!(queue.submit(key(0), Priority::Prefetch).decision, SchedulerDecision::Submit);
-        assert_eq!(queue.submit(key(0), Priority::VisibleTile).decision, SchedulerDecision::Duplicate);
-        assert_eq!(queue.submit(key(1), Priority::Prefetch).decision, SchedulerDecision::Submit);
+        assert_eq!(
+            queue.submit(key(0), Priority::Prefetch).decision,
+            SchedulerDecision::Submit
+        );
+        assert_eq!(
+            queue.submit(key(0), Priority::VisibleTile).decision,
+            SchedulerDecision::Duplicate
+        );
+        assert_eq!(
+            queue.submit(key(1), Priority::Prefetch).decision,
+            SchedulerDecision::Submit
+        );
         let result = queue.submit(key(2), Priority::VisibleTile);
         assert_eq!(result.decision, SchedulerDecision::Submit);
         assert_eq!(result.evicted.len(), 1);

@@ -85,14 +85,17 @@ impl ContextMenuState {
                 tr(key).trim_end().replace("%@", value)
             };
             items.push(
-                ContextMenuItem::action("context-lookup", "Look Up")
-                    .label(fill("Look Up", &word)),
+                ContextMenuItem::action("context-lookup", "Look Up").label(fill("Look Up", &word)),
             );
             items.push(
                 ContextMenuItem::action("context-translate", "Translate")
                     .label(fill("Translate", &word)),
             );
-            let engine = if search_engine_is_cn() { "百度" } else { "Google" };
+            let engine = if search_engine_is_cn() {
+                "百度"
+            } else {
+                "Google"
+            };
             items.push(
                 ContextMenuItem::action("context-search", "Search with")
                     .label(fill("Search with", engine)),

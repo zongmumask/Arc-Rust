@@ -249,7 +249,11 @@ impl WebTextSystem {
 impl PlatformTextSystem for WebTextSystem {
     // quiet.md: fonts loaded into GPUI have outlines; the browser's canvas
     // fallback fonts don't.
-    fn glyph_outline(&self, font_id: FontId, glyph_id: GlyphId) -> Option<Vec<gpui::GlyphOutlineCmd>> {
+    fn glyph_outline(
+        &self,
+        font_id: FontId,
+        glyph_id: GlyphId,
+    ) -> Option<Vec<gpui::GlyphOutlineCmd>> {
         if font_id.0 & CANVAS_FONT_BIT != 0 {
             return None;
         }

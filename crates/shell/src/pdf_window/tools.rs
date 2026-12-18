@@ -7,8 +7,8 @@
 
 use super::PdfWindow;
 use crate::batch::BatchTask;
-use crate::style::{menu_surface, TOOLBAR_BUTTON_SIZE};
 use crate::i18n::tr;
+use crate::style::{menu_surface, TOOLBAR_BUTTON_SIZE};
 use gpui::*;
 
 const TOOLS_POPOVER_WIDTH: Pixels = px(440.);
@@ -97,11 +97,9 @@ impl PdfWindow {
                 .cursor_pointer()
                 .hover(move |d| d.bg(hover_bg).border_color(hover_border))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(
-                    cx.listener(move |this, _, window, cx| {
-                        this.select_tools_task(task, window, cx);
-                    }),
-                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.select_tools_task(task, window, cx);
+                }))
                 .child(svg().data(task.icon()).size(px(40.)).text_color(accent))
                 .child(
                     div()
@@ -129,24 +127,24 @@ impl PdfWindow {
             px(8.),
         )
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .h(px(22.))
-                    .flex()
-                    .items_center()
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(muted)
-                    .child(tr("tools.grid.section.document").into_owned()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(px(12.))
-                    .child(task_cell(BatchTask::Ocr))
-                    .child(task_cell(BatchTask::Merge))
-                    .child(task_cell(BatchTask::Watermark)),
-            )
-            .into_any_element()
+        .child(
+            div()
+                .h(px(22.))
+                .flex()
+                .items_center()
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(muted)
+                .child(tr("tools.grid.section.document").into_owned()),
+        )
+        .child(
+            div()
+                .flex()
+                .gap(px(12.))
+                .child(task_cell(BatchTask::Ocr))
+                .child(task_cell(BatchTask::Merge))
+                .child(task_cell(BatchTask::Watermark)),
+        )
+        .into_any_element()
     }
 }

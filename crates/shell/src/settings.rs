@@ -50,10 +50,18 @@ pub struct CustomProviderSettings {
     pub auth_header: Option<String>,
 }
 
-fn default_ai_provider() -> String { "openai".into() }
-fn default_temperature() -> f32 { 0.7 }
-fn default_response_language() -> String { "auto".into() }
-fn default_translation_language() -> String { "zh-Hans".into() }
+fn default_ai_provider() -> String {
+    "openai".into()
+}
+fn default_temperature() -> f32 {
+    0.7
+}
+fn default_response_language() -> String {
+    "auto".into()
+}
+fn default_translation_language() -> String {
+    "zh-Hans".into()
+}
 
 impl Default for AiSettings {
     fn default() -> Self {
@@ -110,14 +118,12 @@ fn store_path() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     let base = env::var_os("APPDATA").map(PathBuf::from);
     #[cfg(target_os = "macos")]
-    let base = env::var_os("HOME")
-        .map(|home| PathBuf::from(home).join("Library/Application Support"));
+    let base =
+        env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support"));
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let base = env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
-        .or_else(|| {
-            env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
-        });
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")));
     base.map(|dir| dir.join("Arc PDF").join("settings.json"))
 }
 
@@ -182,12 +188,20 @@ pub fn set_ai_settings(ai: AiSettings) {
 }
 
 pub fn ai_api_key(provider: &str) -> String {
-    load().ai.api_keys.get(provider).cloned().unwrap_or_default()
+    load()
+        .ai
+        .api_keys
+        .get(provider)
+        .cloned()
+        .unwrap_or_default()
 }
 
 pub fn set_ai_api_key(provider: &str, key: &str) {
     let mut store = load();
-    store.ai.api_keys.insert(provider.to_string(), key.to_string());
+    store
+        .ai
+        .api_keys
+        .insert(provider.to_string(), key.to_string());
     save(&store);
 }
 

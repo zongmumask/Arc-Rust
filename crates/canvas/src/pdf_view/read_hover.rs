@@ -1,13 +1,12 @@
 //! Read-mode hover state, mirroring Swift `ReadToolController.handleMouseMoved`
-//! + `PageView.showHoverDashedOutline`. Hovering a markup/ink/stamp/text
-//! annotation in read mode shows a dashed outline (and a note bubble when the
-//! annotation has `/Contents`); links and form widgets are handled by the
-//! cursor path instead.
+//! and `PageView.showHoverDashedOutline`. Hovering a markup, ink, stamp or
+//! text annotation shows a dashed outline (plus a note bubble when the
+//! annotation has `/Contents`). Links and form widgets use the cursor path.
 
 use super::PdfView;
-use arc_pdf_model::{PageId, Rect, Vec2};
 use arc_pdf_engine::{AnnotationSubtype, VectorGeometry};
-use gpui::{CursorStyle, Rgba, px};
+use arc_pdf_model::{PageId, Rect, Vec2};
+use gpui::{px, CursorStyle, Rgba};
 
 /// The hit-test result that drives read-mode cursor + hover outline.
 #[derive(Clone, Debug, PartialEq)]
@@ -41,9 +40,8 @@ pub struct InkDrag {
     pub original_pdf_rect: Rect,
     /// Line width of the ink stroke.
     pub line_width: f32,
-    /// Stroke colour / alpha, used to rebuild the vector layer when translating.
+    /// Stroke colour, used to rebuild the vector layer when translating.
     pub color: arc_pdf_engine::Rgb,
-    pub alpha: f32,
 }
 
 impl InkDrag {
@@ -72,7 +70,11 @@ impl PdfView {
         log::info!("[InkDrag] finish delta=({:.2},{:.2})", delta.x, delta.y);
         if delta.x.abs() > 0.5 || delta.y.abs() > 0.5 {
             let dpdf = drag.delta_pdf();
-            log::info!("[InkDrag] emit InkDragCommitted dx_pdf={:.2} dy_pdf={:.2}", dpdf.x, dpdf.y);
+            log::info!(
+                "[InkDrag] emit InkDragCommitted dx_pdf={:.2} dy_pdf={:.2}",
+                dpdf.x,
+                dpdf.y
+            );
             // The persistent layer already shows the ink at the new position;
             // committing to PDFium keeps it there, so no rebuild is needed.
             cx.emit(super::InkDragCommitted {
@@ -154,8 +156,12 @@ impl PdfView {
             .map(|s| s.height)
             .unwrap_or(0.0);
         let top = height - base.origin.y - base.size.height;
-        let moved_view_rect =
-            Rect::new(base.origin.x + dx, top + dy, base.size.width, base.size.height);
+        let moved_view_rect = Rect::new(
+            base.origin.x + dx,
+            top + dy,
+            base.size.width,
+            base.size.height,
+        );
         let rect_keys: Vec<_> = self
             .annotation_rects
             .keys()
@@ -177,11 +183,9 @@ impl PdfView {
         &mut self,
         page: PageId,
         index: usize,
-        rect: Rect,
         start: Vec2,
         line_width: f32,
         color: (f32, f32, f32),
-        alpha: f32,
         cx: &mut gpui::Context<Self>,
     ) {
         use crate::annotation_layer::AnnotationSelection;
@@ -192,19 +196,27 @@ impl PdfView {
             .iter()
             .find(|(key, _)| key.selection == selection)
             .map(|(_, snapshot)| snapshot.as_ref().clone());
-        let (original_strokes, original_pdf_rect, stroke_color) = match source.as_ref().map(|s| &s.geometry) {
-            Some(VectorGeometry::Ink { strokes, stroke, .. }) => (
-                strokes.clone(),
-                source.as_ref().unwrap().rect,
-                stroke.unwrap_or(arc_pdf_engine::Rgb {
-                    r: color.0, g: color.1, b: color.2,
-                }),
-            ),
-            _ => {
-                log::info!("[InkDrag] begin aborted: no ink vector geometry for {:?}", selection);
-                return;
-            }
-        };
+        let (original_strokes, original_pdf_rect, stroke_color) =
+            match source.as_ref().map(|s| &s.geometry) {
+                Some(VectorGeometry::Ink {
+                    strokes, stroke, ..
+                }) => (
+                    strokes.clone(),
+                    source.as_ref().unwrap().rect,
+                    stroke.unwrap_or(arc_pdf_engine::Rgb {
+                        r: color.0,
+                        g: color.1,
+                        b: color.2,
+                    }),
+                ),
+                _ => {
+                    log::info!(
+                        "[InkDrag] begin aborted: no ink vector geometry for {:?}",
+                        selection
+                    );
+                    return;
+                }
+            };
 
         self.ink_drag = Some(InkDrag {
             page,
@@ -215,13 +227,16 @@ impl PdfView {
             original_pdf_rect,
             line_width,
             color: stroke_color,
-            alpha,
         });
         cx.notify();
         log::info!(
             "[InkDrag] begin page={} index={} strokes={}",
-            page.0, index,
-            self.ink_drag.as_ref().map(|d| d.original_strokes.len()).unwrap_or(0),
+            page.0,
+            index,
+            self.ink_drag
+                .as_ref()
+                .map(|d| d.original_strokes.len())
+                .unwrap_or(0),
         );
     }
 }
@@ -264,27 +279,6 @@ pub fn cursor_subtype(subtype: AnnotationSubtype) -> CursorStyle {
 }
 
 impl PdfView {
-    /// Hit-test annotations at a page-local top-left point, returning the raw
-    /// snapshot (used by click routing in read mode).
-    pub(crate) fn read_annotation_snapshot_at(
-        &self,
-        page: PageId,
-        point: Vec2,
-    ) -> Option<arc_pdf_engine::AnnotationSnapshot> {
-        let height = self.page_sizes.get(page.0 as usize)?.height;
-        self.annotation_snapshots
-            .iter()
-            .rev() // topmost annotation wins
-            .find(|snapshot| {
-                snapshot.page == page
-                    && point.x >= snapshot.rect.origin.x
-                    && point.x <= snapshot.rect.origin.x + snapshot.rect.size.width
-                    && point.y >= height - snapshot.rect.origin.y - snapshot.rect.size.height
-                    && point.y <= height - snapshot.rect.origin.y
-            })
-            .cloned()
-    }
-
     /// Hit-test annotations at a page-local top-left point. Uses the cached
     /// `annotation_snapshots` (already loaded for visible pages) and the same
     /// rect flip as `EditController::annotation_hover`.

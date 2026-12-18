@@ -55,6 +55,11 @@ impl Render for AboutWindow {
                     .text_color(muted)
                     .child(format!("Version {}", env!("CARGO_PKG_VERSION"))),
             )
-            .child(div().text_size(px(12.)).text_color(muted).child("Powered by PDFium"))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(muted)
+                    .child("Powered by PDFium"),
+            )
     }
 }

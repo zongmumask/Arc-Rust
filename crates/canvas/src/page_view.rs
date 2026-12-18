@@ -5,9 +5,11 @@
 //! actor. The tile map is dropped with this entity when the page leaves the
 //! prefetch band, which bounds tile memory to nearby pages.
 
-use arc_pdf_model::{ContentGeneration, DocumentId, PageId, Rect, Size as PdfSize};
 use arc_pdf_engine::Raster;
-use arc_pdf_render::{Priority, RenderFlags, RenderKey, ScaleBucket, TileCoord, TileGrid, Viewport};
+use arc_pdf_model::{ContentGeneration, DocumentId, PageId, Rect, Size as PdfSize};
+use arc_pdf_render::{
+    Priority, RenderFlags, RenderKey, ScaleBucket, TileCoord, TileGrid, Viewport,
+};
 use arc_pdf_worker::{PdfiumActor, RenderGuard, RenderScope, TILE_SIZE_PT};
 use gpui::{AppContext, Context, RenderImage, Window};
 use std::collections::HashMap;
@@ -46,7 +48,7 @@ pub fn image_from_raster(raster: &Raster) -> Arc<RenderImage> {
 }
 
 pub(crate) fn image_from_rgba(width: u32, height: u32, mut bytes: Vec<u8>) -> Arc<RenderImage> {
-    for pixel in bytes.chunks_exact_mut(4) {
+    for pixel in bytes.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     render_image_from_bgra(width, height, bytes)
@@ -283,7 +285,10 @@ impl PageView {
             let render_key = RenderKey::tile(
                 document_id,
                 page_id,
-                TileCoord { col: coord.col, row: coord.row },
+                TileCoord {
+                    col: coord.col,
+                    row: coord.row,
+                },
                 bucket,
                 generation,
                 RenderFlags::default(),
@@ -362,7 +367,8 @@ impl PageView {
     /// Publish the latest local viewport snapshot to in-flight guards. The
     /// PDFium worker reads this snapshot instead of any GPUI state.
     pub fn publish_viewport(&self, _in_prefetch: bool, local_visible: Option<Viewport>) {
-        let viewport = local_visible.unwrap_or_else(|| Viewport::new(Rect::new(0.0, 0.0, 0.0, 0.0)));
+        let viewport =
+            local_visible.unwrap_or_else(|| Viewport::new(Rect::new(0.0, 0.0, 0.0, 0.0)));
         let page_rect = Rect::new(0.0, 0.0, self.size_pt.width, self.size_pt.height);
         if let Some(guard) = &self.preview_guard {
             guard.publish_viewport(&viewport, page_rect, self.size_pt.height);
@@ -397,15 +403,7 @@ impl PageView {
         let tiles = std::mem::take(&mut self.tiles);
         self.tiles = tiles
             .into_iter()
-            .map(|(key, image)| {
-                (
-                    TileKey {
-                        generation,
-                        ..key
-                    },
-                    image,
-                )
-            })
+            .map(|(key, image)| (TileKey { generation, ..key }, image))
             .collect();
         self.tile_generations = self.tiles.keys().map(|key| (*key, generation)).collect();
         self.tile_guards.clear();
@@ -439,7 +437,10 @@ impl PageView {
 
     /// Drop cached pixels produced by an older content generation.
     pub fn invalidate_generation(&mut self, current: ContentGeneration) {
-        if self.preview_generation.is_some_and(|generation| generation != current) {
+        if self
+            .preview_generation
+            .is_some_and(|generation| generation != current)
+        {
             self.preview = None;
             self.preview_generation = None;
             self.preview_guard = None;
@@ -461,7 +462,6 @@ impl PageView {
         self.stale_buckets.clear();
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -507,7 +507,11 @@ mod tests {
         let mut view = PageView {
             index: 0,
             size_pt: PdfSize::new(256.0, 256.0),
-            preview: Some(RasterImage(image_from_rgba(1, 1, vec![0x11, 0x22, 0x33, 0xFF]))),
+            preview: Some(RasterImage(image_from_rgba(
+                1,
+                1,
+                vec![0x11, 0x22, 0x33, 0xFF],
+            ))),
             preview_generation: Some(ContentGeneration(1)),
             preview_guard: None,
             preview_in_flight_generation: None,
@@ -567,7 +571,10 @@ mod tests {
         };
         view.finish_preview(None, ContentGeneration(3));
         assert!(view.in_flight_preview);
-        assert_eq!(view.preview_in_flight_generation, Some(ContentGeneration(4)));
+        assert_eq!(
+            view.preview_in_flight_generation,
+            Some(ContentGeneration(4))
+        );
         view.finish_preview(None, ContentGeneration(4));
         assert!(!view.in_flight_preview);
         assert!(view.preview_in_flight_generation.is_none());

@@ -95,7 +95,12 @@ impl<'doc> Page<'doc> {
     ) -> Result<Option<Raster>> {
         log::debug!(
             "[Render] page: {} scale: {} rect: ({:.1}, {:.1}, {:.1}, {:.1})",
-            self.id.0, scale, x_pt, y_pt, width_pt, height_pt
+            self.id.0,
+            scale,
+            x_pt,
+            y_pt,
+            width_pt,
+            height_pt
         );
         if !guard() {
             log::debug!(
@@ -158,13 +163,24 @@ impl<'doc> Page<'doc> {
         if !guard() {
             log::debug!(
                 "[Render] skipped by guard before FPDF page: {} rect: ({:.1}, {:.1}, {:.1}, {:.1})",
-                self.id.0, x_pt, y_pt, width_pt, height_pt
+                self.id.0,
+                x_pt,
+                y_pt,
+                width_pt,
+                height_pt
             );
             return Ok(None);
         }
         log::debug!(
             "[Render] FPDF page: {} scale: {} rect: ({:.1}, {:.1}, {:.1}, {:.1}) bitmap: {}x{}",
-            self.id.0, scale, x_pt, y_pt, width_pt, height_pt, width, height
+            self.id.0,
+            scale,
+            x_pt,
+            y_pt,
+            width_pt,
+            height_pt,
+            width,
+            height
         );
         serial::with_pdfium(|| unsafe {
             sys::FPDF_RenderPageBitmapWithMatrix(
@@ -180,7 +196,13 @@ impl<'doc> Page<'doc> {
         }
         log::debug!(
             "[Render] done page: {} rect: ({:.1}, {:.1}, {:.1}, {:.1}) raster: {}x{}",
-            self.id.0, x_pt, y_pt, width_pt, height_pt, width, height
+            self.id.0,
+            x_pt,
+            y_pt,
+            width_pt,
+            height_pt,
+            width,
+            height
         );
         Ok(Some(Raster {
             width,

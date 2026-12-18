@@ -11,9 +11,7 @@ pub fn search_page(document: &Document, page: PageId, needle: &str) -> Result<Ve
         .find(needle)
         .into_iter()
         .map(|(start, count, rect)| {
-            let snippet = text
-                .text(start, count.min(count + 64))
-                .unwrap_or_default();
+            let snippet = text.text(start, count.min(count + 64)).unwrap_or_default();
             TextSearchHit {
                 page,
                 start,

@@ -915,7 +915,8 @@ impl Platform for MacPlatform {
                     panel.setPrompt(Some(&NSString::from_str(prompt.as_str())));
                 }
                 if let Some(exts) = &options.extensions {
-                    let types: Vec<Retained<NSString>> = exts.iter().map(|e| NSString::from_str(e)).collect();
+                    let types: Vec<Retained<NSString>> =
+                        exts.iter().map(|e| NSString::from_str(e)).collect();
                     let types = NSArray::from_retained_slice(&types);
                     let _: () = unsafe { msg_send![&*panel, setAllowedFileTypes: &*types] };
                 }

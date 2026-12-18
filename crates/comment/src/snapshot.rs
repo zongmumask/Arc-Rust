@@ -1,10 +1,10 @@
 //! Send-safe annotation snapshots for the UI/actor boundary.
 
-use arc_pdf_model::PageId;
 use crate::annotation_state_at;
+use arc_pdf_model::PageId;
 use arc_pdfium::{
-    with_pdfium, AnnotationSnapshot, AnnotationSubtype, DISPLAYABLE_ANNOTATION_SUBTYPE_MASK,
-    Document,
+    with_pdfium, AnnotationSnapshot, AnnotationSubtype, Document,
+    DISPLAYABLE_ANNOTATION_SUBTYPE_MASK,
 };
 use arc_pdfium_ext as ext;
 

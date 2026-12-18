@@ -1,4 +1,3 @@
-
 #[cfg(debug_assertions)]
 static LOG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 

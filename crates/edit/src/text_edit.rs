@@ -12,10 +12,10 @@
 //! All PDFium calls go through `serial::with_pdfium`; no handle is stored in
 //! the snapshot, so it can cross the actor boundary for undo replay.
 
-use arc_pdfium::{current_document, with_pdfium, Command, EngineError, Result};
 use arc_pdf_model::{
     CharacterInfo, GlyphInfo, PageId, Rect, SemanticTextSource, TextModel, TextRun, Vec2,
 };
+use arc_pdfium::{current_document, with_pdfium, Command, EngineError, Result};
 use arc_pdfium_ext as ext;
 use arc_pdfium_sys as sys;
 
@@ -34,13 +34,18 @@ pub fn extract_text_model(page: &arc_pdfium::Page<'_>) -> Result<TextModel> {
             let count = ext::FPDFTextObj_CountChars(handle as ext::FPDF_PAGEOBJECT).max(0) as usize;
             // Items include kerning markers; map each item index to its char
             // index so kerning lands on the preceding glyph.
-            let item_count = ext::FPDFTextObj_GetItemCount(handle as ext::FPDF_PAGEOBJECT).max(0) as usize;
+            let item_count =
+                ext::FPDFTextObj_GetItemCount(handle as ext::FPDF_PAGEOBJECT).max(0) as usize;
             let mut items = Vec::with_capacity(item_count);
             for index in 0..item_count {
                 let mut char_code = 0u32;
                 let mut kerning = 0.0f32;
-                if ext::FPDFTextObj_GetItemInfo(handle as ext::FPDF_PAGEOBJECT, index as i32, &mut char_code, &mut kerning)
-                    != 0
+                if ext::FPDFTextObj_GetItemInfo(
+                    handle as ext::FPDF_PAGEOBJECT,
+                    index as i32,
+                    &mut char_code,
+                    &mut kerning,
+                ) != 0
                 {
                     items.push((char_code, kerning));
                 }
@@ -210,10 +215,7 @@ fn rect_contains(rect: Rect, point: Vec2) -> bool {
         && point.y <= rect.origin.y + rect.size.height
 }
 
-fn paragraph_geometry(
-    group: &[usize],
-    infos: &[ParagraphObjectInfo],
-) -> (Rect, Vec<Rect>) {
+fn paragraph_geometry(group: &[usize], infos: &[ParagraphObjectInfo]) -> (Rect, Vec<Rect>) {
     let mut bounds = Rect::default();
     let mut char_rects = Vec::new();
     for &index in group {
@@ -242,7 +244,11 @@ fn paragraph_geometry(
                 info.bounds.size.height,
             );
             char_rects.push(rect);
-            bounds = if first { rect } else { union_rect(bounds, rect) };
+            bounds = if first {
+                rect
+            } else {
+                union_rect(bounds, rect)
+            };
             first = false;
         }
     }
@@ -271,9 +277,8 @@ pub fn paragraphs_in(page: &arc_pdfium::Page<'_>) -> Result<Vec<ParagraphSnapsho
             ext::FPDFTextObj_GetFontSize(handle, &mut font_size);
         });
         let scale_y = (matrix.b * matrix.b + matrix.d * matrix.d).sqrt();
-        let char_count = with_pdfium(|| unsafe {
-            ext::FPDFTextObj_CountChars(handle).max(0) as usize
-        });
+        let char_count =
+            with_pdfium(|| unsafe { ext::FPDFTextObj_CountChars(handle).max(0) as usize });
         infos.push(ParagraphObjectInfo {
             handle,
             bounds,
@@ -312,8 +317,7 @@ pub fn paragraphs_in(page: &arc_pdfium::Page<'_>) -> Result<Vec<ParagraphSnapsho
                 if assigned[other] {
                     continue;
                 }
-                let other_bounds =
-                    expanded_rect(infos[other].bounds, infos[other].font_size * 0.5);
+                let other_bounds = expanded_rect(infos[other].bounds, infos[other].font_size * 0.5);
                 if bounds.intersects(other_bounds) {
                     assigned[other] = true;
                     stack.push(other);
@@ -502,8 +506,10 @@ fn postscript_name_in_face(data: &[u8], base: usize, num_tables: usize) -> Optio
                 String::from_utf8_lossy(raw).into_owned()
             } else {
                 let units: Vec<u16> = raw
-                    .chunks_exact(2)
-                    .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|pair| u16::from_be_bytes(*pair))
                     .collect();
                 String::from_utf16_lossy(&units)
             };
@@ -529,7 +535,9 @@ fn single_face_data(postscript_name: &str, data: &[u8]) -> Vec<u8> {
         let Some(base) = be_u32(data, 12 + index * 4).map(|base| base as usize) else {
             continue;
         };
-        let Some(magic) = be_u32(data, base) else { continue };
+        let Some(magic) = be_u32(data, base) else {
+            continue;
+        };
         if !matches!(magic, 0x0001_0000 | 0x4F54_544F | 0x7472_7565) {
             continue;
         }
@@ -618,9 +626,8 @@ fn ensure_cjk_charcodes(
     let Some(index) = current.iter().position(|code| invalid_charcode(*code)) else {
         return Ok(current);
     };
-    let target = semantic_unicode(&characters[index]).ok_or_else(|| {
-        EngineError::new("typed character is outside the BMP subset font range")
-    })?;
+    let target = semantic_unicode(&characters[index])
+        .ok_or_else(|| EngineError::new("typed character is outside the BMP subset font range"))?;
 
     let mut unicodes = Vec::with_capacity(characters.len() + 1);
     for character in characters {
@@ -665,9 +672,7 @@ fn ensure_cjk_charcodes(
         if candidate.is_null() {
             continue;
         }
-        let code = with_pdfium(|| unsafe {
-            ext::FPDFFont_GetCharCode(candidate, target)
-        });
+        let code = with_pdfium(|| unsafe { ext::FPDFFont_GetCharCode(candidate, target) });
         if invalid_charcode(code) {
             with_pdfium(|| unsafe {
                 sys::FPDFFont_Close(candidate as *mut sys::fpdf_font_t__);
@@ -721,9 +726,7 @@ fn ensure_cjk_charcodes(
         let unicode = semantic_unicode(character).ok_or_else(|| {
             EngineError::new("character in CJK subset run has no semantic Unicode")
         })?;
-        let mapped = with_pdfium(|| unsafe {
-            ext::FPDFFont_GetCharCode(font, unicode)
-        });
+        let mapped = with_pdfium(|| unsafe { ext::FPDFFont_GetCharCode(font, unicode) });
         if invalid_charcode(mapped) {
             return Err(EngineError::new(format!(
                 "CJK subset font does not cover U+{:04X}",
@@ -825,9 +828,7 @@ pub fn apply_text_model_and_generate_content(
     model: &TextModel,
 ) -> Result<()> {
     apply_text_model(page, model)?;
-    let ok = with_pdfium(|| unsafe {
-        sys::FPDFPage_GenerateContent(page.handle())
-    });
+    let ok = with_pdfium(|| unsafe { sys::FPDFPage_GenerateContent(page.handle()) });
     if ok == 0 {
         return Err(EngineError::new(format!(
             "FPDFPage_GenerateContent failed after text edit on page {}",
@@ -849,9 +850,8 @@ fn resolve_charcodes(handle: ext::FPDF_PAGEOBJECT, characters: &[CharacterInfo])
             if character.char_code == 0 {
                 if let Some(ch) = character.semantic_text.chars().next() {
                     if !font.is_null() {
-                        let mapped = with_pdfium(|| unsafe {
-                            ext::FPDFFont_GetCharCode(font, ch as u32)
-                        });
+                        let mapped =
+                            with_pdfium(|| unsafe { ext::FPDFFont_GetCharCode(font, ch as u32) });
                         if !invalid_charcode(mapped) {
                             return mapped;
                         }
@@ -865,17 +865,14 @@ fn resolve_charcodes(handle: ext::FPDF_PAGEOBJECT, characters: &[CharacterInfo])
 
 fn semantic_string_of(handle: ext::FPDF_PAGEOBJECT, index: usize) -> String {
     unsafe {
-        let len = ext::FPDFTextObj_GetCharUnicodeString(handle, index as i32, std::ptr::null_mut(), 0);
+        let len =
+            ext::FPDFTextObj_GetCharUnicodeString(handle, index as i32, std::ptr::null_mut(), 0);
         if len == 0 {
             return String::new();
         }
         let mut units = vec![0u16; len as usize];
-        let written = ext::FPDFTextObj_GetCharUnicodeString(
-            handle,
-            index as i32,
-            units.as_mut_ptr(),
-            len,
-        );
+        let written =
+            ext::FPDFTextObj_GetCharUnicodeString(handle, index as i32, units.as_mut_ptr(), len);
         units.truncate(written as usize);
         String::from_utf16_lossy(&units)
     }
@@ -915,7 +912,11 @@ fn font_name_of(handle: ext::FPDF_PAGEOBJECT) -> String {
     }
     let mut bytes = vec![0i8; 256];
     let written = with_pdfium(|| unsafe {
-        ext::FPDFFont_GetFamilyName(font, bytes.as_mut_ptr() as *mut std::os::raw::c_char, bytes.len())
+        ext::FPDFFont_GetFamilyName(
+            font,
+            bytes.as_mut_ptr() as *mut std::os::raw::c_char,
+            bytes.len(),
+        )
     });
     if written == 0 {
         return String::new();

@@ -1611,7 +1611,10 @@ fn dwm_set_window_composition_attribute(hwnd: HWND, backdrop_type: u32) {
 
 // quiet.md: split out of `set_background_appearance` so device-lost recovery
 // can apply it again.
-pub(crate) fn apply_background_appearance(hwnd: HWND, background_appearance: WindowBackgroundAppearance) {
+pub(crate) fn apply_background_appearance(
+    hwnd: HWND,
+    background_appearance: WindowBackgroundAppearance,
+) {
     // using Dwm APIs for Mica and MicaAlt backdrops.
     // others follow the set_window_composition_attribute approach
     match background_appearance {

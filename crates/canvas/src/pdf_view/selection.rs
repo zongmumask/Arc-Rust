@@ -6,7 +6,7 @@ use super::PdfView;
 use crate::tool_state::{ToolKind, WorkMode};
 use arc_pdf_model::{MarkupStyle, PageId, TextSelection, Vec2};
 use gpui::prelude::*;
-use gpui::{Bounds, Context, Point, Pixels, point, px, size};
+use gpui::{point, px, size, Bounds, Context, Pixels, Point};
 
 /// Emitted whenever the transient text selection changes. `bounds` is in the
 /// reader view's own coordinate space so an anchored panel can be placed
@@ -59,9 +59,10 @@ impl PdfView {
         let bounds = self.scroll_handle.bounds();
         let offset = self.scroll_handle.offset();
         let inset = self.horizontal_inset();
-        let doc_x =
-            (position.x.as_f32() - bounds.origin.x.as_f32() - inset - offset.x.as_f32()) / self.zoom;
-        let doc_y = (position.y.as_f32() - bounds.origin.y.as_f32() - offset.y.as_f32()) / self.zoom;
+        let doc_x = (position.x.as_f32() - bounds.origin.x.as_f32() - inset - offset.x.as_f32())
+            / self.zoom;
+        let doc_y =
+            (position.y.as_f32() - bounds.origin.y.as_f32() - offset.y.as_f32()) / self.zoom;
         for (index, frame) in self.frames.iter().enumerate() {
             let rect = frame.rect;
             if doc_x >= rect.origin.x
@@ -92,7 +93,10 @@ impl PdfView {
                 px(inset + (frame.rect.origin.x + rect.origin.x) * self.zoom + offset.x.as_f32()),
                 px((frame.rect.origin.y + rect.origin.y) * self.zoom + offset.y.as_f32()),
             ),
-            size(px(rect.size.width * self.zoom), px(rect.size.height * self.zoom)),
+            size(
+                px(rect.size.width * self.zoom),
+                px(rect.size.height * self.zoom),
+            ),
         ))
     }
 
@@ -128,11 +132,7 @@ impl PdfView {
 
     /// Async text hit test for the hover cursor. Throttled to cell-sized moves
     /// so dragging or idle jitter does not flood the pdfium actor.
-    pub(crate) fn update_hover_cursor(
-        &mut self,
-        at: Point<Pixels>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn update_hover_cursor(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         if self.pages_view_active {
             if self.hover_text {
                 self.hover_text = false;
@@ -154,7 +154,11 @@ impl PdfView {
             }
             return;
         };
-        let cell = (point.page, (point.x / 4.0).floor() as i32, (point.y / 4.0).floor() as i32);
+        let cell = (
+            point.page,
+            (point.x / 4.0).floor() as i32,
+            (point.y / 4.0).floor() as i32,
+        );
         if self.last_hover_point.is_some_and(|last| last == cell) {
             return;
         }
@@ -165,8 +169,8 @@ impl PdfView {
         // first move (mirrors `ReadToolController.handleMouseMoved`).
         // In Edit mode the selection tool uses the editable-element hover
         // overlay instead of the read-mode annotation hover; do not paint both.
-        let in_read_mode = self.tool_state.tool() == ToolKind::Read
-            && self.tool_state.mode() != WorkMode::Edit;
+        let in_read_mode =
+            self.tool_state.tool() == ToolKind::Read && self.tool_state.mode() != WorkMode::Edit;
         if in_read_mode {
             let page_id = PageId(point.page as u32);
             let hover = self.read_annotation_at(page_id, Vec2::new(point.x, point.y));
@@ -306,7 +310,11 @@ impl PdfView {
         self.emit_selection(cx);
     }
 
-    pub fn set_mark_style(&mut self, subtype: arc_pdf_model::MarkupSubtype, cx: &mut Context<Self>) {
+    pub fn set_mark_style(
+        &mut self,
+        subtype: arc_pdf_model::MarkupSubtype,
+        cx: &mut Context<Self>,
+    ) {
         self.mark_style.subtype = subtype;
         cx.notify();
     }
@@ -364,8 +372,12 @@ impl PdfView {
         at: gpui::Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        let Some(anchor) = self.selection.anchor else { return };
-        let Some(point) = self.page_point_from_window(at) else { return };
+        let Some(anchor) = self.selection.anchor else {
+            return;
+        };
+        let Some(point) = self.page_point_from_window(at) else {
+            return;
+        };
         let head = self.selection.head.unwrap_or(point);
         if (point.x - head.x).abs() < 5.0 && (point.y - head.y).abs() < 5.0 {
             return;

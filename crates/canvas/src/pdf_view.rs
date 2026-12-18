@@ -51,19 +51,20 @@ use crate::tool_state::{ToolKind, ToolState, WorkMode};
 use arc_pdf_model::{
     ContentGeneration, DocumentId, MarkupStyle, MarkupSubtype, PageId, Rect, Size as PdfSize, Vec2,
 };
-use arc_pdf_render::{Priority, RenderFlags, RenderKey, RenderRole, ScaleBucket, TileCoord, Viewport};
+use arc_pdf_render::{
+    Priority, RenderFlags, RenderKey, RenderRole, ScaleBucket, TileCoord, Viewport,
+};
 use arc_pdf_worker::{
-    page_frame, preview_scale, strictly_visible_pages, visible_pages, BOTTOM_INSET_PT,
-    PAGE_MARGIN_PT, EditCommand, PageFrame, PdfiumActor, PreviewCache, PreviewKey, RenderGuard,
-    RenderScope,
+    page_frame, preview_scale, strictly_visible_pages, visible_pages, EditCommand, PageFrame,
+    PdfiumActor, PreviewCache, PreviewKey, RenderGuard, RenderScope, BOTTOM_INSET_PT,
+    PAGE_MARGIN_PT,
 };
 use gpui::{
     canvas, div, fill, hsla, point, px, size, App, AppContext, BlendMode, Bounds, BoxShadow,
     ClickEvent, Context, Corners, CursorImage, CursorStyle, CustomCursor, CustomCursorSpec, Entity,
-    EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, MouseButton, MouseMoveEvent, ParentElement, PathBuilder, Pixels, PinchEvent,
-    Render, ScrollDelta, ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled, Task,
-    Window,
+    EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton,
+    MouseMoveEvent, ParentElement, PathBuilder, PinchEvent, Pixels, Render, ScrollDelta,
+    ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled, Task, Window,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -149,8 +150,13 @@ pub struct AnnotationPanelRequested {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum CursorCacheKey {
-    Markup { subtype: i32, color: u32 },
-    Note { color: u32 },
+    Markup {
+        subtype: i32,
+        color: u32,
+    },
+    Note {
+        color: u32,
+    },
     Brush {
         color: u32,
         alpha: u32,
@@ -338,7 +344,7 @@ impl PdfView {
                 // NSColor(rgb: 0xa8d2fd), opaque.
                 const SIZE: u32 = 256;
                 let mut raw = vec![0u8; (SIZE * SIZE * 4) as usize];
-                for pixel in raw.chunks_exact_mut(4) {
+                for pixel in raw.as_chunks_mut::<4>().0 {
                     // GPUI atlas byte order is BGRA: #A8D2FD, alpha 255.
                     pixel[0] = 0xfd; // B
                     pixel[1] = 0xd2; // G
@@ -356,50 +362,48 @@ impl PdfView {
         navigation: &Entity<E>,
         cx: &mut Context<Self>,
     ) {
-        cx.subscribe(navigation, |this, _, event, cx| {
-            match event {
-                NavigationEvent::SelectPage(index) => this.go_to_page(*index, cx),
-                NavigationEvent::SelectPageWithOffset { page, y } => {
-                    this.go_to_page_with_offset(*page, *y, cx);
-                }
-                NavigationEvent::ToggleLayer { index, visible } => {
-                    let actor = this.actor.clone();
-                    let index = *index;
-                    let visible = *visible;
-                    cx.spawn(async move |_, _cx| {
-                        actor.set_layer_visible(index, visible).await.ok();
-                    })
-                    .detach();
-                }
-                NavigationEvent::SearchHighlight { page, rect } => {
-                    this.go_to_search_hit(*page, *rect, cx);
-                }
-                NavigationEvent::SelectAnnotation {
-                    page,
-                    index,
-                    preserve_session,
-                    subtype,
-                    rect,
-                } => {
-                    this.select_annotation(*page, *index, *preserve_session, cx);
-                    let alpha = this
-                        .annotation_snapshots
-                        .iter()
-                        .find(|item| item.page.0 as usize == *page && item.index == *index)
-                        .map_or(1.0, |item| item.alpha);
-                    this.request_annotation_layer(
-                        crate::annotation_layer::AnnotationLayerSnapshot {
-                            selection: crate::annotation_layer::AnnotationSelection {
-                                page: PageId(*page as u32),
-                                index: *index,
-                            },
-                            subtype: *subtype,
-                            rect: *rect,
-                            alpha,
+        cx.subscribe(navigation, |this, _, event, cx| match event {
+            NavigationEvent::SelectPage(index) => this.go_to_page(*index, cx),
+            NavigationEvent::SelectPageWithOffset { page, y } => {
+                this.go_to_page_with_offset(*page, *y, cx);
+            }
+            NavigationEvent::ToggleLayer { index, visible } => {
+                let actor = this.actor.clone();
+                let index = *index;
+                let visible = *visible;
+                cx.spawn(async move |_, _cx| {
+                    actor.set_layer_visible(index, visible).await.ok();
+                })
+                .detach();
+            }
+            NavigationEvent::SearchHighlight { page, rect } => {
+                this.go_to_search_hit(*page, *rect, cx);
+            }
+            NavigationEvent::SelectAnnotation {
+                page,
+                index,
+                preserve_session,
+                subtype,
+                rect,
+            } => {
+                this.select_annotation(*page, *index, *preserve_session, cx);
+                let alpha = this
+                    .annotation_snapshots
+                    .iter()
+                    .find(|item| item.page.0 as usize == *page && item.index == *index)
+                    .map_or(1.0, |item| item.alpha);
+                this.request_annotation_layer(
+                    crate::annotation_layer::AnnotationLayerSnapshot {
+                        selection: crate::annotation_layer::AnnotationSelection {
+                            page: PageId(*page as u32),
+                            index: *index,
                         },
-                        cx,
-                    );
-                }
+                        subtype: *subtype,
+                        rect: *rect,
+                        alpha,
+                    },
+                    cx,
+                );
             }
         })
         .detach();
@@ -434,10 +438,12 @@ impl PdfView {
             self.tool_state.end_session();
             self.active_sessions.clear();
         }
-        cx.emit(AnnotationSelected(crate::annotation_layer::AnnotationSelection {
-            page: PageId(page as u32),
-            index,
-        }));
+        cx.emit(AnnotationSelected(
+            crate::annotation_layer::AnnotationSelection {
+                page: PageId(page as u32),
+                index,
+            },
+        ));
         cx.notify();
     }
 
@@ -504,7 +510,9 @@ impl PdfView {
         let inset = self.horizontal_inset();
         Some(Bounds::new(
             point(
-                px(inset + (frame.rect.origin.x + view_rect.origin.x) * self.zoom + offset.x.as_f32()),
+                px(inset
+                    + (frame.rect.origin.x + view_rect.origin.x) * self.zoom
+                    + offset.x.as_f32()),
                 px((frame.rect.origin.y + view_rect.origin.y) * self.zoom + offset.y.as_f32()),
             ),
             size(
@@ -521,10 +529,7 @@ impl PdfView {
         snapshot: &arc_pdf_engine::AnnotationSnapshot,
     ) -> Option<Bounds<Pixels>> {
         let height = self.page_size(snapshot.page.0 as usize)?.height;
-        self.annotation_bounds_in_view(
-            snapshot.page,
-            annotation_view_rect(snapshot.rect, height),
-        )
+        self.annotation_bounds_in_view(snapshot.page, annotation_view_rect(snapshot.rect, height))
     }
 
     /// Emit the panel request for the current click. `None` closes any open
@@ -742,7 +747,8 @@ impl PdfView {
         if self.annotation_vector_layers.contains_key(&key) {
             return;
         }
-        self.annotation_vector_layers.insert(key, Arc::new(snapshot));
+        self.annotation_vector_layers
+            .insert(key, Arc::new(snapshot));
         cx.notify();
     }
 
@@ -1051,7 +1057,11 @@ impl PdfView {
         .detach();
     }
 
-    pub fn set_content_generation(&mut self, generation: ContentGeneration, cx: &mut Context<Self>) {
+    pub fn set_content_generation(
+        &mut self,
+        generation: ContentGeneration,
+        cx: &mut Context<Self>,
+    ) {
         if generation == self.content_generation {
             return;
         }
@@ -1397,17 +1407,30 @@ impl PdfView {
 
     /// Zoom around a document point so the content under the pinch center
     /// stays under the same screen position.
-    fn zoom_at(&mut self, factor: f32, screen_point: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+    fn zoom_at(
+        &mut self,
+        factor: f32,
+        screen_point: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         let bounds = self.scroll_handle.bounds();
         // Zoom in keeps the document point under the fingers fixed. Zoom out
         // anchors at the viewport centre so the shrinking page stays centred.
         let zoom_out = factor < 1.0;
-        let anchor = if zoom_out { bounds.center() } else { screen_point };
+        let anchor = if zoom_out {
+            bounds.center()
+        } else {
+            screen_point
+        };
         self.zoom_around(
             factor,
             anchor,
             cx,
-            if zoom_out { "viewport-center" } else { "pinch-point" },
+            if zoom_out {
+                "viewport-center"
+            } else {
+                "pinch-point"
+            },
         );
     }
 
@@ -1437,8 +1460,8 @@ impl PdfView {
         let bounds = self.scroll_handle.bounds();
         let local = anchor - bounds.origin;
         let old_inset = self.horizontal_inset();
-        let doc_x = (local.x.as_f32() - self.scroll_handle.offset().x.as_f32() - old_inset)
-            / old_zoom;
+        let doc_x =
+            (local.x.as_f32() - self.scroll_handle.offset().x.as_f32() - old_inset) / old_zoom;
         let doc_y = (local.y.as_f32() - self.scroll_handle.offset().y.as_f32()) / old_zoom;
         self.fit_width = false;
         self.set_zoom(new_zoom, cx);
@@ -1613,7 +1636,10 @@ impl PdfView {
 
         let dispatch_key = (viewport, self.zoom);
         if self.last_dispatch == Some(dispatch_key) {
-            log::debug!("[Render][Scroll] update coalesced scrolling={}", self.scrolling);
+            log::debug!(
+                "[Render][Scroll] update coalesced scrolling={}",
+                self.scrolling
+            );
             return;
         }
         self.last_dispatch = Some(dispatch_key);
@@ -1719,7 +1745,11 @@ impl PdfView {
                 );
                 let guard = RenderGuard::for_preview(
                     role_key,
-                    if in_visible { Priority::Preview } else { Priority::Prefetch },
+                    if in_visible {
+                        Priority::Preview
+                    } else {
+                        Priority::Prefetch
+                    },
                     if in_visible {
                         RenderScope::VisiblePreview
                     } else {
@@ -1732,10 +1762,7 @@ impl PdfView {
                 if entity.update(cx, |page, _| {
                     page.begin_preview(guard.clone(), key.generation)
                 }) {
-                    log::debug!(
-                        "[Render] submit preview page: {} scale: {}",
-                        index, scale
-                    );
+                    log::debug!("[Render] submit preview page: {} scale: {}", index, scale);
                     let actor = self.actor.clone();
                     let page_id = PageId(index as u32);
                     let reader = cx.entity().downgrade();
@@ -1747,11 +1774,7 @@ impl PdfView {
                                 Some(raster)
                             }
                             Ok(Err(error)) => {
-                                log::warn!(
-                                    "preview failed page {}: {}",
-                                    page_id.0 + 1,
-                                    error
-                                );
+                                log::warn!("preview failed page {}: {}", page_id.0 + 1, error);
                                 None
                             }
                             _ => None,
@@ -1761,9 +1784,7 @@ impl PdfView {
                             page_id.0,
                             raster.as_ref().map(|r| (r.width, r.height))
                         );
-                        let image = raster
-                            .as_ref()
-                            .map(crate::page_view::image_from_raster);
+                        let image = raster.as_ref().map(crate::page_view::image_from_raster);
                         let compressed = cx
                             .background_executor()
                             .spawn(async move {
@@ -1778,10 +1799,14 @@ impl PdfView {
                             })
                             .await;
                         let valid = guard.can_render_in_region(key.generation);
-                        let _ = page_entity.update(cx, |page: &mut crate::page_view::PageView, cx| {
-                            page.finish_preview(if valid { image } else { None }, key.generation);
-                            cx.notify();
-                        });
+                        let _ =
+                            page_entity.update(cx, |page: &mut crate::page_view::PageView, cx| {
+                                page.finish_preview(
+                                    if valid { image } else { None },
+                                    key.generation,
+                                );
+                                cx.notify();
+                            });
                         if valid {
                             if let (Some(bytes), Some(reader)) = (compressed, reader.upgrade()) {
                                 cx.update_entity(&reader, |view: &mut Self, cx| {
@@ -1801,7 +1826,9 @@ impl PdfView {
                 let actor = self.actor.clone();
                 log::debug!(
                     "[Render] request tiles page: {} local: {:?} zoom: {}",
-                    index, local, zoom
+                    index,
+                    local,
+                    zoom
                 );
                 entity.update(cx, |page, page_cx| {
                     page.request_tiles(
@@ -1815,7 +1842,9 @@ impl PdfView {
                     );
                 });
             }
-            let fallback = entity.read(cx).fallback_bucket(&local, tile_bucket, generation);
+            let fallback = entity
+                .read(cx)
+                .fallback_bucket(&local, tile_bucket, generation);
             if let Some(bucket) = fallback {
                 log::debug!(
                     "[Render][Zoom] page={} current_bucket={} incomplete; painting cached bucket={}",
@@ -1932,10 +1961,7 @@ impl PdfView {
             let page = entity.read(cx);
             if let Some(preview) = page.preview() {
                 if let Some(frame) = self.frames.get(*index) {
-                    log::debug!(
-                        "[Render][Paint] preview page={} -> base layer",
-                        index
-                    );
+                    log::debug!("[Render][Paint] preview page={} -> base layer", index);
                     previews.push((page_bounds(frame, zoom, inset), preview.0.clone()));
                 }
             }
@@ -1996,10 +2022,7 @@ impl PdfView {
                             px((frame.rect.origin.x + rect.origin.x) * zoom + inset),
                             px((frame.rect.origin.y + rect.origin.y) * zoom),
                         ),
-                        size(
-                            px(rect.size.width * zoom),
-                            px(rect.size.height * zoom),
-                        ),
+                        size(px(rect.size.width * zoom), px(rect.size.height * zoom)),
                     ));
                 }
             }
@@ -2008,40 +2031,42 @@ impl PdfView {
         // macOS hides the selection chrome while an ink drag is active.
         let ink_dragging = self.ink_drag.is_some();
         if !ink_dragging {
-        if let (Some(selection), Some(view_rect)) =
-            (self.selected_annotation, self.selected_annotation_rect)
-        {
-            if let Some(frame) = self.frames.get(selection.page.0 as usize) {
-                let x = (frame.rect.origin.x + view_rect.origin.x) * zoom + inset;
-                let y = (frame.rect.origin.y + view_rect.origin.y) * zoom;
-                let w = view_rect.size.width * zoom;
-                let h = view_rect.size.height * zoom;
-                let (or, og, ob) = self
-                    .annotation_snapshots
-                    .iter()
-                    .find(|snapshot| snapshot.page == selection.page && snapshot.index == selection.index)
-                    .map(|snapshot| snapshot.color)
-                    .unwrap_or((0.0, 0.48, 1.0));
-                let mut builder = PathBuilder::stroke(px(1.5)).dash_array(&[px(4.), px(3.)]);
-                let start = point(px(x), px(y));
-                builder.move_to(start);
-                builder.line_to(point(px(x + w), px(y)));
-                builder.line_to(point(px(x + w), px(y + h)));
-                builder.line_to(point(px(x), px(y + h)));
-                builder.line_to(start);
-                if let Ok(path) = builder.build() {
-                    annotation_outline.push(crate::annotation_layer::VectorPaintPath {
-                        path,
-                        color: gpui::Rgba {
-                            r: or,
-                            g: og,
-                            b: ob,
-                            a: 1.0,
-                        },
-                    });
+            if let (Some(selection), Some(view_rect)) =
+                (self.selected_annotation, self.selected_annotation_rect)
+            {
+                if let Some(frame) = self.frames.get(selection.page.0 as usize) {
+                    let x = (frame.rect.origin.x + view_rect.origin.x) * zoom + inset;
+                    let y = (frame.rect.origin.y + view_rect.origin.y) * zoom;
+                    let w = view_rect.size.width * zoom;
+                    let h = view_rect.size.height * zoom;
+                    let (or, og, ob) = self
+                        .annotation_snapshots
+                        .iter()
+                        .find(|snapshot| {
+                            snapshot.page == selection.page && snapshot.index == selection.index
+                        })
+                        .map(|snapshot| snapshot.color)
+                        .unwrap_or((0.0, 0.48, 1.0));
+                    let mut builder = PathBuilder::stroke(px(1.5)).dash_array(&[px(4.), px(3.)]);
+                    let start = point(px(x), px(y));
+                    builder.move_to(start);
+                    builder.line_to(point(px(x + w), px(y)));
+                    builder.line_to(point(px(x + w), px(y + h)));
+                    builder.line_to(point(px(x), px(y + h)));
+                    builder.line_to(start);
+                    if let Ok(path) = builder.build() {
+                        annotation_outline.push(crate::annotation_layer::VectorPaintPath {
+                            path,
+                            color: gpui::Rgba {
+                                r: or,
+                                g: og,
+                                b: ob,
+                                a: 1.0,
+                            },
+                        });
+                    }
                 }
             }
-        }
         }
 
         let mut vectors = Vec::new();
@@ -2130,8 +2155,8 @@ impl PdfView {
                     geometry,
                     built.len()
                 );
-                let multiply = snapshot.subtype == arc_pdf_engine::AnnotationSubtype::Ink
-                    && alpha < 0.999;
+                let multiply =
+                    snapshot.subtype == arc_pdf_engine::AnnotationSubtype::Ink && alpha < 0.999;
                 if multiply {
                     vectors_multiply.extend(built);
                 } else {
@@ -2329,22 +2354,15 @@ impl PdfView {
                                     // macOS `InkAnnotationSession`: one click on
                                     // ink starts a move drag immediately.
                                     if let Some(point) = this.page_point_from_window(event.position) {
-                                        let height = this
-                                            .page_size(point.page)
-                                            .map(|size| size.height)
-                                            .unwrap_or(0.0);
-                                        let rect = annotation_view_rect(hit.rect, height);
                                         this.select_annotation(
                                             hit.page.0 as usize, hit.index, false, cx,
                                         );
                                         this.begin_ink_drag(
                                             hit.page,
                                             hit.index,
-                                            rect,
                                             Vec2::new(point.x, point.y),
                                             hit.border_width,
                                             hit.color,
-                                            hit.alpha,
                                             cx,
                                         );
                                         cx.stop_propagation();
@@ -2796,7 +2814,11 @@ struct PaintState {
     page_bounds: Vec<Bounds<gpui::Pixels>>,
     previews: Vec<(Bounds<gpui::Pixels>, std::sync::Arc<gpui::RenderImage>)>,
     tiles: Vec<(Bounds<gpui::Pixels>, std::sync::Arc<gpui::RenderImage>)>,
-    annotations: Vec<(Bounds<gpui::Pixels>, std::sync::Arc<gpui::RenderImage>, bool)>,
+    annotations: Vec<(
+        Bounds<gpui::Pixels>,
+        std::sync::Arc<gpui::RenderImage>,
+        bool,
+    )>,
     vectors: Vec<crate::annotation_layer::VectorPaintPath>,
     vectors_multiply: Vec<crate::annotation_layer::VectorPaintPath>,
     draft: Vec<crate::annotation_layer::VectorPaintPath>,
@@ -2815,9 +2837,8 @@ fn select_annotation_layer_keys<V>(
     layers: &HashMap<crate::annotation_layer::AnnotationLayerKey, V>,
     target_bucket: arc_pdf_render::ScaleBucket,
 ) -> Vec<crate::annotation_layer::AnnotationLayerKey> {
-    let distance = |bucket: arc_pdf_render::ScaleBucket| {
-        (bucket.0 as i32 - target_bucket.0 as i32).abs()
-    };
+    let distance =
+        |bucket: arc_pdf_render::ScaleBucket| (bucket.0 as i32 - target_bucket.0 as i32).abs();
     let mut best: HashMap<
         crate::annotation_layer::AnnotationSelection,
         crate::annotation_layer::AnnotationLayerKey,
@@ -2865,7 +2886,10 @@ fn rect_contains_point(rect: Rect, x: f32, y: f32, tolerance: f32) -> bool {
 
 fn page_bounds(frame: &PageFrame, zoom: f32, inset: f32) -> Bounds<gpui::Pixels> {
     Bounds::new(
-        point(px(frame.rect.origin.x * zoom + inset), px(frame.rect.origin.y * zoom)),
+        point(
+            px(frame.rect.origin.x * zoom + inset),
+            px(frame.rect.origin.y * zoom),
+        ),
         size(
             px(frame.rect.size.width * zoom),
             px(frame.rect.size.height * zoom),
@@ -2873,7 +2897,12 @@ fn page_bounds(frame: &PageFrame, zoom: f32, inset: f32) -> Bounds<gpui::Pixels>
     )
 }
 
-fn tile_bounds(frame: &PageFrame, tile: &crate::page_view::TileImage, zoom: f32, inset: f32) -> Bounds<gpui::Pixels> {
+fn tile_bounds(
+    frame: &PageFrame,
+    tile: &crate::page_view::TileImage,
+    zoom: f32,
+    inset: f32,
+) -> Bounds<gpui::Pixels> {
     let origin = point(
         px((frame.rect.origin.x + tile.rect.origin.x) * zoom + inset),
         px((frame.rect.origin.y + tile.rect.origin.y) * zoom),
@@ -2982,7 +3011,7 @@ fn render_cursor_rgba(svg: &[u8], pixel_size: u32) -> Option<CursorImage> {
 
     // tiny-skia stores premultiplied RGBA; GPui custom cursors take straight RGBA.
     let mut rgba = Vec::with_capacity((pixel_size * pixel_size * 4) as usize);
-    for pixel in pixmap.data().chunks_exact(4) {
+    for pixel in pixmap.data().as_chunks::<4>().0 {
         let alpha = pixel[3] as u32;
         if alpha == 0 {
             rgba.extend_from_slice(&[0, 0, 0, 0]);

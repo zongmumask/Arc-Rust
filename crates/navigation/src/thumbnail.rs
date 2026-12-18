@@ -17,7 +17,6 @@ pub(crate) struct Thumbnail {
     pub(crate) in_flight: bool,
 }
 
-
 impl super::NavigationPanelState {
     pub(crate) fn ensure_visible_thumbnail(&mut self, index: usize, cx: &mut Context<Self>) {
         if index >= self.thumbnails.len() {
@@ -99,17 +98,16 @@ impl super::NavigationPanelState {
             document,
             page: PageId(index as u32),
             role: RenderRole::Thumbnail,
-            tile: Some(TileCoord { col: index as i32, row: 0 }),
+            tile: Some(TileCoord {
+                col: index as i32,
+                row: 0,
+            }),
             bucket: ScaleBucket::from_scale(2.0),
             generation,
             flags: RenderFlags::default(),
         };
-        let guard = RenderGuard::for_preview(
-            key,
-            Priority::Thumbnail,
-            RenderScope::Thumbnail,
-            true,
-        );
+        let guard =
+            RenderGuard::for_preview(key, Priority::Thumbnail, RenderScope::Thumbnail, true);
         guard.set_generation(generation);
         thumb.in_flight = true;
         thumb.guard = Some(guard.clone());
@@ -119,9 +117,7 @@ impl super::NavigationPanelState {
             let result = actor.render_page(page, 2.0, guard.clone()).await;
             let can_render = guard.can_render(generation);
             let image = match result {
-                Ok(Ok(raster)) if can_render => {
-                    Some(arc_pdf_canvas::image_from_raster(&raster))
-                }
+                Ok(Ok(raster)) if can_render => Some(arc_pdf_canvas::image_from_raster(&raster)),
                 _ => None,
             };
             if let Some(this) = this.upgrade() {

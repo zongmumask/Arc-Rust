@@ -15,7 +15,6 @@ use super::session::{
 };
 use super::types::{ActorError, DocumentInfo, SaveReport, UndoStatus};
 use crate::pdfium_gate::PdfiumGate;
-use arc_pdf_model::{PageId, TextSelection};
 use arc_pdf_comment::{
     annotation_edit_at, annotation_snapshots, annotation_state_at, create_annotation,
     create_text_markup, move_ink_annotation, remove_annotation, update_annotation,
@@ -25,9 +24,10 @@ use arc_pdf_edit::{
     reorder_object, transform_object,
 };
 use arc_pdf_fill_sign::create_fill_sign;
+use arc_pdf_model::{PageId, TextSelection};
 use arc_pdf_organize::{
-    append_pages_from_path, delete_page, export_pages, insert_blank_page,
-    insert_pages_from_bytes, move_page, rotate_page,
+    append_pages_from_path, delete_page, export_pages, insert_blank_page, insert_pages_from_bytes,
+    move_page, rotate_page,
 };
 use arc_pdfium::{Document, DocumentEditor, PendingSession};
 use futures::StreamExt;
@@ -41,14 +41,22 @@ fn with_pdfium_slot<T>(
     job: impl FnOnce() -> Result<T, ActorError>,
 ) -> Result<T, ActorError> {
     let key = guard.key();
-    log::debug!("[Render][Gate] submit key: {:?} priority: {:?}", key, guard.priority());
+    log::debug!(
+        "[Render][Gate] submit key: {:?} priority: {:?}",
+        key,
+        guard.priority()
+    );
     if !guard.valid() {
         log::debug!("[Render][Gate] cancelled before enqueue key: {:?}", key);
         PdfiumGate::cancel(&key);
         return Err(ActorError::Engine("render cancelled before enqueue".into()));
     }
     let ticket = PdfiumGate::submit(key, guard.priority()).map_err(|decision| {
-        log::debug!("[Render][Gate] rejected key: {:?} decision: {:?}", key, decision);
+        log::debug!(
+            "[Render][Gate] rejected key: {:?} decision: {:?}",
+            key,
+            decision
+        );
         ActorError::Engine(format!("render queue: {decision:?}"))
     })?;
     log::debug!("[Render][Gate] queued key: {:?}", key);
@@ -144,9 +152,16 @@ fn handle(
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
                 .and_then(|editor| {
                     if page >= editor.document().page_count() {
-                        return Err(ActorError::Engine(format!("bookmark page out of range: {page}")));
+                        return Err(ActorError::Engine(format!(
+                            "bookmark page out of range: {page}"
+                        )));
                     }
-                    let marked = arc_pdf_outline::toggle_user_bookmark(editor.document(), page, &title, top_y);
+                    let marked = arc_pdf_outline::toggle_user_bookmark(
+                        editor.document(),
+                        page,
+                        &title,
+                        top_y,
+                    );
                     editor.mark_structure_dirty();
                     Ok(marked)
                 });
@@ -217,9 +232,10 @@ fn handle(
                     let mut hits = Vec::new();
                     for index in 0..document.page_count() {
                         let page = arc_pdf_model::PageId(index as u32);
-                        hits.extend(arc_pdf_search::search_page(document, page, &query).map_err(|e| {
-                            ActorError::Engine(e.to_string())
-                        })?);
+                        hits.extend(
+                            arc_pdf_search::search_page(document, page, &query)
+                                .map_err(|e| ActorError::Engine(e.to_string()))?,
+                        );
                     }
                     Ok(hits)
                 });
@@ -260,11 +276,7 @@ fn handle(
                 });
             let _ = reply.send(result);
         }
-        Request::HitTestText {
-            page,
-            point,
-            reply,
-        } => {
+        Request::HitTestText { page, point, reply } => {
             let result: std::result::Result<Option<usize>, ActorError> = doc
                 .as_ref()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
@@ -279,12 +291,7 @@ fn handle(
                         .size()
                         .map_err(|error| ActorError::Engine(error.to_string()))?
                         .height;
-                    Ok(text.char_index_at(
-                        point.x as f64,
-                        (height - point.y) as f64,
-                        6.0,
-                        6.0,
-                    ))
+                    Ok(text.char_index_at(point.x as f64, (height - point.y) as f64, 6.0, 6.0))
                 });
             let _ = reply.send(result);
         }
@@ -416,9 +423,8 @@ fn handle(
                 .as_mut()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
                 .and_then(|editor| {
-                    let rotation = rotate_page(editor.document(), index).map_err(|error| {
-                        ActorError::Engine(error.to_string())
-                    })?;
+                    let rotation = rotate_page(editor.document(), index)
+                        .map_err(|error| ActorError::Engine(error.to_string()))?;
                     let (undo, redo) = rotate_page_commands(index, rotation.0, rotation.1);
                     editor.register_undo(undo, redo);
                     editor.mark_structure_dirty();
@@ -559,7 +565,7 @@ fn handle(
                             .map_err(|error| ActorError::Engine(error.to_string()))?
                             .height;
                         let user_point = (point.x as f64, (height - point.y) as f64);
-                        document.form_handler().map_or(false, |form| {
+                        document.form_handler().is_some_and(|form| {
                             form.set_text_field_value(user_point, &value, &page_handle)
                         })
                     };
@@ -575,11 +581,7 @@ fn handle(
                 }
             }
         }
-        Request::RemoveAnnotation {
-            page,
-            index,
-            reply,
-        } => {
+        Request::RemoveAnnotation { page, index, reply } => {
             let result: std::result::Result<bool, ActorError> = editor
                 .as_mut()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
@@ -656,7 +658,13 @@ fn handle(
             dy,
             reply,
         } => {
-            log::info!("[InkDrag] actor MoveInkAnnotation recv page={:?} index={} dx={:.2} dy={:.2}", page, index, dx, dy);
+            log::info!(
+                "[InkDrag] actor MoveInkAnnotation recv page={:?} index={} dx={:.2} dy={:.2}",
+                page,
+                index,
+                dx,
+                dy
+            );
             let result: std::result::Result<bool, ActorError> = editor
                 .as_mut()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
@@ -678,7 +686,10 @@ fn handle(
                     log::info!("[InkDrag] actor MoveInkAnnotation committed + undo registered");
                     Ok(true)
                 });
-            log::info!("[InkDrag] actor MoveInkAnnotation result={:?}", result.as_ref().map(|b| *b));
+            log::info!(
+                "[InkDrag] actor MoveInkAnnotation result={:?}",
+                result.as_ref().map(|b| *b)
+            );
             let _ = reply.send(result);
         }
         Request::CreateImage { edit, reply } => {
@@ -899,11 +910,7 @@ fn handle(
                 });
             let _ = reply.send(result);
         }
-        Request::AnnotationGeometry {
-            page,
-            index,
-            reply,
-        } => {
+        Request::AnnotationGeometry { page, index, reply } => {
             let result = editor
                 .as_ref()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
@@ -923,11 +930,7 @@ fn handle(
                 });
             let _ = reply.send(result);
         }
-        Request::AnnotationSnapshotAt {
-            page,
-            index,
-            reply,
-        } => {
+        Request::AnnotationSnapshotAt { page, index, reply } => {
             let result = editor
                 .as_ref()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
@@ -939,11 +942,7 @@ fn handle(
                 .map_err(|error| ActorError::Engine(error.to_string()));
             let _ = reply.send(result);
         }
-        Request::AnnotationStateAt {
-            page,
-            index,
-            reply,
-        } => {
+        Request::AnnotationStateAt { page, index, reply } => {
             let result = editor
                 .as_ref()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
@@ -956,11 +955,7 @@ fn handle(
                 });
             let _ = reply.send(result);
         }
-        Request::AnnotationEditAt {
-            page,
-            index,
-            reply,
-        } => {
+        Request::AnnotationEditAt { page, index, reply } => {
             let result = editor
                 .as_ref()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
@@ -1038,7 +1033,9 @@ fn handle(
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
                 .and_then(|editor| {
                     let before = (editor.can_undo(), editor.can_redo());
-                    editor.undo().map_err(|e| ActorError::Engine(e.to_string()))?;
+                    editor
+                        .undo()
+                        .map_err(|e| ActorError::Engine(e.to_string()))?;
                     Ok(UndoStatus {
                         applied: before.0,
                         can_undo: editor.can_undo(),
@@ -1053,7 +1050,9 @@ fn handle(
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
                 .and_then(|editor| {
                     let before = (editor.can_undo(), editor.can_redo());
-                    editor.redo().map_err(|e| ActorError::Engine(e.to_string()))?;
+                    editor
+                        .redo()
+                        .map_err(|e| ActorError::Engine(e.to_string()))?;
                     Ok(UndoStatus {
                         applied: before.1,
                         can_undo: editor.can_undo(),
@@ -1089,7 +1088,9 @@ fn snapshot_of(editor: &DocumentEditor) -> EditSnapshot {
         if let Ok(page) = document.page(PageId(index as u32)) {
             for (slot, info) in arc_pdf_edit::watermarks(&page).into_iter().enumerate() {
                 let source = if info.is_image {
-                    arc_pdf_edit::watermark_image_png(&page, slot as i32).ok().flatten()
+                    arc_pdf_edit::watermark_image_png(&page, slot as i32)
+                        .ok()
+                        .flatten()
                 } else {
                     None
                 };

@@ -224,10 +224,14 @@ mod tests {
 
         let mut gate = CommitGate::default();
         let mut history = UndoStack::default();
-        assert!(gate.commit_with(&session, &mut history).expect("first commit"));
+        assert!(gate
+            .commit_with(&session, &mut history)
+            .expect("first commit"));
         session.cleanup();
         assert!(session.is_empty());
-        assert!(!gate.commit_with(&session, &mut history).expect("second is no-op"));
+        assert!(!gate
+            .commit_with(&session, &mut history)
+            .expect("second is no-op"));
         assert_eq!(engine.load(Ordering::SeqCst), 1);
         assert_eq!(model.load(Ordering::SeqCst), 0);
         history.undo().expect("undo");

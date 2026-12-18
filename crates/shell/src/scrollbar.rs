@@ -65,7 +65,11 @@ impl Fade {
             .seen
             .get()
             .is_some_and(|t| now.duration_since(t) < HIDE);
-        let target = if active || scrolled || lingering { 1. } else { 0. };
+        let target = if active || scrolled || lingering {
+            1.
+        } else {
+            0.
+        };
         let (a, t) = self.at.get().unwrap_or((0., now));
         let step = now.duration_since(t).as_secs_f32() / FADE.as_secs_f32();
         let a = if target > a {
@@ -204,9 +208,7 @@ impl ScrollBar {
                 let view_id = window.current_view();
                 let mouse = window.mouse_position();
                 let over = area.contains(&mouse);
-                let on_thumb = hitbox.is_hovered(window)
-                    && mouse.y >= *top
-                    && mouse.y <= *top + *h;
+                let on_thumb = hitbox.is_hovered(window) && mouse.y >= *top && mouse.y <= *top + *h;
                 let held = state2.grab.get().is_some();
                 state2.over.set(over);
                 state2.on_thumb.set(on_thumb);
@@ -217,7 +219,13 @@ impl ScrollBar {
 
                 let alpha = state2.fade.step(active, *offset, window, cx);
                 let tone = state2.tone.step(
-                    if held { HELD } else if on_thumb { HOVER } else { 0. },
+                    if held {
+                        HELD
+                    } else if on_thumb {
+                        HOVER
+                    } else {
+                        0.
+                    },
                     window,
                     cx,
                 );
@@ -232,8 +240,7 @@ impl ScrollBar {
                 }
 
                 window.on_mouse_event({
-                    let (state, handle, hitbox) =
-                        (state2.clone(), handle2.clone(), hitbox.clone());
+                    let (state, handle, hitbox) = (state2.clone(), handle2.clone(), hitbox.clone());
                     let (area, top, h) = (*area, *top, *h);
                     move |ev: &MouseDownEvent, phase, window, cx| {
                         if phase != DispatchPhase::Bubble

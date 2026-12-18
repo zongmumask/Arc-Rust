@@ -61,6 +61,12 @@ pub struct EditToolbar {
     selected: EditTool,
 }
 
+impl Default for EditToolbar {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl EditToolbar {
     pub fn new() -> Self {
         Self {
@@ -111,7 +117,12 @@ impl EditToolbar {
                     .rounded(px(6.))
                     .bg(if selected { HOVER_BG } else { CLEAR_BG })
                     .group_hover(hover_group, |style| style.bg(HOVER_BG))
-                    .child(svg().data(tool.icon()).size(ICON_SIZE).text_color(icon_color)),
+                    .child(
+                        svg()
+                            .data(tool.icon())
+                            .size(ICON_SIZE)
+                            .text_color(icon_color),
+                    ),
             )
     }
 }

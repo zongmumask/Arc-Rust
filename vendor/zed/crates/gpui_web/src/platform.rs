@@ -168,7 +168,12 @@ impl WebPlatform {
         backend_preference: WebBackendPreference,
         canvas_font_fallback: CanvasFontFallback,
     ) -> Self {
-        Self::new_with_system_font(allow_multi_threading, backend_preference, canvas_font_fallback, "IBM Plex Sans")
+        Self::new_with_system_font(
+            allow_multi_threading,
+            backend_preference,
+            canvas_font_fallback,
+            "IBM Plex Sans",
+        )
     }
 
     /// Like `new_with_backend_and_font_fallback`, with the family that

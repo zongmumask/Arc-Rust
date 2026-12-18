@@ -9,9 +9,9 @@
 //! a 42pt floating strip, 10pt below the top of the PDF area, with a centered
 //! `tertiaryColor` pill (radius 10) holding icon buttons and three groups.
 
-use arc_pdf_model::{MarkupStyle, MarkupSubtype};
 use crate::style::small_shadow;
 use crate::tooltip::TipExt;
+use arc_pdf_model::{MarkupStyle, MarkupSubtype};
 use gpui::prelude::*;
 use gpui::*;
 use std::cell::Cell;
@@ -327,6 +327,12 @@ pub struct MarkupToolbar {
     visible_collapsible: usize,
 }
 
+impl Default for MarkupToolbar {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl MarkupToolbar {
     pub fn new() -> Self {
         Self {
@@ -477,10 +483,14 @@ impl MarkupToolbar {
         let was_active = self.selected == tool;
         let was_open_saved = was_open;
         self.select(tool, cx); // clears popover
-        // `select` clears the popover; re-open per macOS selectButton/handleReclick.
+                               // `select` clears the popover; re-open per macOS selectButton/handleReclick.
         let next = if was_active {
             // Reclick on the active tool toggles the popover.
-            if was_open_saved { None } else { Some(kind) }
+            if was_open_saved {
+                None
+            } else {
+                Some(kind)
+            }
         } else {
             // First selection shows the property popover.
             Some(kind)
@@ -499,7 +509,11 @@ impl MarkupToolbar {
         let was_active = self.selected == tool;
         self.select(tool, cx);
         let next = if was_active {
-            if was_open { None } else { Some(PopoverKind::Stroke) }
+            if was_open {
+                None
+            } else {
+                Some(PopoverKind::Stroke)
+            }
         } else {
             Some(PopoverKind::Stroke)
         };
@@ -570,7 +584,12 @@ impl MarkupToolbar {
     }
 
     /// Dispatch a swatch pick from the shared colour row.
-    fn apply_color_action(&mut self, action: ColorRowAction, color: Option<(f32, f32, f32)>, cx: &mut Context<Self>) {
+    fn apply_color_action(
+        &mut self,
+        action: ColorRowAction,
+        color: Option<(f32, f32, f32)>,
+        cx: &mut Context<Self>,
+    ) {
         match action {
             ColorRowAction::MarkupColor => self.set_markup_color(color.unwrap(), cx),
             ColorRowAction::StrokeColor => self.set_stroke_color(color.unwrap(), cx),
@@ -644,10 +663,13 @@ impl MarkupToolbar {
             .justify_center()
             .cursor_pointer()
             .tip(tool.tooltip(), None)
-            .on_mouse_down(MouseButton::Left, cx.listener(|this: &mut Self, _, _, cx| {
-                this.mark_popover_button_down();
-                cx.stop_propagation();
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this: &mut Self, _, _, cx| {
+                    this.mark_popover_button_down();
+                    cx.stop_propagation();
+                }),
+            )
             .on_click(cx.listener(move |this, _, _, cx| {
                 match tool {
                     MarkupTool::Emoji => this.toggle_emoji(cx),
@@ -669,7 +691,12 @@ impl MarkupToolbar {
                     .rounded(px(6.))
                     .bg(if selected { HOVER_BG } else { CLEAR_BG })
                     .group_hover(hover_group, |style| style.bg(HOVER_BG))
-                    .child(svg().data(tool.icon()).size(ICON_SIZE).text_color(icon_color)),
+                    .child(
+                        svg()
+                            .data(tool.icon())
+                            .size(ICON_SIZE)
+                            .text_color(icon_color),
+                    ),
             )
     }
 
@@ -684,7 +711,8 @@ impl MarkupToolbar {
         // The arrow opens the type menu for every group (macOS ToolButtonGroup
         // showMenu). The main button owns the property popover.
         let menu_open = self.open_menu == Some(group);
-        let color_open = group == ToolGroup::TextMarkup && self.open_popover == Some(PopoverKind::MarkupColor);
+        let color_open =
+            group == ToolGroup::TextMarkup && self.open_popover == Some(PopoverKind::MarkupColor);
         let shape_open = group == ToolGroup::Shape && self.open_popover == Some(PopoverKind::Shape);
         let main_id = ElementId::Name(format!("markup-group-{group:?}-main").into());
         let arrow_id = ElementId::Name(format!("markup-group-{group:?}-arrow").into());
@@ -708,10 +736,13 @@ impl MarkupToolbar {
                     .justify_center()
                     .cursor_pointer()
                     .tip(current.tooltip(), None)
-                    .on_mouse_down(MouseButton::Left, cx.listener(|this: &mut Self, _, _, cx| {
-                        this.mark_popover_button_down();
-                        cx.stop_propagation();
-                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this: &mut Self, _, _, cx| {
+                            this.mark_popover_button_down();
+                            cx.stop_propagation();
+                        }),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.main_button_clicked(group, current, cx)
                     }))
@@ -834,7 +865,12 @@ impl MarkupToolbar {
 
     /// Shared NSSlider-equivalent: track + blue fill + white knob. `fraction`
     /// is 0..1; `kind` decides which state the drag updates.
-    fn value_slider(&self, fraction: f32, kind: SliderKind, cx: &mut Context<Self>) -> impl IntoElement {
+    fn value_slider(
+        &self,
+        fraction: f32,
+        kind: SliderKind,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let left_cell: Rc<Cell<f32>> = Rc::new(Cell::new(0.));
         let width_cell: Rc<Cell<f32>> = Rc::new(Cell::new(1.));
         let (pc_left, pc_width) = (left_cell.clone(), width_cell.clone());
@@ -855,11 +891,13 @@ impl MarkupToolbar {
                 // NOTE: with_style replaces the whole StrokeOptions, so the
                 // line width MUST be set here — Default is 1pt and would
                 // otherwise override stroke(px(6.)), making the track thin.
-                let round = || PathStyle::Stroke(StrokeOptions {
-                    line_width: 6.0,
-                    line_cap: LineCap::Round,
-                    ..Default::default()
-                });
+                let round = || {
+                    PathStyle::Stroke(StrokeOptions {
+                        line_width: 6.0,
+                        line_cap: LineCap::Round,
+                        ..Default::default()
+                    })
+                };
                 let mut track = PathBuilder::stroke(px(6.)).with_style(round());
                 track.move_to(point(px(track_left), px(track_y)));
                 track.line_to(point(px(track_right), px(track_y)));
@@ -879,19 +917,39 @@ impl MarkupToolbar {
                 let big_r = 8.0f32;
                 let mut knob_shadow = PathBuilder::fill();
                 knob_shadow.move_to(point(px(knob_x + big_r + 1.), px(track_y)));
-                knob_shadow.arc_to(point(px(big_r + 1.), px(big_r + 1.)), px(0.), false, true,
-                    point(px(knob_x - big_r - 1.), px(track_y)));
-                knob_shadow.arc_to(point(px(big_r + 1.), px(big_r + 1.)), px(0.), false, true,
-                    point(px(knob_x + big_r + 1.), px(track_y)));
+                knob_shadow.arc_to(
+                    point(px(big_r + 1.), px(big_r + 1.)),
+                    px(0.),
+                    false,
+                    true,
+                    point(px(knob_x - big_r - 1.), px(track_y)),
+                );
+                knob_shadow.arc_to(
+                    point(px(big_r + 1.), px(big_r + 1.)),
+                    px(0.),
+                    false,
+                    true,
+                    point(px(knob_x + big_r + 1.), px(track_y)),
+                );
                 if let Ok(path) = knob_shadow.build() {
                     window.paint_path(path, hsla(0., 0., 0., 0.15));
                 }
                 let mut knob = PathBuilder::fill();
                 knob.move_to(point(px(knob_x + big_r), px(track_y)));
-                knob.arc_to(point(px(big_r), px(big_r)), px(0.), false, true,
-                    point(px(knob_x - big_r), px(track_y)));
-                knob.arc_to(point(px(big_r), px(big_r)), px(0.), false, true,
-                    point(px(knob_x + big_r), px(track_y)));
+                knob.arc_to(
+                    point(px(big_r), px(big_r)),
+                    px(0.),
+                    false,
+                    true,
+                    point(px(knob_x - big_r), px(track_y)),
+                );
+                knob.arc_to(
+                    point(px(big_r), px(big_r)),
+                    px(0.),
+                    false,
+                    true,
+                    point(px(knob_x + big_r), px(track_y)),
+                );
                 if let Ok(path) = knob.build() {
                     window.paint_path(path, rgb(0xFFFFFF));
                 }
@@ -905,15 +963,18 @@ impl MarkupToolbar {
             .h(POPOVER_SLIDER_H)
             .cursor_pointer()
             .child(slider_canvas)
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                cx.stop_propagation();
-                let v = ((event.position.x.as_f32() - dl.get()) / dw.get()).clamp(0.0, 1.0);
-                let value = match kind {
-                    SliderKind::StrokeWidth | SliderKind::ShapeWidth => 1.0 + v * 29.0,
-                    _ => v,
-                };
-                this.set_slider_value(kind, value, cx);
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    let v = ((event.position.x.as_f32() - dl.get()) / dw.get()).clamp(0.0, 1.0);
+                    let value = match kind {
+                        SliderKind::StrokeWidth | SliderKind::ShapeWidth => 1.0 + v * 29.0,
+                        _ => v,
+                    };
+                    this.set_slider_value(kind, value, cx);
+                }),
+            )
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
                 if event.pressed_button == Some(MouseButton::Left) {
                     let v = ((event.position.x.as_f32() - ml.get()) / mw.get()).clamp(0.0, 1.0);
@@ -937,12 +998,16 @@ impl MarkupToolbar {
             .items_center()
             .justify_center()
             .rounded_full()
-            .bg(if selected { hsla(0., 0., 0.667, 0.5) } else { hsla(0., 0., 0., 0.) })
+            .bg(if selected {
+                hsla(0., 0., 0.667, 0.5)
+            } else {
+                hsla(0., 0., 0., 0.)
+            })
             .child(
                 div()
                     .size(POPOVER_SWATCH_SIZE)
                     .rounded_full()
-                    .bg(rgb(color))
+                    .bg(rgb(color)),
             )
     }
 
@@ -962,8 +1027,14 @@ impl MarkupToolbar {
         // macOS ColorSwatchRowView: circles' outer edges align with the
         // section titles. flex_1 centring indents the first circle, so widen
         // by 16pt and shift left by 8pt.
-        let mut row = div().flex().flex_row().items_center()
-            .ml(px(-8.)).w(px(POPOVER_WIDTH.as_f32() - 2.0 * POPOVER_INSET.as_f32() + 16.));
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .ml(px(-8.))
+            .w(px(
+                POPOVER_WIDTH.as_f32() - 2.0 * POPOVER_INSET.as_f32() + 16.
+            ));
 
         let hex = |c: (f32, f32, f32)| -> u32 {
             (((c.0 * 255.).round() as u32) << 16)
@@ -981,14 +1052,22 @@ impl MarkupToolbar {
                 ColorRowAction::ShapeBorderClear
             };
             row = row.child(
-                div().id(ElementId::Name(format!("{}-clear-cell", prefix).into()))
-                    .flex_1().flex().justify_center().cursor_pointer()
+                div()
+                    .id(ElementId::Name(format!("{}-clear-cell", prefix).into()))
+                    .flex_1()
+                    .flex()
+                    .justify_center()
+                    .cursor_pointer()
                     .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
                         this.apply_color_action(clear_action, None, cx)
                     }))
                     .child(
-                        div().size(POPOVER_SWATCH_SIZE).rounded_full().bg(rgb(0xFF_FFFF))
-                            .border(px(1.)).border_color(hsla(0., 0., 0., 0.2)),
+                        div()
+                            .size(POPOVER_SWATCH_SIZE)
+                            .rounded_full()
+                            .bg(rgb(0xFF_FFFF))
+                            .border(px(1.))
+                            .border_color(hsla(0., 0., 0., 0.2)),
                     ),
             );
         }
@@ -997,19 +1076,31 @@ impl MarkupToolbar {
             let value = color;
             let is_selected = selected.is_some_and(|c| near(c, value));
             row = row.child(
-                div().id(ElementId::Name(format!("{}-cell-{}", prefix, hex(value)).into()))
-                    .flex_1().flex().justify_center().cursor_pointer()
+                div()
+                    .id(ElementId::Name(
+                        format!("{}-cell-{}", prefix, hex(value)).into(),
+                    ))
+                    .flex_1()
+                    .flex()
+                    .justify_center()
+                    .cursor_pointer()
                     .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
                         this.apply_color_action(action, Some(value), cx)
                     }))
                     .child(self.swatch_with_ring(
-                        hex(value), is_selected, format!("{}-sw-{}", prefix, hex(value)),
+                        hex(value),
+                        is_selected,
+                        format!("{}-sw-{}", prefix, hex(value)),
                     )),
             );
         }
 
         row.child(
-            div().flex_1().flex().justify_center().child(self.rainbow_swatch()),
+            div()
+                .flex_1()
+                .flex()
+                .justify_center()
+                .child(self.rainbow_swatch()),
         )
     }
 
@@ -1077,7 +1168,14 @@ impl MarkupToolbar {
                 tri.line_to(point(px(cx + w), px(top + h)));
                 tri.close();
                 if let Ok(p) = tri.build() {
-                    window.paint_path(p, if light { rgb(0xFA_FAFA) } else { rgb(0x3A_3A3C) });
+                    window.paint_path(
+                        p,
+                        if light {
+                            rgb(0xFA_FAFA)
+                        } else {
+                            rgb(0x3A_3A3C)
+                        },
+                    );
                 }
             },
         )
@@ -1099,7 +1197,11 @@ impl MarkupToolbar {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let reveal = self.popover_reveal_progress;
-        let separator = if dark { hsla(0., 0., 1., 0.2) } else { hsla(0., 0., 0., 0.2) };
+        let separator = if dark {
+            hsla(0., 0., 1., 0.2)
+        } else {
+            hsla(0., 0., 0., 0.2)
+        };
         div()
             .id(id)
             .absolute()
@@ -1115,7 +1217,11 @@ impl MarkupToolbar {
             .border_1()
             .border_color(separator)
             // NSPopover translucent material (page text faintly shows through).
-            .bg(if dark { hsla(0., 0., 0.18, 0.82) } else { hsla(0., 0., 1., 0.86) })
+            .bg(if dark {
+                hsla(0., 0., 0.18, 0.82)
+            } else {
+                hsla(0., 0., 1., 0.86)
+            })
             .shadow(vec![BoxShadow {
                 color: hsla(0., 0., 0., 0.28),
                 offset: point(px(0.), px(2.)),
@@ -1125,7 +1231,9 @@ impl MarkupToolbar {
             }])
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(cx.listener(|this: &mut Self, _, _, cx| {
-                if this.is_toggle_button_down_out() { return; }
+                if this.is_toggle_button_down_out() {
+                    return;
+                }
                 this.open_popover = None;
                 cx.notify();
             }))
@@ -1136,7 +1244,12 @@ impl MarkupToolbar {
 
     /// macOS `MarkupColorPopoverController`: a 300pt panel with an Opacity
     /// slider (0–100%) and a 6-colour swatch row plus custom-colour button.
-    fn color_popover(&self, dark: bool, _icon_color: Hsla, cx: &mut Context<Self>) -> impl IntoElement {
+    fn color_popover(
+        &self,
+        dark: bool,
+        _icon_color: Hsla,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let opacity_pct = (self.opacity * 100.).round() as i32;
         let opacity_value = self.opacity;
         let sel_color = self.style.color;
@@ -1145,7 +1258,11 @@ impl MarkupToolbar {
         } else {
             rgb(0x6E_6E73).into()
         };
-        let value_color: Hsla = if dark { rgb(0xFF_FFFF).into() } else { rgb(0x00_0000).into() };
+        let value_color: Hsla = if dark {
+            rgb(0xFF_FFFF).into()
+        } else {
+            rgb(0x00_0000).into()
+        };
 
         let slider = self.value_slider(opacity_value, SliderKind::MarkupOpacity, cx);
 
@@ -1158,39 +1275,75 @@ impl MarkupToolbar {
             cx,
         );
 
-        self.popover_frame("markup-color-popover", dark, vec![
-            // Opacity row: title + value.
-            div()
-                .h(POPOVER_TITLE_H)
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(div().text_size(px(12.)).font_weight(FontWeight::NORMAL).text_color(label_color).child("Opacity"))
-                .child(div().text_size(px(13.)).font_weight(FontWeight::NORMAL).text_color(value_color).child(format!("{opacity_pct}%")))
-                .into_any_element(),
-            // Gap between section title and its slider.
-            div().mt(TITLE_CONTENT_GAP).child(slider).into_any_element(),
-            // Color row: title + swatches.
-            div()
-                .mt(SECTION_GAP)
-                .h(POPOVER_TITLE_H)
-                .flex()
-                .items_center()
-                .child(div().text_size(px(12.)).font_weight(FontWeight::NORMAL).text_color(label_color).child("Color"))
-                .into_any_element(),
-            div()
-                .mt(TITLE_CONTENT_GAP)
-                .h(POPOVER_SWATCH_ROW_H)
-                .child(swatch_row)
-                .into_any_element(),
-        ], cx)
+        self.popover_frame(
+            "markup-color-popover",
+            dark,
+            vec![
+                // Opacity row: title + value.
+                div()
+                    .h(POPOVER_TITLE_H)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(label_color)
+                            .child("Opacity"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(value_color)
+                            .child(format!("{opacity_pct}%")),
+                    )
+                    .into_any_element(),
+                // Gap between section title and its slider.
+                div().mt(TITLE_CONTENT_GAP).child(slider).into_any_element(),
+                // Color row: title + swatches.
+                div()
+                    .mt(SECTION_GAP)
+                    .h(POPOVER_TITLE_H)
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(label_color)
+                            .child("Color"),
+                    )
+                    .into_any_element(),
+                div()
+                    .mt(TITLE_CONTENT_GAP)
+                    .h(POPOVER_SWATCH_ROW_H)
+                    .child(swatch_row)
+                    .into_any_element(),
+            ],
+            cx,
+        )
     }
 
     /// macOS `StrokePropertyPopoverController`: stroke preview + Line Width
     /// (1..30 pt) + Opacity + Color, 300pt wide.
-    fn stroke_popover(&self, dark: bool, _icon_color: Hsla, cx: &mut Context<Self>) -> impl IntoElement {
-        let label_color: Hsla = if dark { rgb(0x99_9999).into() } else { rgb(0x6E_6E73).into() };
-        let value_color: Hsla = if dark { rgb(0xFF_FFFF).into() } else { rgb(0x00_0000).into() };
+    fn stroke_popover(
+        &self,
+        dark: bool,
+        _icon_color: Hsla,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let label_color: Hsla = if dark {
+            rgb(0x99_9999).into()
+        } else {
+            rgb(0x6E_6E73).into()
+        };
+        let value_color: Hsla = if dark {
+            rgb(0xFF_FFFF).into()
+        } else {
+            rgb(0x00_0000).into()
+        };
         let width_pt = self.stroke_width.round() as i32;
         let opacity_pct = (self.stroke_opacity * 100.).round() as i32;
         let sel = self.stroke_color;
@@ -1210,12 +1363,24 @@ impl MarkupToolbar {
                 let mut x = left;
                 while x <= right {
                     let y = mid + (amp * ((x - left) / 16.0 * std::f32::consts::PI).sin());
-                    if !started { builder.move_to(point(px(x), px(y))); started = true; }
-                    else { builder.line_to(point(px(x), px(y))); }
+                    if !started {
+                        builder.move_to(point(px(x), px(y)));
+                        started = true;
+                    } else {
+                        builder.line_to(point(px(x), px(y)));
+                    }
                     x += 2.0;
                 }
                 if let Ok(path) = builder.build() {
-                    window.paint_path(path, gpui::Rgba { r: cr, g: cg, b: cb, a: 1.0 });
+                    window.paint_path(
+                        path,
+                        gpui::Rgba {
+                            r: cr,
+                            g: cg,
+                            b: cb,
+                            a: 1.0,
+                        },
+                    );
                 }
             },
         )
@@ -1223,7 +1388,11 @@ impl MarkupToolbar {
         .h(px(50.))
         .bg(preview_color);
 
-        let width_slider = self.value_slider((self.stroke_width - 1.0) / 29.0, SliderKind::StrokeWidth, cx);
+        let width_slider = self.value_slider(
+            (self.stroke_width - 1.0) / 29.0,
+            SliderKind::StrokeWidth,
+            cx,
+        );
         let opacity_slider = self.value_slider(self.stroke_opacity, SliderKind::StrokeOpacity, cx);
         let color_row = self.color_row(
             &MARKUP_POPOVER_COLORS,
@@ -1234,56 +1403,180 @@ impl MarkupToolbar {
             cx,
         );
 
-        self.popover_frame("stroke-property-popover", dark, vec![
-            wave.into_any_element(),
-            div().mt(px(8.)).h(POPOVER_TITLE_H).flex().items_center().justify_between()
-                .child(div().text_size(px(12.)).text_color(label_color).child("Line Width"))
-                .child(div().text_size(px(13.)).text_color(value_color).child(format!("{width_pt} pt")))
-                .into_any_element(),
-            div().mt(TITLE_CONTENT_GAP).child(width_slider).into_any_element(),
-            div().mt(SECTION_GAP).h(POPOVER_TITLE_H).flex().items_center().justify_between()
-                .child(div().text_size(px(12.)).text_color(label_color).child("Opacity"))
-                .child(div().text_size(px(13.)).text_color(value_color).child(format!("{opacity_pct}%")))
-                .into_any_element(),
-            div().mt(TITLE_CONTENT_GAP).child(opacity_slider).into_any_element(),
-            div().mt(SECTION_GAP).h(POPOVER_TITLE_H).flex().items_center()
-                .child(div().text_size(px(12.)).text_color(label_color).child("Color"))
-                .into_any_element(),
-            div().mt(TITLE_CONTENT_GAP).h(POPOVER_SWATCH_ROW_H).child(color_row).into_any_element(),
-        ], cx)
+        self.popover_frame(
+            "stroke-property-popover",
+            dark,
+            vec![
+                wave.into_any_element(),
+                div()
+                    .mt(px(8.))
+                    .h(POPOVER_TITLE_H)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(label_color)
+                            .child("Line Width"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(value_color)
+                            .child(format!("{width_pt} pt")),
+                    )
+                    .into_any_element(),
+                div()
+                    .mt(TITLE_CONTENT_GAP)
+                    .child(width_slider)
+                    .into_any_element(),
+                div()
+                    .mt(SECTION_GAP)
+                    .h(POPOVER_TITLE_H)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(label_color)
+                            .child("Opacity"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(value_color)
+                            .child(format!("{opacity_pct}%")),
+                    )
+                    .into_any_element(),
+                div()
+                    .mt(TITLE_CONTENT_GAP)
+                    .child(opacity_slider)
+                    .into_any_element(),
+                div()
+                    .mt(SECTION_GAP)
+                    .h(POPOVER_TITLE_H)
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(label_color)
+                            .child("Color"),
+                    )
+                    .into_any_element(),
+                div()
+                    .mt(TITLE_CONTENT_GAP)
+                    .h(POPOVER_SWATCH_ROW_H)
+                    .child(color_row)
+                    .into_any_element(),
+            ],
+            cx,
+        )
     }
 
     /// macOS `ShapePropertyPopoverController`: Border Color + Fill Color +
     /// Line Width, 300pt wide. Both swatch rows include a clear swatch.
-    fn shape_popover(&self, dark: bool, _icon_color: Hsla, cx: &mut Context<Self>) -> impl IntoElement {
-        let label_color: Hsla = if dark { rgb(0x99_9999).into() } else { rgb(0x6E_6E73).into() };
-        let value_color: Hsla = if dark { rgb(0xFF_FFFF).into() } else { rgb(0x00_0000).into() };
+    fn shape_popover(
+        &self,
+        dark: bool,
+        _icon_color: Hsla,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let label_color: Hsla = if dark {
+            rgb(0x99_9999).into()
+        } else {
+            rgb(0x6E_6E73).into()
+        };
+        let value_color: Hsla = if dark {
+            rgb(0xFF_FFFF).into()
+        } else {
+            rgb(0x00_0000).into()
+        };
         let width_pt = self.shape_width.round() as i32;
         let border_row = self.color_row(
-            &SHAPE_STROKE_COLORS, Some(self.shape_color),
-            ColorRowAction::ShapeBorder, true, "shape-border", cx,
+            &SHAPE_STROKE_COLORS,
+            Some(self.shape_color),
+            ColorRowAction::ShapeBorder,
+            true,
+            "shape-border",
+            cx,
         );
         let fill_row = self.color_row(
-            &SHAPE_FILL_COLORS, self.shape_fill,
-            ColorRowAction::ShapeFill, true, "shape-fill", cx,
+            &SHAPE_FILL_COLORS,
+            self.shape_fill,
+            ColorRowAction::ShapeFill,
+            true,
+            "shape-fill",
+            cx,
         );
-        let width_slider = self.value_slider((self.shape_width - 1.0) / 29.0, SliderKind::ShapeWidth, cx);
+        let width_slider =
+            self.value_slider((self.shape_width - 1.0) / 29.0, SliderKind::ShapeWidth, cx);
 
-        self.popover_frame("shape-property-popover", dark, vec![
-            div().h(POPOVER_TITLE_H).flex().items_center()
-                .child(div().text_size(px(12.)).text_color(label_color).child("Border Color"))
-                .into_any_element(),
-            div().mt(TITLE_CONTENT_GAP).h(POPOVER_SWATCH_ROW_H).child(border_row).into_any_element(),
-            div().mt(SECTION_GAP).h(POPOVER_TITLE_H).flex().items_center()
-                .child(div().text_size(px(12.)).text_color(label_color).child("Fill Color"))
-                .into_any_element(),
-            div().mt(TITLE_CONTENT_GAP).h(POPOVER_SWATCH_ROW_H).child(fill_row).into_any_element(),
-            div().mt(SECTION_GAP).h(POPOVER_TITLE_H).flex().items_center().justify_between()
-                .child(div().text_size(px(12.)).text_color(label_color).child("Line Width"))
-                .child(div().text_size(px(13.)).text_color(value_color).child(format!("{width_pt} pt")))
-                .into_any_element(),
-            div().mt(TITLE_CONTENT_GAP).child(width_slider).into_any_element(),
-        ], cx)
+        self.popover_frame(
+            "shape-property-popover",
+            dark,
+            vec![
+                div()
+                    .h(POPOVER_TITLE_H)
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(label_color)
+                            .child("Border Color"),
+                    )
+                    .into_any_element(),
+                div()
+                    .mt(TITLE_CONTENT_GAP)
+                    .h(POPOVER_SWATCH_ROW_H)
+                    .child(border_row)
+                    .into_any_element(),
+                div()
+                    .mt(SECTION_GAP)
+                    .h(POPOVER_TITLE_H)
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(label_color)
+                            .child("Fill Color"),
+                    )
+                    .into_any_element(),
+                div()
+                    .mt(TITLE_CONTENT_GAP)
+                    .h(POPOVER_SWATCH_ROW_H)
+                    .child(fill_row)
+                    .into_any_element(),
+                div()
+                    .mt(SECTION_GAP)
+                    .h(POPOVER_TITLE_H)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(label_color)
+                            .child("Line Width"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(value_color)
+                            .child(format!("{width_pt} pt")),
+                    )
+                    .into_any_element(),
+                div()
+                    .mt(TITLE_CONTENT_GAP)
+                    .child(width_slider)
+                    .into_any_element(),
+            ],
+            cx,
+        )
     }
 
     /// macOS `EmojiStickerPanelController`: 300×420 panel with a capsule
@@ -1292,10 +1585,22 @@ impl MarkupToolbar {
     /// segment is represented by the same emoji grid.)
     fn emoji_palette(&self, cx: &mut Context<Self>) -> impl IntoElement {
         const EMOJI_CATEGORIES: &[&[&str]] = &[
-            &["😀","😃","😄","😁","😆","😅","🤣","😂","🙂","🙃","😉","😊","😇","🥰","😍","🤩","😘","😗","😚","😙"],
-            &["⭐","❤️","👍","🔥","🎉","✅","💡","🚀","🌟","💯","🙏","👏","💪","👀","🎯","🏆","💎","⚡","🌈","☀️"],
-            &["🐶","🐱","🐭","🐹","🐰","🦊","🐻","🐼","🐨","🐯","🦁","🐮","🐷","🐸","🐵","🐔","🐧","🐦","🦄","🐝"],
-            &["🍎","🍊","🍋","🍉","🍇","🍓","🍑","🥝","🍅","🥑","🍔","🍕","🌮","🍣","🍩","🎂","☕","🍺","🥗","🍿"],
+            &[
+                "😀", "😃", "😄", "😁", "😆", "😅", "🤣", "😂", "🙂", "🙃", "😉", "😊", "😇", "🥰",
+                "😍", "🤩", "😘", "😗", "😚", "😙",
+            ],
+            &[
+                "⭐", "❤️", "👍", "🔥", "🎉", "✅", "💡", "🚀", "🌟", "💯", "🙏", "👏", "💪", "👀",
+                "🎯", "🏆", "💎", "⚡", "🌈", "☀️",
+            ],
+            &[
+                "🐶", "🐱", "🐭", "🐹", "🐰", "🦊", "🐻", "🐼", "🐨", "🐯", "🦁", "🐮", "🐷", "🐸",
+                "🐵", "🐔", "🐧", "🐦", "🦄", "🐝",
+            ],
+            &[
+                "🍎", "🍊", "🍋", "🍉", "🍇", "🍓", "🍑", "🥝", "🍅", "🥑", "🍔", "🍕", "🌮", "🍣",
+                "🍩", "🎂", "☕", "🍺", "🥗", "🍿",
+            ],
         ];
         const CATEGORY_LABELS: &[&str] = &["😀", "⭐", "🐻", "🍎"];
         let dark = matches!(
@@ -1328,18 +1633,25 @@ impl MarkupToolbar {
             );
         }
 
-        let mut category_bar = div().flex().flex_row().items_center().gap(px(8.)).px(px(8.));
+        let mut category_bar = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .px(px(8.));
         for (index, label) in CATEGORY_LABELS.iter().enumerate() {
             let active = index == cat;
             category_bar = category_bar.child(
                 div()
                     .id(ElementId::Name(format!("markup-emoji-cat-{index}").into()))
                     .size(px(32.))
-                    .flex().items_center().justify_center()
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .rounded(px(10.))
                     .text_size(px(16.))
                     .bg(if active {
-                        if dark { rgb(0x0A_84FF).into() } else { rgb(0x0A_84FF).into() }
+                        rgb(0x0A_84FF).into()
                     } else {
                         hsla(0., 0., 0.667, 0.1)
                     })
@@ -1366,29 +1678,54 @@ impl MarkupToolbar {
             .flex_col()
             .rounded(px(12.))
             .border_1()
-            .border_color(if dark { hsla(0., 0., 1., 0.2) } else { hsla(0., 0., 0., 0.2) })
+            .border_color(if dark {
+                hsla(0., 0., 1., 0.2)
+            } else {
+                hsla(0., 0., 0., 0.2)
+            })
             .bg(if dark { rgb(0x2C_2C2E) } else { rgb(0xFFFFFF) })
             .shadow(small_shadow())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(cx.listener(|this: &mut Self, _, _, cx| {
-                if this.is_toggle_button_down_out() { return; }
+                if this.is_toggle_button_down_out() {
+                    return;
+                }
                 this.open_emoji = false;
                 cx.notify();
             }))
             // Segment header (capsule): Emoji selected; Stickers uses same grid.
             .child(
-                div().mt(px(8.)).mx(px(12.)).h(px(32.)).rounded(px(16.))
+                div()
+                    .mt(px(8.))
+                    .mx(px(12.))
+                    .h(px(32.))
+                    .rounded(px(16.))
                     .bg(if dark { rgb(0x3A_3A3C) } else { rgb(0xEF_EFEF) })
-                    .flex().items_center()
+                    .flex()
+                    .items_center()
                     .child(
-                        div().flex_1().h(px(26.)).mx(px(3.)).rounded(px(13.))
-                            .flex().items_center().justify_center()
+                        div()
+                            .flex_1()
+                            .h(px(26.))
+                            .mx(px(3.))
+                            .rounded(px(13.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
                             .bg(if dark { rgb(0x5A_5A5C) } else { rgb(0xFF_FFFF) })
-                            .text_size(px(13.)).child("Emoji"),
+                            .text_size(px(13.))
+                            .child("Emoji"),
                     )
                     .child(
-                        div().flex_1().h(px(26.)).mx(px(3.)).flex().items_center().justify_center()
-                            .text_size(px(13.)).text_color(if dark { rgb(0x99_9999) } else { rgb(0x6E_6E73) })
+                        div()
+                            .flex_1()
+                            .h(px(26.))
+                            .mx(px(3.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(13.))
+                            .text_color(if dark { rgb(0x99_9999) } else { rgb(0x6E_6E73) })
                             .child("Stickers"),
                     ),
             )
@@ -1396,8 +1733,12 @@ impl MarkupToolbar {
             .child(div().mt(px(12.)).flex_1().overflow_hidden().child(grid))
             // Category bar (bottom).
             .child(
-                div().h(px(40.)).bg(if dark { rgb(0x2C_2C2E) } else { rgb(0xF5_F5F7) })
-                    .flex().items_center().child(category_bar),
+                div()
+                    .h(px(40.))
+                    .bg(if dark { rgb(0x2C_2C2E) } else { rgb(0xF5_F5F7) })
+                    .flex()
+                    .items_center()
+                    .child(category_bar),
             )
     }
 
@@ -1479,40 +1820,50 @@ impl Render for MarkupToolbar {
                         icon_color,
                         cx,
                     ))
-                    .child(self.group_button(
-                        ToolGroup::TextMarkup,
-                        self.text_tool,
-                        icon_color,
-                        cx,
-                    ))
+                    .child(self.group_button(ToolGroup::TextMarkup, self.text_tool, icon_color, cx))
                     .child(self.icon_button(MarkupTool::StickyNote, icon_color, cx))
                     .child(
-                        div().relative().child(self.icon_button(MarkupTool::Pen, icon_color, cx))
-                            .when(self.open_popover == Some(PopoverKind::Stroke) && self.selected == MarkupTool::Pen, |d| {
-                                let dark = matches!(cx.window_appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark);
-                                d.child(self.stroke_popover(dark, icon_color, cx))
-                            }),
+                        div()
+                            .relative()
+                            .child(self.icon_button(MarkupTool::Pen, icon_color, cx))
+                            .when(
+                                self.open_popover == Some(PopoverKind::Stroke)
+                                    && self.selected == MarkupTool::Pen,
+                                |d| {
+                                    let dark = matches!(
+                                        cx.window_appearance(),
+                                        WindowAppearance::Dark | WindowAppearance::VibrantDark
+                                    );
+                                    d.child(self.stroke_popover(dark, icon_color, cx))
+                                },
+                            ),
                     )
                     .child(
-                        div().relative().child(self.icon_button(MarkupTool::Highlighter, icon_color, cx))
-                            .when(self.open_popover == Some(PopoverKind::Stroke) && self.selected == MarkupTool::Highlighter, |d| {
-                                let dark = matches!(cx.window_appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark);
-                                d.child(self.stroke_popover(dark, icon_color, cx))
-                            }),
+                        div()
+                            .relative()
+                            .child(self.icon_button(MarkupTool::Highlighter, icon_color, cx))
+                            .when(
+                                self.open_popover == Some(PopoverKind::Stroke)
+                                    && self.selected == MarkupTool::Highlighter,
+                                |d| {
+                                    let dark = matches!(
+                                        cx.window_appearance(),
+                                        WindowAppearance::Dark | WindowAppearance::VibrantDark
+                                    );
+                                    d.child(self.stroke_popover(dark, icon_color, cx))
+                                },
+                            ),
                     )
-                    .child(self.group_button(
-                        ToolGroup::Shape,
-                        self.shape_tool,
-                        icon_color,
-                        cx,
-                    ))
+                    .child(self.group_button(ToolGroup::Shape, self.shape_tool, icon_color, cx))
                     .when(collapsible > 0, |d| {
                         d.child(self.icon_button(MarkupTool::Eraser, icon_color, cx))
                     })
                     .when(collapsible > 1, |d| {
                         d.child(self.icon_button(MarkupTool::Emoji, icon_color, cx))
                     })
-                    .when(collapsible < 2, |d| d.child(self.more_button(icon_color, cx)))
+                    .when(collapsible < 2, |d| {
+                        d.child(self.more_button(icon_color, cx))
+                    })
                     .when(self.open_emoji, |d| d.child(self.emoji_palette(cx))),
             )
     }

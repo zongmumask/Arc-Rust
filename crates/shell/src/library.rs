@@ -11,12 +11,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::chrome::{chrome_window_options, observe_frame, ChromeOptions};
 use crate::i18n::tr;
 use crate::tooltip::TipExt;
+use crate::window_state::WindowFrameKey;
 use arc_pdf_library::RecentEntry;
 use arc_pdf_library::{self as thumbnails, ThumbnailKey, ThumbnailKind};
-use crate::chrome::{chrome_window_options, observe_frame, ChromeOptions};
-use crate::window_state::WindowFrameKey;
 const LIBRARY_GRID_COLUMNS: usize = 4;
 
 fn with_tooltip(
@@ -28,11 +28,10 @@ fn with_tooltip(
 }
 
 use crate::style::{
-    small_shadow, toolbar_icon_button, BROWSER_MIN, CARD_GAP, CARD_HEIGHT, CARD_WIDTH,
+    small_shadow, toolbar_icon_button, TitleBarExt, BROWSER_MIN, CARD_GAP, CARD_HEIGHT, CARD_WIDTH,
     CONTENT_MARGIN, DELETED_FILE_SVG, LIBRARY_FOLDER_SVG, LIBRARY_RECENT_SVG, LIBRARY_SIDEBAR_SVG,
-    LIBRARY_SORT_SVG, LIBRARY_STARRED_SVG, LIST_BULLET_SVG, MODE_PAGES_SVG,
-    SIDEBAR_MAX, SIDEBAR_MIN, SIDEBAR_WIDTH, STAR_FILL_SVG, STAR_SVG, TitleBarExt, TOOLBAR_HEIGHT,
-    TOOLS_BATCH_SVG,
+    LIBRARY_SORT_SVG, LIBRARY_STARRED_SVG, LIST_BULLET_SVG, MODE_PAGES_SVG, SIDEBAR_MAX,
+    SIDEBAR_MIN, SIDEBAR_WIDTH, STAR_FILL_SVG, STAR_SVG, TOOLBAR_HEIGHT, TOOLS_BATCH_SVG,
 };
 
 /// Window options for documents: draw the toolbar in the macOS titlebar row,
@@ -364,7 +363,7 @@ impl LibraryWindow {
         ] {
             let selected = self.source == source;
             let icon_color = if selected { accent } else { muted };
-            let text_color = if selected { accent } else { fg.into() };
+            let text_color = if selected { accent } else { fg };
             let count_color = if selected { accent } else { muted };
             rows.push(
                 div()
@@ -378,7 +377,9 @@ impl LibraryWindow {
                     .cursor_pointer()
                     .text_size(px(13.))
                     .text_color(text_color)
-                    .when(selected, |d| d.bg(selected_bg).font_weight(FontWeight::SEMIBOLD))
+                    .when(selected, |d| {
+                        d.bg(selected_bg).font_weight(FontWeight::SEMIBOLD)
+                    })
                     .when(!selected, |d| d.hover(|s| s.bg(hsla(0., 0., 0., 0.06))))
                     .child(Self::icon_tinted(icon, icon_color, px(16.)))
                     .child(div().flex_1().child(tr(label).into_owned()))
@@ -417,10 +418,15 @@ impl LibraryWindow {
                     .title_bar()
                     .child(div().flex_1())
                     .child(with_tooltip(
-                        toolbar_icon_button("library-sidebar-collapse", LIBRARY_SIDEBAR_SVG, dark, Hsla::from(fg))
-                            .no_drag()
-                            .text_color(Hsla::from(fg))
-                            .on_click(cx.listener(Self::toggle_sidebar)),
+                        toolbar_icon_button(
+                            "library-sidebar-collapse",
+                            LIBRARY_SIDEBAR_SVG,
+                            dark,
+                            fg,
+                        )
+                        .no_drag()
+                        .text_color(fg)
+                        .on_click(cx.listener(Self::toggle_sidebar)),
                         "Toggle Sidebar",
                         Some("⌘ + ⌥ + B"),
                     )),
@@ -462,10 +468,15 @@ impl LibraryWindow {
             .title_bar()
             .when(!self.sidebar_open, |d| {
                 d.child(with_tooltip(
-                    toolbar_icon_button("library-sidebar-toggle", LIBRARY_SIDEBAR_SVG, dark, icon_color)
-                        .no_drag()
-                        .text_color(icon_color)
-                        .on_click(cx.listener(Self::toggle_sidebar)),
+                    toolbar_icon_button(
+                        "library-sidebar-toggle",
+                        LIBRARY_SIDEBAR_SVG,
+                        dark,
+                        icon_color,
+                    )
+                    .no_drag()
+                    .text_color(icon_color)
+                    .on_click(cx.listener(Self::toggle_sidebar)),
                     "Toggle Sidebar",
                     Some("⌘ + ⌥ + B"),
                 ))
@@ -583,8 +594,16 @@ impl LibraryWindow {
     ) -> impl IntoElement {
         let dark = self.is_dark();
         let fg = if dark { rgb(0xE7E7E7) } else { rgb(0x1D1D1F) };
-        let muted: Hsla = if dark { rgb(0x98989D).into() } else { rgb(0x6E6E73).into() };
-        let accent: Hsla = if dark { rgb(0x0A84FF).into() } else { rgb(0x007AFF).into() };
+        let muted: Hsla = if dark {
+            rgb(0x98989D).into()
+        } else {
+            rgb(0x6E6E73).into()
+        };
+        let accent: Hsla = if dark {
+            rgb(0x0A84FF).into()
+        } else {
+            rgb(0x007AFF).into()
+        };
         // macOS `DocumentCollectionItem` puts a soft 5pt shadow on the
         // rounded card instead of a hairline border; use the same shadow here.
         let cover_w = px((f32::from(item_w) - 32.0).max(32.0));
@@ -644,19 +663,15 @@ impl LibraryWindow {
             .unwrap_or_else(|| tr("Unknow size").into_owned());
 
         div()
-            .id(ElementId::Name(format!("library-card-{}", open_path.display()).into()))
+            .id(ElementId::Name(
+                format!("library-card-{}", open_path.display()).into(),
+            ))
             .w(item_w)
             .h(item_h)
             .flex_none()
             .rounded(px(5.))
             .cursor_pointer()
-            .child(
-                div()
-                    .h(cover_h)
-                    .mx(px(16.))
-                    .mt(px(10.))
-                    .child(cover),
-            )
+            .child(div().h(cover_h).mx(px(16.)).mt(px(10.)).child(cover))
             .child(
                 div()
                     .mt(px(8.))
@@ -681,7 +696,9 @@ impl LibraryWindow {
                     .child(div().flex_1())
                     .child(
                         div()
-                            .id(ElementId::Name(format!("star-{}", star_path.display()).into()))
+                            .id(ElementId::Name(
+                                format!("star-{}", star_path.display()).into(),
+                            ))
                             .w(px(24.))
                             .h(px(24.))
                             .flex()
@@ -689,7 +706,11 @@ impl LibraryWindow {
                             .justify_center()
                             .cursor_pointer()
                             .child(Self::icon_tinted(
-                                if entry.starred { STAR_FILL_SVG } else { STAR_SVG },
+                                if entry.starred {
+                                    STAR_FILL_SVG
+                                } else {
+                                    STAR_SVG
+                                },
                                 if entry.starred { accent } else { muted },
                                 px(14.),
                             ))
@@ -713,8 +734,16 @@ impl LibraryWindow {
     fn render_browser(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dark = self.is_dark();
         let fg = if dark { rgb(0xE7E7E7) } else { rgb(0x1D1D1F) };
-        let muted: Hsla = if dark { rgb(0x98989D).into() } else { rgb(0x6E6E73).into() };
-        let accent: Hsla = if dark { rgb(0x0A84FF).into() } else { rgb(0x007AFF).into() };
+        let muted: Hsla = if dark {
+            rgb(0x98989D).into()
+        } else {
+            rgb(0x6E6E73).into()
+        };
+        let accent: Hsla = if dark {
+            rgb(0x0A84FF).into()
+        } else {
+            rgb(0x007AFF).into()
+        };
         let entries = self.visible_entries();
 
         let content = if entries.is_empty() {
@@ -742,15 +771,12 @@ impl LibraryWindow {
                 (f32::from(window.viewport_size().width) - sidebar).max(f32::from(BROWSER_MIN));
             let margins = 2.0 * f32::from(CONTENT_MARGIN);
             let gaps = (LIBRARY_GRID_COLUMNS as f32 - 1.0) * f32::from(CARD_GAP);
-            let item_width = px(
-                ((browser_width - margins - gaps) / LIBRARY_GRID_COLUMNS as f32).max(72.0),
-            );
+            let item_width =
+                px(((browser_width - margins - gaps) / LIBRARY_GRID_COLUMNS as f32).max(72.0));
             // Give the card extra vertical room so the gap between the cover
             // and the filename stays visible without clipping the metadata row.
-            let item_height = px(
-                f32::from(item_width)
-                    * (f32::from(CARD_HEIGHT) / f32::from(CARD_WIDTH) + 0.1),
-            );
+            let item_height =
+                px(f32::from(item_width) * (f32::from(CARD_HEIGHT) / f32::from(CARD_WIDTH) + 0.1));
 
             let mut grid = div()
                 .flex_1()
@@ -760,13 +786,10 @@ impl LibraryWindow {
                 .gap(CARD_GAP);
             for row in entries.chunks(LIBRARY_GRID_COLUMNS) {
                 grid = grid.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(CARD_GAP)
-                        .children(row.iter().map(|entry| {
-                            self.render_card(entry, item_width, item_height, cx)
-                        })),
+                    div().flex().flex_row().gap(CARD_GAP).children(
+                        row.iter()
+                            .map(|entry| self.render_card(entry, item_width, item_height, cx)),
+                    ),
                 );
             }
             grid.into_any_element()
@@ -812,7 +835,9 @@ impl LibraryWindow {
                         })
                         .unwrap_or_else(|| tr("Unknow size").into_owned());
                     div()
-                        .id(ElementId::Name(format!("library-list-{}", open_path.display()).into()))
+                        .id(ElementId::Name(
+                            format!("library-list-{}", open_path.display()).into(),
+                        ))
                         .h(px(56.))
                         .flex()
                         .items_center()
@@ -826,14 +851,20 @@ impl LibraryWindow {
                         .child(cover)
                         .child(
                             div()
-                                .id(ElementId::Name(format!("star-list-{}", star_path.display()).into()))
+                                .id(ElementId::Name(
+                                    format!("star-list-{}", star_path.display()).into(),
+                                ))
                                 .w(px(20.))
                                 .h(px(20.))
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .child(Self::icon_tinted(
-                                    if entry.starred { STAR_FILL_SVG } else { STAR_SVG },
+                                    if entry.starred {
+                                        STAR_FILL_SVG
+                                    } else {
+                                        STAR_SVG
+                                    },
                                     if entry.starred { accent } else { muted },
                                     px(14.),
                                 ))
@@ -886,7 +917,6 @@ impl LibraryWindow {
             .text_color(fg)
             .child(content)
     }
-
 }
 
 impl Focusable for LibraryWindow {

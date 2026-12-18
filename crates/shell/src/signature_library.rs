@@ -94,8 +94,8 @@ impl SignatureLibrary {
 
 fn store_path() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
-    let base = env::var_os("HOME")
-        .map(|home| PathBuf::from(home).join("Library/Application Support"));
+    let base =
+        env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support"));
     #[cfg(target_os = "windows")]
     let base = env::var_os("APPDATA").map(PathBuf::from);
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]

@@ -17,14 +17,13 @@ pub use arc_pdfium::{
 };
 
 // Transitional flat re-export so UI crates depend only on the engine façade.
-pub use arc_pdfium::*;
 pub use arc_pdf_ocr::{OcrRecognizer, OcrText, OcrTextBox, OcrTextSourceKind};
 pub use arc_pdf_outline::{read_user_bookmarks, toggle_user_bookmark};
+pub use arc_pdfium::*;
 
 pub use arc_pdf_organize::{
     append_pages_from_path, delete_page, delete_pages, export_pages, insert_blank_page,
-    insert_page, insert_pages_from_bytes, move_page, reorder_pages, rotate_page,
-    set_page_rotation,
+    insert_page, insert_pages_from_bytes, move_page, reorder_pages, rotate_page, set_page_rotation,
 };
 
 pub use arc_pdf_search::{search_page, TextMatch, TextSearchHit};
@@ -36,12 +35,11 @@ pub use arc_pdf_comment::{
 };
 pub use arc_pdf_edit::{
     add_text_watermark, add_watermark, apply_text_model, apply_text_model_and_generate_content,
-    apply_watermark, apply_watermark_group, create_image, create_text, extract_text_model,
-    flip, matrix_for_rect, object_matrix, paragraph_at, paragraph_caret_at, paragraphs_in,
-    remove_object, remove_watermark, remove_watermark_by_guid, remove_watermark_group,
-    remove_watermarks, reorder_object, rotate, scaled, transform_object, translated,
-    watermark_image, watermark_image_png, watermarks, element_at, extract_page_elements,
-    ImageEdit, ObjectMatrix, PageElement, PageElementKind, ParagraphSnapshot, TextEditSnapshot,
-    TextModelCommand,
+    apply_watermark, apply_watermark_group, create_image, create_text, element_at,
+    extract_page_elements, extract_text_model, flip, matrix_for_rect, object_matrix, paragraph_at,
+    paragraph_caret_at, paragraphs_in, remove_object, remove_watermark, remove_watermark_by_guid,
+    remove_watermark_group, remove_watermarks, reorder_object, rotate, scaled, transform_object,
+    translated, watermark_image, watermark_image_png, watermarks, ImageEdit, ObjectMatrix,
+    PageElement, PageElementKind, ParagraphSnapshot, TextEditSnapshot, TextModelCommand,
 };
 pub use arc_pdf_fill_sign::{create_fill_sign, render_typed_signature};
