@@ -227,7 +227,9 @@ def update_revision(revision: str, latest: bool, source_dir: Path, depot_tools: 
     )
     if count != 1:
         raise SystemExit(f"expected one revision field, found {count}")
-    MANIFEST_PATH.write_text(updated, encoding="utf-8")
+    # Keep LF on every platform: Windows checkout uses CRLF by default, and
+    # artifact manifests hash this file to detect revision/GN-args drift.
+    MANIFEST_PATH.write_text(updated, encoding="utf-8", newline="\n")
     print(f"updated {MANIFEST_PATH} to revision {revision}")
     if latest:
         print("now run: scripts/build-pdfium sync && scripts/build-pdfium --target macos_arm64")
