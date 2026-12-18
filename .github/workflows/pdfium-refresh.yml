@@ -31,6 +31,8 @@ jobs:
     outputs:
       revision: ${{ steps.meta.outputs.revision }}
       targets: ${{ steps.meta.outputs.targets }}
+      target_names: ${{ steps.meta.outputs.target_names }}
+      full_matrix: ${{ steps.meta.outputs.full_matrix }}
     steps:
       - uses: actions/checkout@v4
 
@@ -95,11 +97,17 @@ jobs:
           missing = [item["name"] for item in matrix if not item["os"]]
           if missing:
               raise SystemExit(f"no runner mapping for: {', '.join(missing)}")
+          Path("target_names.txt").write_text(" ".join(selected), encoding="utf-8")
+          Path("full_matrix.txt").write_text(
+              "true" if set(selected) == set(implemented) else "false", encoding="utf-8"
+          )
           print(json.dumps(matrix, separators=(",", ":")))
           PY
 
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
           echo "targets=$(cat targets.json)" >> "$GITHUB_OUTPUT"
+          echo "target_names=$(cat target_names.txt)" >> "$GITHUB_OUTPUT"
+          echo "full_matrix=$(cat full_matrix.txt)" >> "$GITHUB_OUTPUT"
           echo "PDFium revision: $revision"
           echo "Selected targets: $(cat targets.json)"
 
@@ -223,6 +231,8 @@ jobs:
       pull-requests: write
     env:
       REVISION: ${{ needs.prepare.outputs.revision }}
+      TARGET_NAMES: ${{ needs.prepare.outputs.target_names }}
+      FULL_MATRIX: ${{ needs.prepare.outputs.full_matrix }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -242,10 +252,18 @@ jobs:
       - name: Pin the same PDFium revision
         run: python3 scripts/build-pdfium update-revision --revision "$REVISION"
 
-      - name: Verify all vendored targets
+      - name: Verify vendored targets
+        shell: bash
         run: |
+          set -euo pipefail
+          read -r -a selected <<< "$TARGET_NAMES"
+          args=()
+          for target in "${selected[@]}"; do
+            args+=(--target "$target")
+          done
           python3 tools/check-pdfium-manifests.py \
             --root prebuilt/pdfium \
+            "${args[@]}" \
             --expect-same-revision \
             --expect-revision "$REVISION"
 
@@ -269,6 +287,7 @@ jobs:
           echo "$changed"
 
       - name: Create pull request
+        if: needs.prepare.outputs.full_matrix == 'true'
         uses: peter-evans/create-pull-request@v7
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -295,3 +314,6 @@ jobs:
           echo "- Revision: \`${{ needs.prepare.outputs.revision }}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- Targets: \`${{ needs.prepare.outputs.targets }}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- Vendored libraries are uploaded as \`prebuilt-*\` artifacts." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$FULL_MATRIX" != "true" ]; then
+            echo "- Partial validation run: PR creation was skipped." >> "$GITHUB_STEP_SUMMARY"
+          fi
