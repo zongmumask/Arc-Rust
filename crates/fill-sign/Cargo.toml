@@ -12,6 +12,7 @@ arc-pdf-model = { path = "../model" }
 arc-pdfium = { path = "../pdfium" }
 arc-pdfium-sys = { path = "../../ffi/pdfium-sys" }
 arc-pdfium-ext = { path = "../../ffi/pdfium-ext" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 [lints]
 workspace = true
