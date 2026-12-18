@@ -155,7 +155,7 @@ jobs:
           path: |
             build/depot_tools
             build/pdfium
-          key: pdfium-source-${{ matrix.target.name }}-${{ needs.prepare.outputs.revision }}-${{ hashFiles('scripts/build-pdfium', 'pdfium/pdfium-revision.toml') }}
+          key: pdfium-source-${{ matrix.target.target_os }}-${{ needs.prepare.outputs.revision }}-${{ hashFiles('scripts/build-pdfium', 'pdfium/pdfium-revision.toml') }}
 
       - name: Sync pinned PDFium source
         shell: bash
