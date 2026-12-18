@@ -292,8 +292,23 @@ jobs:
           echo "Changed paths:"
           echo "$changed"
 
-      - name: Create pull request
+      - name: Check for existing refresh PR
+        id: pr_check
         if: needs.prepare.outputs.full_matrix == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: chore/pdfium-${{ needs.prepare.outputs.revision }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')" ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create pull request
+        if: needs.prepare.outputs.full_matrix == 'true' && steps.pr_check.outputs.exists != 'true'
         uses: peter-evans/create-pull-request@v7
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
