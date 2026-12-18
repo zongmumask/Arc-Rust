@@ -39,9 +39,10 @@ use_sysroot = false
 clang_use_chrome_plugins = false
 
 [gn.linux]
-# Static PDFium archives leave libc++/system libs to the consumer (see the
-# reference PDFiumStaticConfig.cmake).
+# Recent PDFium uses C++20 std::bit_cast; the bullseye sysroot libstdc++ is
+# too old, so use the bundled libc++ (the Chromium/PDFium default).
 clang_use_chrome_plugins = false
+use_custom_libcxx = true
 
 [gn.linux_arm64]
 # The reference build disables lld for linux-arm64: its sysroot handling
