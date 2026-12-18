@@ -16,6 +16,7 @@ mod pdf_window;
 mod platform;
 mod scrollbar;
 mod settings;
+mod signature_library;
 mod settings_window;
 mod style;
 mod tabbed_pdf_window;

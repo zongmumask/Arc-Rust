@@ -44,4 +44,4 @@ pub use arc_pdf_edit::{
     ImageEdit, ObjectMatrix, PageElement, PageElementKind, ParagraphSnapshot, TextEditSnapshot,
     TextModelCommand,
 };
-pub use arc_pdf_fill_sign::create_fill_sign;
+pub use arc_pdf_fill_sign::{create_fill_sign, render_typed_signature};

@@ -2306,13 +2306,21 @@ impl PdfView {
                     if this.pages_view_active {
                         return;
                     }
-                    if this.tool_state.mode() == WorkMode::Read
-                        && this.tool_state.tool() == ToolKind::Read
+                    // Swift's FillSignSelectionTool reuses the same hit-test
+                    // and ink-drag path as Read/Read; widget annotations are
+                    // left to the Fill & Sign form-field path below.
+                    let selection_tool = this.tool_state.tool() == ToolKind::Read;
+                    if selection_tool
+                        && (this.tool_state.mode() == WorkMode::Read
+                            || this.tool_state.mode() == WorkMode::FillSign)
                     {
                         // Double-click belongs to text selection; only a
                         // single click activates the annotation panel / drag.
                         if event.click_count == 1 {
-                            if let Some(hit) = this.hit_test_annotation(event.position) {
+                            if let Some(hit) = this.hit_test_annotation(event.position).filter(|hit| {
+                                !(this.tool_state.mode() == WorkMode::FillSign
+                                    && hit.subtype == arc_pdf_engine::AnnotationSubtype::Widget)
+                            }) {
                                 log::info!(
                                     "[InkDrag] DOWN hit page={} index={} subtype={:?}",
                                     hit.page.0, hit.index, hit.subtype,
@@ -2358,24 +2366,27 @@ impl PdfView {
                         this.emit_annotation_panel(None, cx);
                     }
                     if this.tool_state.mode() == WorkMode::FillSign {
-                        if let Some(point) = this.page_point_from_window(event.position) {
-                            let tool = this.tool_state.tool();
-                            if tool == ToolKind::FillSignature {
-                                this.fillsign_points = vec![Vec2::new(point.x, point.y)];
-                            } else {
-                                this.fillsign_points.clear();
+                        let tool = this.tool_state.tool();
+                        // Hand is Swift's HandTool: let the drawing path pan.
+                        if tool != ToolKind::Hand {
+                            if let Some(point) = this.page_point_from_window(event.position) {
+                                if tool == ToolKind::FillSignature {
+                                    this.fillsign_points = vec![Vec2::new(point.x, point.y)];
+                                } else {
+                                    this.fillsign_points.clear();
+                                }
+                                let points = this.fillsign_points.clone();
+                                cx.emit(FillSignActionRequested {
+                                    page: point.page,
+                                    x: point.x,
+                                    y: point.y,
+                                    tool,
+                                    phase: EditPhase::Down,
+                                    points,
+                                });
                             }
-                            let points = this.fillsign_points.clone();
-                            cx.emit(FillSignActionRequested {
-                                page: point.page,
-                                x: point.x,
-                                y: point.y,
-                                tool,
-                                phase: EditPhase::Down,
-                                points,
-                            });
+                            return;
                         }
-                        return;
                     }
                     let edit_tool = this.tool_state.tool();
                     if this.tool_state.mode() == WorkMode::Edit
@@ -2463,7 +2474,9 @@ impl PdfView {
                     this.update_edit_hover(event.position, cx);
                     return;
                 }
-                if this.tool_state.mode() == WorkMode::FillSign {
+                if this.tool_state.mode() == WorkMode::FillSign
+                    && this.tool_state.tool() != ToolKind::Hand
+                {
                     if let Some(point) = this.page_point_from_window(event.position) {
                         let tool = this.tool_state.tool();
                         if tool == ToolKind::FillSignature {
@@ -2521,13 +2534,16 @@ impl PdfView {
                     if this.pages_view_active {
                         return;
                     }
-                    if this.tool_state.mode() == WorkMode::FillSign {
+                    if this.tool_state.mode() == WorkMode::FillSign
+                        && this.tool_state.tool() != ToolKind::Hand
+                    {
+                        let tool = this.tool_state.tool();
                         let points = std::mem::take(&mut this.fillsign_points);
                         cx.emit(FillSignActionRequested {
                             page: this.current_page(),
                             x: 0.0,
                             y: 0.0,
-                            tool: this.tool_state.tool(),
+                            tool,
                             phase: EditPhase::Up,
                             points,
                         });
@@ -2565,6 +2581,23 @@ impl PdfView {
                 MouseButton::Left,
                 cx.listener(|this: &mut Self, _, _, cx| {
                     if this.pages_view_active {
+                        return;
+                    }
+                    if this.tool_state.mode() == WorkMode::FillSign
+                        && this.tool_state.tool() == ToolKind::FillSignature
+                        && !this.fillsign_points.is_empty()
+                    {
+                        // Swift commits the drawn signature on mouse-up; a
+                        // release outside the page must not leak stale points.
+                        let points = std::mem::take(&mut this.fillsign_points);
+                        cx.emit(FillSignActionRequested {
+                            page: this.current_page(),
+                            x: 0.0,
+                            y: 0.0,
+                            tool: ToolKind::FillSignature,
+                            phase: EditPhase::Up,
+                            points,
+                        });
                         return;
                     }
                     if this.ink_drag.is_some() {

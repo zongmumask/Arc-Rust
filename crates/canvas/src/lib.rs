@@ -24,26 +24,48 @@ pub use tool_state::{ActiveSession, SwitchReceipt, ToolKind, ToolState, WorkMode
 /// Shared search-field icon for the Library toolbar and every navigation tab.
 const NAV_SEARCH_FIELD_SVG: &[u8] = include_bytes!("../../../assets/svg/nav_search.svg");
 
-/// Renders the unified search field. Only the visual shell lives here; callers
-/// attach their own key handling, so Library, Search, Outline, Bookmark and
-/// Annotations keep their existing behaviour.
+/// Renders the unified search field. The Library toolbar uses this static
+/// shell; navigation panes use [`search_field_with_caret`], which also paints
+/// a caret and an IME composing string (the `NSSearchField` equivalent).
 pub fn search_field(
     id: &'static str,
     placeholder: impl Into<gpui::SharedString>,
     value: &str,
     dark: bool,
 ) -> gpui::Stateful<gpui::Div> {
+    search_field_with_caret(id, placeholder, value, None, None, dark)
+}
+
+/// Search field shell with an editable presentation. `caret_utf16 = None`
+/// keeps the original static look; `Some` paints the caret and splits the
+/// value at that UTF-16 offset so composing text can be shown in place.
+pub fn search_field_with_caret(
+    id: &'static str,
+    placeholder: impl Into<gpui::SharedString>,
+    value: &str,
+    caret_utf16: Option<usize>,
+    marked: Option<&str>,
+    dark: bool,
+) -> gpui::Stateful<gpui::Div> {
     use gpui::{
         div, px, rgb, svg, FontWeight, Hsla, InteractiveElement, ParentElement, Styled,
     };
 
-    let (bg, border, icon, muted, text): (Hsla, Hsla, Hsla, Hsla, Hsla) = if dark {
+    let (bg, border, icon, muted, text, caret_color): (
+        Hsla,
+        Hsla,
+        Hsla,
+        Hsla,
+        Hsla,
+        Hsla,
+    ) = if dark {
         (
             rgb(0x202323).into(),
             rgb(0x3C4242).into(),
             rgb(0x9B9C9C).into(),
             rgb(0x8F9191).into(),
             rgb(0xE7E7E7).into(),
+            rgb(0x0A84FF).into(),
         )
     } else {
         (
@@ -52,16 +74,12 @@ pub fn search_field(
             rgb(0x8E8E93).into(),
             rgb(0x8E8E93).into(),
             rgb(0x1D1D1F).into(),
+            rgb(0x007AFF).into(),
         )
     };
-    let empty = value.is_empty();
-    let content = if empty {
-        placeholder.into()
-    } else {
-        gpui::SharedString::from(value)
-    };
+    let placeholder: gpui::SharedString = placeholder.into();
 
-    div()
+    let mut field = div()
         .id(id)
         .h(px(32.))
         .flex()
@@ -74,7 +92,47 @@ pub fn search_field(
         .bg(bg)
         .text_size(px(14.))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(if empty { muted } else { text })
-        .child(svg().data(NAV_SEARCH_FIELD_SVG).size(px(18.)).text_color(icon))
-        .child(content)
+        .child(svg().data(NAV_SEARCH_FIELD_SVG).size(px(18.)).text_color(icon));
+
+    match caret_utf16 {
+        None => {
+            let empty = value.is_empty();
+            field = field.text_color(if empty { muted } else { text }).child(if empty {
+                placeholder
+            } else {
+                value.into()
+            });
+        }
+        Some(offset) => {
+            let units: Vec<u16> = value.encode_utf16().collect();
+            let at = offset.min(units.len());
+            let before = String::from_utf16_lossy(&units[..at]);
+            let after = String::from_utf16_lossy(&units[at..]);
+            let composing = marked.unwrap_or("");
+            let empty = before.is_empty() && after.is_empty() && composing.is_empty();
+            field = field
+                .text_color(text)
+                .child(
+                    div()
+                        .min_w(px(0.))
+                        .flex_1()
+                        .truncate()
+                        .child(if empty {
+                            div().text_color(muted).child(placeholder)
+                        } else {
+                            div().child(before)
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(caret_color)
+                        .underline()
+                        .child(composing.to_string()),
+                )
+                .child(div().w(px(1.)).h(px(16.)).flex_none().bg(caret_color))
+                .child(div().min_w(px(0.)).flex_1().truncate().child(after));
+        }
+    }
+    field
 }

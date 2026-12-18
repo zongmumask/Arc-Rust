@@ -25,6 +25,7 @@ pub use arc_pdf_model::{SourceBitmap, WatermarkInfo};
 pub use commands::{current_document, with_current_document, WatermarkSnapshot};
 pub use editor::{DirtyState, DocumentEditor, PendingSession, SaveOutcome};
 pub use error::{EngineError, Result};
+
 pub use form::{FormFieldInfo, FormHandler};
 pub use layer::{Layer, LayerRegistry};
 pub use model::annotation::{

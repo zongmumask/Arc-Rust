@@ -74,6 +74,8 @@ pub enum ToolKind {
     FillCheck,
     FillCross,
     FillStamp,
+    /// Image stamp tool (Swift `.image`); picks a file then drops a stamp.
+    FillImage,
 }
 
 impl ToolKind {
@@ -101,6 +103,7 @@ impl ToolKind {
             Self::FillCheck => "Check",
             Self::FillCross => "Cross",
             Self::FillStamp => "Stamp",
+            Self::FillImage => "Image",
         }
     }
 }
