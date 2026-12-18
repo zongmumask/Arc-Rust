@@ -85,12 +85,15 @@ jobs:
               "win": "windows-2022",
               "linux": "ubuntu-22.04",
           }
+          # Keep the two macOS targets on separate runner pools; a single
+          # macos-15 queue cannot start both within the runner wait limit.
+          runner_overrides = {"macos_x86_64": "macos-15-intel"}
           matrix = []
           for name in selected:
               cfg = config["targets"][name]
               matrix.append({
                   "name": name,
-                  "os": runners.get(cfg["os"]),
+                  "os": runner_overrides.get(name, runners.get(cfg["os"])),
                   "target_os": cfg["os"],
                   "cpu": cfg["cpu"],
               })
@@ -116,11 +119,6 @@ jobs:
     needs: prepare
     runs-on: ${{ matrix.target.os }}
     timeout-minutes: 180
-    # GitHub-hosted macOS runners are scarce; queue the two macOS targets
-    # instead of letting both expire while waiting for a runner.
-    concurrency:
-      group: ${{ matrix.target.target_os == 'mac' && format('pdfium-refresh-mac-{0}', github.run_id) || format('pdfium-refresh-{0}-{1}', github.run_id, matrix.target.name) }}
-      cancel-in-progress: false
     env:
       ARCPDF_PDFIUM_TARGET: ${{ matrix.target.name }}
       DEPOT_TOOLS_WIN_TOOLCHAIN: '0'
@@ -160,7 +158,7 @@ jobs:
           path: |
             build/depot_tools
             build/pdfium
-          key: pdfium-source-${{ matrix.target.target_os }}-${{ needs.prepare.outputs.revision }}-${{ hashFiles('scripts/build-pdfium', 'pdfium/pdfium-revision.toml') }}
+          key: pdfium-source-${{ matrix.target.os }}-${{ needs.prepare.outputs.revision }}-${{ hashFiles('scripts/build-pdfium', 'pdfium/pdfium-revision.toml') }}
 
       - name: Sync pinned PDFium source
         shell: bash
