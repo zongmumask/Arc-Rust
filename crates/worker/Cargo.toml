@@ -1,0 +1,30 @@
+[package]
+name = "arc-pdf-worker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Single-writer PDFium actor, render gate and worker runtime"
+
+[dependencies]
+arc-pdf-comment = { path = "../comment" }
+arc-pdf-edit = { path = "../edit" }
+arc-pdf-fill-sign = { path = "../fill-sign" }
+arc-pdf-search = { path = "../search" }
+arc-pdf-organize = { path = "../organize" }
+arc-pdf-model = { path = "../model" }
+arc-pdf-outline = { path = "../outline" }
+arc-pdfium = { path = "../pdfium" }
+arc-pdf-render = { path = "../render" }
+gpui = { path = "../../vendor/zed/crates/gpui" }
+
+futures = "0.3"
+log.workspace = true
+thiserror.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

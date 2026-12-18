@@ -1,0 +1,16 @@
+[package]
+name = "arc-pdf-organize"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Page organization primitives"
+
+[dependencies]
+arc-pdf-model = { path = "../model" }
+arc-pdfium = { path = "../pdfium" }
+arc-pdfium-sys = { path = "../../ffi/pdfium-sys" }
+arc-pdfium-ext = { path = "../../ffi/pdfium-ext" }
+
+[lints]
+workspace = true

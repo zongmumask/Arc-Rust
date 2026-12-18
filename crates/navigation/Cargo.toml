@@ -1,0 +1,20 @@
+[package]
+name = "arc-pdf-navigation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Left navigation panel tabs: outline, bookmarks, thumbnails, annotations, layers and search"
+
+[dependencies]
+arc-pdf-search = { path = "../search" }
+arc-pdf-canvas = { path = "../canvas" }
+arc-pdf-model = { path = "../model" }
+arc-pdf-render = { path = "../render" }
+arc-pdf-worker = { path = "../worker" }
+arc-pdfium = { path = "../pdfium" }
+gpui = { path = "../../vendor/zed/crates/gpui" }
+log.workspace = true
+
+[lints]
+workspace = true

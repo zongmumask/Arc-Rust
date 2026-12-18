@@ -1,0 +1,23 @@
+[package]
+name = "arc-pdf-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Engine facade: sessions, commands, history and document orchestration"
+
+[dependencies]
+arc-pdf-comment = { path = "../../crates/comment" }
+arc-pdf-edit = { path = "../../crates/edit" }
+arc-pdf-fill-sign = { path = "../../crates/fill-sign" }
+arc-pdf-layer = { path = "../../crates/layer" }
+arc-pdf-ocr = { path = "../../crates/ocr" }
+arc-pdf-organize = { path = "../../crates/organize" }
+arc-pdf-outline = { path = "../../crates/outline" }
+arc-pdf-prepare-form = { path = "../../crates/prepare-form" }
+arc-pdf-search = { path = "../../crates/search" }
+arc-pdf-export = { path = "../../crates/export" }
+arc-pdfium = { path = "../../crates/pdfium" }
+
+[lints]
+workspace = true

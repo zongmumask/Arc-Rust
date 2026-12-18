@@ -318,13 +318,13 @@ var preloadVerticalMargin: CGFloat { visibleRect.height * 0.8 }
 ```text
 arc-pdf-app/src/main.rs:58-63  open_pdf_window()
 └─ cx.open_window → PdfWindow::new
-   └─ crates/arc-pdf-ui/src/pdf_window.rs:341-345
+   └─ crates/shell/src/pdf_window.rs:341-345
       ├─ PdfiumActor::spawn
       ├─ NavigationPanelState::new
       └─ PdfView::new
 ```
 
-**【源码】** `PdfWindow::render` 是 flex 分栏：左侧 NavigationPanel、中间 `Entity<PdfView>` + toolbar/overlay、右侧 Inspector。`PdfView` 内部持有 `pages: HashMap<usize, Entity<PageView>>`（`crates/arc-pdf-view/src/pdf_view.rs:104`）。
+**【源码】** `PdfWindow::render` 是 flex 分栏：左侧 NavigationPanel、中间 `Entity<PdfView>` + toolbar/overlay、右侧 Inspector。`PdfView` 内部持有 `pages: HashMap<usize, Entity<PageView>>`（`crates/canvas/src/pdf_view.rs:104`）。
 
 **【推断】** 与 Swift 的 NSView/CALayer 多层不同，Rust 用 GPUI 的 `canvas` 在一个绘制闭包里合成所有层。
 
@@ -388,7 +388,7 @@ vectors + draft（paint_path）
 
 | 改动 | 关键落点 |
 |---|---|
-| 共享瓦片字节预算 LRU | `crates/arc-pdf-render/src/cache.rs:56-89`；`crates/arc-pdf-view/src/page_view.rs:60`；`pdf_view.rs:1208-1227` |
+| 共享瓦片字节预算 LRU | `crates/render/src/cache.rs:56-89`；`crates/canvas/src/page_view.rs:60`；`pdf_view.rs:1208-1227` |
 | stale bucket 完整回退 | `page_view.rs:367-408`；`pdf_view.rs:1183-1191,1319` |
 | wanted 排序与取消 | `pdf_view.rs:999`；`page_view.rs:410-450,478` |
 | 同页整页渲染后切片 | `page_view.rs:22,152,534`；`arc-pdf-render/src/viewport.rs:157` |
@@ -512,17 +512,17 @@ vectors + draft（paint_path）
 
 | 主题 | 路径与行号 |
 |---|---|
-| 窗口创建 | `crates/arc-pdf-app/src/main.rs:58-63`；`crates/arc-pdf-ui/src/pdf_window.rs:341-345` |
-| PdfView 字段 | `crates/arc-pdf-view/src/pdf_view.rs:104,121-128` |
-| wanted 排序 | `crates/arc-pdf-view/src/pdf_view.rs:999` |
-| cache trim | `crates/arc-pdf-view/src/pdf_view.rs:1208-1227` |
-| paint bucket | `crates/arc-pdf-view/src/pdf_view.rs:1319` |
-| canvas 合成 | `crates/arc-pdf-view/src/pdf_view.rs:1634-1725` |
-| TileCache | `crates/arc-pdf-view/src/page_view.rs:60` |
-| 瓦片请求 | `crates/arc-pdf-view/src/page_view.rs:478` |
-| 批次取消 | `crates/arc-pdf-view/src/page_view.rs:410-450` |
-| 整页切片 | `crates/arc-pdf-view/src/page_view.rs:152,534` |
-| TileBatch key | `crates/arc-pdf-render/src/viewport.rs:157` |
-| RenderCache 扩展 | `crates/arc-pdf-render/src/cache.rs:56-89` |
-| PdfiumGate | `crates/arc-pdf-runtime/src/pdfium_gate.rs:24-112` |
-| RenderGuard | `crates/arc-pdf-runtime/src/actor/guard.rs:47-210` |
+| 窗口创建 | `crates/app/src/main.rs:58-63`；`crates/shell/src/pdf_window.rs:341-345` |
+| PdfView 字段 | `crates/canvas/src/pdf_view.rs:104,121-128` |
+| wanted 排序 | `crates/canvas/src/pdf_view.rs:999` |
+| cache trim | `crates/canvas/src/pdf_view.rs:1208-1227` |
+| paint bucket | `crates/canvas/src/pdf_view.rs:1319` |
+| canvas 合成 | `crates/canvas/src/pdf_view.rs:1634-1725` |
+| TileCache | `crates/canvas/src/page_view.rs:60` |
+| 瓦片请求 | `crates/canvas/src/page_view.rs:478` |
+| 批次取消 | `crates/canvas/src/page_view.rs:410-450` |
+| 整页切片 | `crates/canvas/src/page_view.rs:152,534` |
+| TileBatch key | `crates/render/src/viewport.rs:157` |
+| RenderCache 扩展 | `crates/render/src/cache.rs:56-89` |
+| PdfiumGate | `crates/worker/src/pdfium_gate.rs:24-112` |
+| RenderGuard | `crates/worker/src/actor/guard.rs:47-210` |

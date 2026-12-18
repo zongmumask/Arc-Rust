@@ -1,0 +1,21 @@
+[package]
+name = "arc-pdf-edit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "PDF content editing primitives"
+
+[dependencies]
+arc-pdf-model = { path = "../model" }
+arc-pdfium = { path = "../pdfium" }
+arc-pdfium-sys = { path = "../../ffi/pdfium-sys" }
+arc-pdfium-ext = { path = "../../ffi/pdfium-ext" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+log.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-text = "21"
+
+[lints]
+workspace = true

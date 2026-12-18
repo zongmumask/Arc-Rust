@@ -29,8 +29,8 @@
 扩展源码是我们自己维护的 C/C++/Rust 代码，通常位于：
 
 ```text
-ffi/arc-pdfium-ext/        # 未来迁移扩展方法的 crate
-ffi/arc-pdfium-sys/        # bindgen 生成的 public C API binding
+ffi/pdfium-ext/        # 未来迁移扩展方法的 crate
+ffi/pdfium-sys/        # bindgen 生成的 public C API binding
 ```
 
 它们的特点是：
@@ -69,9 +69,9 @@ pdfium/patches/0002-xxx.patch
 
 | 内容 | 放哪里 | 是否 PDFium patch | 是否需要重编 PDFium |
 |---|---|---|---|
-| 自己写的 `FPDFExt_*` C API | `ffi/arc-pdfium-ext` | 否 | 否 |
-| public API 的 Rust binding | `ffi/arc-pdfium-sys` | 否 | 否 |
-| 为兼容新 PDFium 修改我们自己的扩展源码 | `ffi/arc-pdfium-ext` | 否 | 否 |
+| 自己写的 `FPDFExt_*` C API | `ffi/pdfium-ext` | 否 | 否 |
+| public API 的 Rust binding | `ffi/pdfium-sys` | 否 | 否 |
+| 为兼容新 PDFium 修改我们自己的扩展源码 | `ffi/pdfium-ext` | 否 | 否 |
 | 修改 PDFium `BUILD.gn` | `pdfium/patches/*.patch` | 是 | 是 |
 | 修改 PDFium `core/.../*.cpp/.h` | `pdfium/patches/*.patch` | 是 | 是 |
 | 修改 PDFium iOS GN/构建配置 | `pdfium/patches/*.patch` | 是 | 是 |

@@ -36,7 +36,7 @@ full Swift P3 surface (see Known boundaries).
   always vector) and provides an idempotent layer key. Actor
   `RenderAnnotation` renders the AP through `FPDFAnnot_RenderToBitmap` with a
   generation guard and returns only a send-safe raster.
-- **Tool/Session state machine**: `crates/arc-pdf-view/src/tool_state.rs`
+- **Tool/Session state machine**: `crates/canvas/src/tool_state.rs`
   models the six Swift `WorkMode` raw values, one active session, and the
   `switch_tool` order (clear alignment → commit non-empty session → end empty
   session → dismiss panel/clear selection → deactivate old tool → activate
@@ -47,7 +47,7 @@ full Swift P3 surface (see Known boundaries).
 - **Undo replay stays dirty**: `DocumentEditor::undo`/`redo` mark the document
   dirty so a later save persists the replayed state.
 - **Global GPUI actions**: `pdf::Save`, `pdf::ReadTool`, `pdf::WatermarkTool`
-  and `pdf::CancelTool` are declared in `arc-pdf-ui` and handled on the PDF
+  and `pdf::CancelTool` are declared in `arc-pdf-shell` and handled on the PDF
   window root. The app binds `cmd/ctrl-s` and `escape` (with a `pdf` key
   context); the window key handler remains as a fallback.
 - **Annotation layer painting**: selecting an annotation from the navigation
@@ -76,16 +76,16 @@ full Swift P3 surface (see Known boundaries).
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"
 scripts/check.sh
-cargo test -p arc-pdf-view page_view::tests::generation_mismatch_drops_stale_pixels --locked
-cargo test -p arc-pdf-runtime cache --locked
-cargo test -p arc-pdf-runtime actor::tests::actor_boundary_snapshots_are_send --locked
-cargo test -p arc-pdf-view tool_state --locked
-cargo test -p arc-pdf-view annotation_layer --locked
-cargo test -p arc-pdf-engine annotation_render_appearance --locked
-cargo test -p arc-pdf-core --locked
-cargo test -p arc-pdf-engine --locked p3_text_edit_extract_mutate_writeback_and_reopen_round_trip -- --test-threads=1
-cargo test -p arc-pdf-runtime --locked text_edit_inverse
-cargo test -p arc-pdf-view --locked text_edit_session
+cargo test -p arc-pdf-canvas page_view::tests::generation_mismatch_drops_stale_pixels --locked
+cargo test -p arc-pdf-worker cache --locked
+cargo test -p arc-pdf-worker actor::tests::actor_boundary_snapshots_are_send --locked
+cargo test -p arc-pdf-canvas tool_state --locked
+cargo test -p arc-pdf-canvas annotation_layer --locked
+cargo test -p arc-pdfium annotation_render_appearance --locked
+cargo test -p arc-pdf-model --locked
+cargo test -p arc-pdfium --locked p3_text_edit_extract_mutate_writeback_and_reopen_round_trip -- --test-threads=1
+cargo test -p arc-pdf-worker --locked text_edit_inverse
+cargo test -p arc-pdf-canvas --locked text_edit_session
 ```
 
 - `page_view::tests::generation_mismatch_drops_stale_pixels` verifies that a
@@ -107,10 +107,10 @@ cargo test -p arc-pdf-view --locked text_edit_session
   remains green.
 
 - **L2 text model + engine write-back (first half of the text-edit slice)**:
-  `arc-pdf-core::TextModel` encodes `CharacterInfo` (raw charcode as primary
+  `arc-pdf-model::TextModel` encodes `CharacterInfo` (raw charcode as primary
   key, semantic spans for ligatures, soft/hard line breaks) and
   `TextObjectInfo` with explicit half-open ranges, enforcing the
-  order-isomorphic invariant from §5.9. `arc-pdf-engine::extract_text_model`
+  order-isomorphic invariant from §5.9. `arc-pdfium::extract_text_model`
   reads real page objects through the text extension APIs and
   `apply_text_model_and_generate_content` writes charcodes back via
   `FPDFTextObj_SetCharcodesWithKerning2` on the **same** page handle as
@@ -154,7 +154,7 @@ cargo test -p arc-pdf-view --locked text_edit_session
   first text object; it is a vertical slice proving the commit/save/undo
   chain, not the full Swift text editor.
 - The obsolete `ReadingController` pipeline was removed from
-  `arc-pdf-runtime`; the active GPUI window uses
-  `arc-pdf-view::{PdfView, PageView}`.
+  `arc-pdf-worker`; the active GPUI window uses
+  `arc-pdf-canvas::{PdfView, PageView}`.
 - Full GPUI actor runtime tests remain blocked by the unvendored
   `gpui/test-support` dependency noted in P2.

@@ -37,13 +37,13 @@
 |---|---|---|---|
 | 路由器协议 | `ToolController`（`Quill/Tools/ToolController.swift:11`，12 个成员，实现者 `ReadToolController` / `EditController`） | 无对应物；事件在 `PdfView` 4 个监听器里分支 | UI 层确实没有 |
 | 手势/交互 Session 协议 | `Session`（`Quill/Edit/Session.swift:52`，约 15 个成员，22 个实现类） | 无对应物；状态平铺在 `PdfView` / `PdfWindow` 字段 | UI 层确实没有 |
-| **保存 Session 协议** | `PDFSession`（`Pods/ArcPDFKit/Classes/Infrastructure/PDFSession.swift:11`） | **`PdfSession`**（`crates/arc-pdf-engine/src/session.rs:40`，四阶段：`capture_commit_data` → `perform_commit` → `register_commit_undo` → `cleanup`） | ✅ 已移植 |
+| **保存 Session 协议** | `PDFSession`（`Pods/ArcPDFKit/Classes/Infrastructure/PDFSession.swift:11`） | **`PdfSession`**（`crates/pdfium/src/session.rs:40`，四阶段：`capture_commit_data` → `perform_commit` → `register_commit_undo` → `cleanup`） | ✅ 已移植 |
 | 幂等栅栏 | `SessionCommitGate`（NSMapTable weak，`Session.swift:226-246`） | `CommitGate`（`session.rs:60+`） | ✅ 已移植 |
 | 保存归零钩子 | `registerCommitUndo` | `TextEditSession::mark_saved()`（`text_edit_session.rs`） | ✅ 已移植 |
 | 工具切换顺序 | `switchToTool`（`UnifiedOverlayController.swift:63-83`） | `ToolState::switch_tool` + `SwitchReceipt`（`tool_state.rs:168`） | ✅ 已移植 |
 | 唯一写盘口 | `Document.saveAsCopy()`（`Document.swift:1510`） | `commit_sessions_then_save`（`editor.rs:246`）+ actor `Save` | ✅ 已移植 |
 
-**【源码】** `crates/arc-pdf-engine/src/session.rs:1-10` 明确写着 "Mirrors `ArcPDFKit/Classes/Infrastructure/PDFSession.swift`"，并强调 "no raw PDFium handle crosses the actor boundary"。
+**【源码】** `crates/pdfium/src/session.rs:1-10` 明确写着 "Mirrors `ArcPDFKit/Classes/Infrastructure/PDFSession.swift`"，并强调 "no raw PDFium handle crosses the actor boundary"。
 
 **【推断】** 所以准确表述是：**Rust 有"保存 session"，没有"交互 session"**。上一轮讨论的 read 模式行为缺失，本质是 UI 交互层抽象未移植，而不是保存层 session 缺失。
 
@@ -301,14 +301,14 @@ commit_erased（逐个 pending session）
 - `docs/performance/save-flow.md`：保存设计文档（部分描述已与源码漂移）
 
 **Rust**
-- `crates/arc-pdf-engine/src/session.rs:1-60`：PdfSession 四阶段协议 + CommitGate
-- `crates/arc-pdf-engine/src/editor.rs:115-142,246-279`：脏标记、唯一写盘入口
-- `crates/arc-pdf-runtime/src/actor/worker.rs:759-790`：actor Save handler
-- `crates/arc-pdf-view/src/tool_state.rs:108-199`：ActiveSession / SwitchReceipt / switch_tool
-- `crates/arc-pdf-view/src/pdf_view.rs:116-209,920-984,1328-1347,1550-1575,1937-2116`：字段、session 管理、页创建 / 销毁、鼠标分发
-- `crates/arc-pdf-view/src/pdf_view/selection.rs:39`：SelectionState（瞬态，不参与保存）
-- `crates/arc-pdf-view/src/text_edit_session.rs:1-50`：TextEditSession + mark_saved
-- `crates/arc-pdf-ui/src/pdf_window.rs:390-481,926-967,1712-1764,4856`：字段、save、switch_tool、Save action
+- `crates/pdfium/src/session.rs:1-60`：PdfSession 四阶段协议 + CommitGate
+- `crates/pdfium/src/editor.rs:115-142,246-279`：脏标记、唯一写盘入口
+- `crates/worker/src/actor/worker.rs:759-790`：actor Save handler
+- `crates/canvas/src/tool_state.rs:108-199`：ActiveSession / SwitchReceipt / switch_tool
+- `crates/canvas/src/pdf_view.rs:116-209,920-984,1328-1347,1550-1575,1937-2116`：字段、session 管理、页创建 / 销毁、鼠标分发
+- `crates/canvas/src/pdf_view/selection.rs:39`：SelectionState（瞬态，不参与保存）
+- `crates/canvas/src/text_edit_session.rs:1-50`：TextEditSession + mark_saved
+- `crates/shell/src/pdf_window.rs:390-481,926-967,1712-1764,4856`：字段、save、switch_tool、Save action
 - `docs/PDF_WINDOW_MIGRATION.md:25,53-55`：原始设计意图（"纯状态机 + 完整 Tool/Session 属后续范围"）
 
 ---
@@ -319,10 +319,10 @@ commit_erased（逐个 pending session）
 
 ### P0 关窗保存兜底 ✅
 
-- `crates/arc-pdf-runtime/src/actor/message.rs`：新增 `IsDirty(Reply<bool>)` 消息。
-- `crates/arc-pdf-runtime/src/actor/worker.rs`：处理 `IsDirty`，返回 `editor.dirty().any()`。
-- `crates/arc-pdf-runtime/src/actor/mod.rs`：新增 `PdfiumActor::is_dirty()`。
-- `crates/arc-pdf-ui/src/pdf_window.rs`：
+- `crates/worker/src/actor/message.rs`：新增 `IsDirty(Reply<bool>)` 消息。
+- `crates/worker/src/actor/worker.rs`：处理 `IsDirty`，返回 `editor.dirty().any()`。
+- `crates/worker/src/actor/mod.rs`：新增 `PdfiumActor::is_dirty()`。
+- `crates/shell/src/pdf_window.rs`：
   - 新增 `close_after_save` 字段。
   - `observe_window_bounds` 注册 `on_window_should_close`：同步回调里 spawn 异步 dirty 查询；干净则关闭，脏则设置 `close_after_save` 并调用 `save()`，由 save 完成回调关闭窗口；保存失败保持窗口打开以便重试。
   - `save()` 完成回调在成功且 `close_after_save` 时调用 `remove_window()`。
@@ -331,17 +331,17 @@ commit_erased（逐个 pending session）
 
 ### P1 统一提交边界 ✅
 
-- `crates/arc-pdf-ui/src/pdf_window.rs`：新增 `flush_boundary(cx)`，封装 `commit_pending_annotations`（笔迹草稿 → actor）。
+- `crates/shell/src/pdf_window.rs`：新增 `flush_boundary(cx)`，封装 `commit_pending_annotations`（笔迹草稿 → actor）。
 - `save()` 与 `switch_tool()` 改为调用 `flush_boundary()`，消除两个路径的重复代码。
 - ESC（`cancel_tool`）**刻意不调用**——取消语义必须丢弃草稿而非提交。
 
 ### P2 页资源销毁点条件落盘 ✅
 
-- `crates/arc-pdf-view/src/pdf_view.rs`：
+- `crates/canvas/src/pdf_view.rs`：
   - 新增 `PageResourcesReleased(Vec<usize>)` 事件与 `EventEmitter` 实现。
   - `schedule_removal` 在移除 PageView / `drop_guards()` 后 emit 该事件。
-- `crates/arc-pdf-view/src/lib.rs`：导出事件。
-- `crates/arc-pdf-ui/src/pdf_window.rs`：
+- `crates/canvas/src/lib.rs`：导出事件。
+- `crates/shell/src/pdf_window.rs`：
   - 订阅事件设置 `pending_page_release_save` 标志（async dirty 检查不能在同步订阅回调里发起需要 Window 的 save）。
   - `render()` 消费标志：spawn 异步 `is_dirty()` 查询，脏且无在途 save 时调用 `save()`。
 
@@ -349,7 +349,7 @@ commit_erased（逐个 pending session）
 
 ### P3 session 提交循环：部分实施（有意的保守决策）
 
-**已做**：`crates/arc-pdf-view/src/pdf_view.rs` 的 `commit_data()` 与 `active_sessions_for_commit()` 移除"严格可视页"过滤，改为返回所有非空 session。原因：P2 启用后，页面可能在编辑后被滚出再保存，原过滤会直接丢弃这些 session 的数据。
+**已做**：`crates/canvas/src/pdf_view.rs` 的 `commit_data()` 与 `active_sessions_for_commit()` 移除"严格可视页"过滤，改为返回所有非空 session。原因：P2 启用后，页面可能在编辑后被滚出再保存，原过滤会直接丢弃这些 session 的数据。
 
 **未做（有意）**：没有把文本编辑接入 `commit_session` 循环。原因：
 
@@ -362,6 +362,6 @@ commit_erased（逐个 pending session）
 
 ### 验证
 
-- `cargo check -p arc-pdf-ui` / `cargo test -p arc-pdf-ui -p arc-pdf-view -p arc-pdf-runtime`：全部通过（17 + 4 项测试）。
+- `cargo check -p arc-pdf-shell` / `cargo test -p arc-pdf-shell -p arc-pdf-canvas -p arc-pdf-worker`：全部通过（17 + 4 项测试）。
 - `cargo build -p arc-pdf-app` 成功；应用已重启，渲染日志无报错。
 - 未做交互式验证（关闭窗口触发保存、滚动触发保存）— 需要人工点击确认。

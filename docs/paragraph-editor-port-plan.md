@@ -23,7 +23,7 @@
 ## 架构
 
 新增纯逻辑层（无 PDFium / 无 GPUI，可单测）：
-`crates/arc-pdf-core/src/paragraph.rs`
+`crates/model/src/paragraph.rs`
 - `Matrix { a,b,c,d,e,f }`
 - `ParagraphChar`（char_code, semantic_text, matrix, font_size, advance, rect,
   char_spacing, word_spacing, kerning_after, is_hard/soft_line_break, is_tab, semantic_source）
@@ -49,8 +49,8 @@ UI 层：
 
 ## 阶段
 
-- **阶段 1（本轮）**：`arc-pdf-core/src/paragraph.rs` 纯模型 + 插入/删除 + reflow 主循环
-  + 光标矩形/命中 + 单元测试。`cargo test -p arc-pdf-core` 通过。
+- **阶段 1（本轮）**：`arc-pdf-model/src/paragraph.rs` 纯模型 + 插入/删除 + reflow 主循环
+  + 光标矩形/命中 + 单元测试。`cargo test -p arc-pdf-model` 通过。
 - 阶段 2：引擎层 `ParagraphModel ↔ TextModel` 桥接 + `FPDFTextObj_GetCharBox` 填度量；
   每键写回请求 `PreviewParagraphEdit`，推进 `content_generation`。
 - 阶段 3：`PdfWindow` 实现 `EntityInputHandler` + canvas 注册 + UTF-16 转换。

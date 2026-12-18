@@ -5,7 +5,7 @@ Usage:
   tools/check-extension-symbols.py <path-to-linked-library-or-archive>
 
 The tool extracts declared exported C symbols from
-ffi/arc-pdfium-ext/include/*.h and compares them against `nm -gU` output.
+ffi/pdfium-ext/include/*.h and compares them against `nm -gU` output.
 One upstream declaration is historically unimplemented and is recorded as an
 explicit exception; any other missing symbol fails the gate.
 """
@@ -19,7 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 INCLUDE_DIR = ROOT / "ffi" / "arc-pdfium-ext" / "include"
 
-# Documented in ffi/arc-pdfium-ext/README.md: declared upstream, never had a
+# Documented in ffi/pdfium-ext/README.md: declared upstream, never had a
 # C++ implementation in the validated ArcPDFium extension set.
 UNIMPLEMENTED_UPSTREAM = {"FPDFExt_TextPage_GetEmbeddedFont"}
 

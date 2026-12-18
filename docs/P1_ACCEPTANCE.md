@@ -10,30 +10,30 @@ the artifact, process-wide executor, representative core-extension calls from Ru
    verifies revision, GN args, patches, library hash, 22 public header hashes,
    and all 691 exported internal header hashes against
    `pdfium/pdfium-revision.toml`. `scripts/build-pdfium` exports the mirror on
-   every real build; `ffi/arc-pdfium-ext/build.rs` refuses artifacts without it.
+   every real build; `ffi/pdfium-ext/build.rs` refuses artifacts without it.
 2. **Consumer needs no source checkout** — extension build scripts include only
    `artifacts/pdfium/<target>/internal_headers` and `.../include`. Verified by
    renaming `build/pdfium` away and rebuilding `arc-pdfium-ext` successfully.
-3. **Symbol contract** — `tools/check-extension-symbols.py target/debug/libarc_pdf_abi.a`
+3. **Symbol contract** — `tools/check-extension-symbols.py target/debug/libarc_pdf_cabi.a`
    checks all 168 implemented extension entry points against `nm -gU`.
    `FPDFExt_TextPage_GetEmbeddedFont` is declared upstream but has never had an
    implementation; it is an explicit, documented exception.
 4. **Representative extension calls from Rust** —
-   `cargo test -p arc-pdf-engine --locked` runs:
+   `cargo test -p arc-pdfium --locked` runs:
    - `watermark_extension_add_read_remove_round_trip` (B-layer ext, add → read envelope → remove)
    - `search_extension_finds_fixture_text` (FPDFText_FindStart/Next/Close)
    - annotation/form/layer/watermark wrappers exercised against a real PDF
 5. **Executors** — process-global reentrant serial boundary tests in
-   `arc-pdf-engine/src/serial.rs`; the single FIFO PDFium actor in
-   `arc-pdf-runtime/src/actor.rs`.
+   `arc-pdfium/src/serial.rs`; the single FIFO PDFium actor in
+   `arc-pdf-worker/src/actor.rs`.
 
 ## Run locally
 
 ```sh
 scripts/check.sh                    # includes all gates above
 python3 tools/check-pdfium-manifest.py --target macos_arm64
-python3 tools/check-extension-symbols.py target/debug/libarc_pdf_abi.a
-cargo test -p arc-pdf-engine --locked
+python3 tools/check-extension-symbols.py target/debug/libarc_pdf_cabi.a
+cargo test -p arc-pdfium --locked
 ```
 
 ## Known gaps

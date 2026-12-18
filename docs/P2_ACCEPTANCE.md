@@ -9,7 +9,7 @@ UI) is explicitly out of scope here.
 
 ## Implemented contracts
 
-- `arc-pdf-engine`:
+- `arc-pdfium`:
   - `DocumentEditor` owns dirty flags (`annotations`, `content_streams`,
     `document_structure`), generation counter, undo/redo stacks, and session
     slots. The generation increments on every mutation and is sent with save
@@ -26,9 +26,9 @@ UI) is explicitly out of scope here.
     model-side phase, never inside the engine segment.
   - `UndoStack` holds symmetric undo/redo commands; `undo()`/`redo()` install
     the engine executor document only for the duration of replay.
-- `ffi/arc-pdfium-sys`: bindgen includes `fpdf_save.h`; all FPDF calls remain
+- `ffi/pdfium-sys`: bindgen includes `fpdf_save.h`; all FPDF calls remain
   inside the process-wide reentrant `with_pdfium` boundary.
-- `arc-pdf-runtime`: `PdfiumActor` exposes `begin_session`, `commit_session`,
+- `arc-pdf-worker`: `PdfiumActor` exposes `begin_session`, `commit_session`,
   `save`, `undo`, `redo` and `edit_snapshot`. The worker owns the `Document`
   and returns only `EditCommand`, `EditSnapshot`, `SaveReport` and
   `UndoStatus` values; no raw PDFium handle crosses the actor boundary.
@@ -41,7 +41,7 @@ UI) is explicitly out of scope here.
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"
 scripts/check.sh
-cargo test -p arc-pdf-engine --locked \
+cargo test -p arc-pdfium --locked \
   p2_open_render_text_commit_save_reopen_and_undo_round_trip -- --test-threads=1
 ```
 

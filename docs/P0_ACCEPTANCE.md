@@ -17,8 +17,8 @@ by the workspace build/tests.
    checkout. Missing artifact = failure. `--all` (the default) verifies every configured
    target and therefore fails until all targets are built; CI names one target.
 2. `cargo check --workspace --locked`, `cargo test --workspace --locked`, then
-   `cargo build -p arc-pdf-abi --locked` and
-   `cargo test -p arc-pdf-abi smoke_open_render_text_close --locked` — the named
+   `cargo build -p arc-pdf-cabi --locked` and
+   `cargo test -p arc-pdf-cabi smoke_open_render_text_close --locked` — the named
    smoke calls the exported C ABI entry `arcpdf_smoke`, which opens
    `tests/fixtures/smoke.pdf`, renders page 0, extracts text, and closes
    the document. See `docs/C_ABI_CONTRACT.md` for the frozen ABI surface.

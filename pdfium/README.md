@@ -13,7 +13,7 @@ model, without CocoaPods or XCFramework coupling.
 ## Strategy
 
 1. Build PDFium core infrequently for each target.
-2. Compile Arc extensions in the consumer crate (`ffi/arc-pdfium-ext`, later phases).
+2. Compile Arc extensions in the consumer crate (`ffi/pdfium-ext`, later phases).
 3. Keep extension C ABI public-style and stable where possible.
 4. Bind B/C-layer extensions to `pdfium.revision` through the build manifest.
 
