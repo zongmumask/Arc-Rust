@@ -17,6 +17,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 CHECKER_PATH = ROOT / "tools" / "check-pdfium-manifest.py"
 
+# Loading the checker via importlib would otherwise leave a .pyc in tools/,
+# which the refresh workflow's allowed-path check would reject.
+sys.dont_write_bytecode = True
+
 
 def load_checker():
     spec = importlib.util.spec_from_file_location("check_pdfium_manifest", CHECKER_PATH)
