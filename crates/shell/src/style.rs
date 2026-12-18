@@ -4,12 +4,17 @@ use gpui::*;
 
 pub(super) const PLACEHOLDER_SVG: &[u8] = include_bytes!("../../../assets/svg/placeholder.svg");
 pub(super) const DELETED_FILE_SVG: &[u8] = include_bytes!("../../../assets/svg/deleted_file.svg");
-pub(super) const LIBRARY_SIDEBAR_SVG: &[u8] = include_bytes!("../../../assets/svg/library_sidebar.svg");
-pub(super) const LIBRARY_RECENT_SVG: &[u8] = include_bytes!("../../../assets/svg/library_recent.svg");
-pub(super) const LIBRARY_STARRED_SVG: &[u8] = include_bytes!("../../../assets/svg/library_starred.svg");
-pub(super) const LIBRARY_FOLDER_SVG: &[u8] = include_bytes!("../../../assets/svg/library_folder.svg");
+pub(super) const LIBRARY_SIDEBAR_SVG: &[u8] =
+    include_bytes!("../../../assets/svg/library_sidebar.svg");
+pub(super) const LIBRARY_RECENT_SVG: &[u8] =
+    include_bytes!("../../../assets/svg/library_recent.svg");
+pub(super) const LIBRARY_STARRED_SVG: &[u8] =
+    include_bytes!("../../../assets/svg/library_starred.svg");
+pub(super) const LIBRARY_FOLDER_SVG: &[u8] =
+    include_bytes!("../../../assets/svg/library_folder.svg");
 pub(super) const DELETE_SVG: &[u8] = include_bytes!("../../../assets/svg/delete.svg");
-pub(super) const LIBRARY_SORT_SVG: &[u8] = include_bytes!("../../../assets/svg/library_sort_arrows.svg");
+pub(super) const LIBRARY_SORT_SVG: &[u8] =
+    include_bytes!("../../../assets/svg/library_sort_arrows.svg");
 pub(super) const MODE_PAGES_SVG: &[u8] = include_bytes!("../../../assets/svg/mode_pages.svg");
 pub(super) const TOOLS_BATCH_SVG: &[u8] = include_bytes!("../../../assets/svg/tools_batch.svg");
 pub(super) const LIST_BULLET_SVG: &[u8] = include_bytes!("../../../assets/svg/list_bullet.svg");
@@ -27,7 +32,8 @@ pub(super) const PDF_PAGES_SVG: &[u8] = include_bytes!("../../../assets/svg/mode
 pub(super) const PDF_TOOLS_SVG: &[u8] = include_bytes!("../../../assets/svg/mode_tools.svg");
 pub(super) const TOOLS_OCR_SVG: &[u8] = include_bytes!("../../../assets/svg/tools_ocr.svg");
 pub(super) const TOOLS_MERGE_SVG: &[u8] = include_bytes!("../../../assets/svg/tools_merge.svg");
-pub(super) const EDIT_WATERMARK_SVG: &[u8] = include_bytes!("../../../assets/svg/edit_watermark.svg");
+pub(super) const EDIT_WATERMARK_SVG: &[u8] =
+    include_bytes!("../../../assets/svg/edit_watermark.svg");
 pub(super) const PDF_SHARE_SVG: &[u8] = include_bytes!("../../../assets/svg/toolbar_share.svg");
 pub(super) const PDF_CHEVRON_SVG: &[u8] = include_bytes!("../../../assets/svg/arrow_down.svg");
 
@@ -182,7 +188,11 @@ pub(super) fn floating_panel_value(value: impl IntoElement) -> Div {
 
 /// Small grey hint line at the bottom of a floating panel.
 pub(super) fn floating_panel_hint(text: impl IntoElement) -> Div {
-    div().mt(px(4.)).text_xs().text_color(rgb(0x99_999999)).child(text)
+    div()
+        .mt(px(4.))
+        .text_xs()
+        .text_color(rgb(0x99_999999))
+        .child(text)
 }
 
 /// Common popover surface: inverted fill, hairline border and soft shadow.

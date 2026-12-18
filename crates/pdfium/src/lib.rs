@@ -41,14 +41,10 @@ pub use model::text_page::TextPage;
 pub use session::{CommitData, CommitGate, CommitPayload, DeferredSession, PdfSession};
 pub use undo::{Command, UndoStack};
 
-
 /// Run a closure with the raw FPDF document handle inside the serial domain.
 /// Keeps raw handle access inside `pdfium` while allowing functional crates to
 /// implement operations on top of it.
-pub fn with_document_handle<R>(
-    document: &Document,
-    f: impl FnOnce(sys::FPDF_DOCUMENT) -> R,
-) -> R {
+pub fn with_document_handle<R>(document: &Document, f: impl FnOnce(sys::FPDF_DOCUMENT) -> R) -> R {
     serial::with_pdfium(|| f(document.handle.as_ptr()))
 }
 
@@ -168,4 +164,3 @@ mod tests {
         assert_eq!(snapshot.shape_type, "Rectangle");
     }
 }
-

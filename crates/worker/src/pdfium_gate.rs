@@ -89,18 +89,12 @@ impl PdfiumGate {
                 return false;
             }
             if !state.running && state.queue.peek_token() == Some(token) {
-                let (_, popped) = state
-                    .queue
-                    .pop()
-                    .expect("peeked token must be poppable");
+                let (_, popped) = state.queue.pop().expect("peeked token must be poppable");
                 debug_assert_eq!(popped, token);
                 state.running = true;
                 return true;
             }
-            state = self
-                .wake
-                .wait(state)
-                .unwrap_or_else(|e| e.into_inner());
+            state = self.wake.wait(state).unwrap_or_else(|e| e.into_inner());
         }
     }
 

@@ -21,7 +21,9 @@ pub fn parse_page_range(range: &str, page_count: usize) -> Result<Vec<usize>> {
     let mut pages = Vec::new();
     for part in range.split(',') {
         let part = part.trim();
-        if part.is_empty() { continue; }
+        if part.is_empty() {
+            continue;
+        }
         if let Some((a, b)) = part.split_once('-') {
             let start: usize = a.trim().parse().map_err(|_| AIError::InvalidResponse)?;
             let end: usize = b.trim().parse().map_err(|_| AIError::InvalidResponse)?;
@@ -49,7 +51,9 @@ pub struct PageChunk {
 }
 
 pub fn chunk_pages(pages: &[usize], max_tokens: usize) -> Vec<PageChunk> {
-    if pages.is_empty() { return Vec::new(); }
+    if pages.is_empty() {
+        return Vec::new();
+    }
     let mut chunks = Vec::new();
     let mut current = Vec::new();
     let mut current_chars = 0usize;
@@ -59,7 +63,9 @@ pub fn chunk_pages(pages: &[usize], max_tokens: usize) -> Vec<PageChunk> {
         // conservative per-page cost so chunking stays page-aligned.
         let page_cost = 2000usize;
         if !current.is_empty() && current_chars + page_cost > budget {
-            chunks.push(PageChunk { pages: std::mem::take(&mut current) });
+            chunks.push(PageChunk {
+                pages: std::mem::take(&mut current),
+            });
             current_chars = 0;
         }
         current.push(page);
@@ -75,9 +81,7 @@ pub fn chunk_pages(pages: &[usize], max_tokens: usize) -> Vec<PageChunk> {
 pub fn map_prompt(action: ProcessAction, text: &str, language: Option<&str>) -> String {
     let instruction = match action {
         ProcessAction::Summarize => "Summarize the following document pages concisely.",
-        ProcessAction::Translate => {
-            "Translate the following document pages"
-        }
+        ProcessAction::Translate => "Translate the following document pages",
         ProcessAction::Outline => {
             "Generate a nested Markdown outline with page numbers for the following pages."
         }
@@ -94,8 +98,12 @@ pub fn map_prompt(action: ProcessAction, text: &str, language: Option<&str>) -> 
 pub fn reduce_prompt(action: ProcessAction, summaries: &[String]) -> String {
     let instruction = match action {
         ProcessAction::Summarize => "Combine these partial summaries into one coherent summary.",
-        ProcessAction::Translate => "Combine these partial translations into one coherent translation.",
-        ProcessAction::Outline => "Merge these partial outlines into one coherent nested Markdown outline.",
+        ProcessAction::Translate => {
+            "Combine these partial translations into one coherent translation."
+        }
+        ProcessAction::Outline => {
+            "Merge these partial outlines into one coherent nested Markdown outline."
+        }
     };
     format!("{instruction}\n\n{}", summaries.join("\n\n---\n\n"))
 }
@@ -117,7 +125,10 @@ mod tests {
     #[test]
     fn chunks_never_split_pages() {
         let chunks = chunk_pages(&[1, 2, 3, 4, 5], 1000);
-        let flat: Vec<usize> = chunks.iter().flat_map(|c| c.pages.iter().copied()).collect();
+        let flat: Vec<usize> = chunks
+            .iter()
+            .flat_map(|c| c.pages.iter().copied())
+            .collect();
         assert_eq!(flat, vec![1, 2, 3, 4, 5]);
     }
 }

@@ -38,13 +38,15 @@ pub(crate) fn native_lookup(text: &str) {
         let string = NSString::from_str(text);
         let font: *mut AnyObject = msg_send![objc2::class!(NSFont), systemFontOfSize:14.0f64];
         let font_key = NSString::from_str("NSFont");
-        let attrs: *mut AnyObject = msg_send![objc2::class!(NSDictionary), dictionaryWithObject:font forKey:&*font_key];
+        let attrs: *mut AnyObject =
+            msg_send![objc2::class!(NSDictionary), dictionaryWithObject:font forKey:&*font_key];
         let attr: *mut AnyObject = msg_send![objc2::class!(NSAttributedString), alloc];
         let attr: *mut AnyObject = msg_send![attr, initWithString:&*string attributes:attrs];
         if !attr.is_null() {
             let _: () = msg_send![anchor, showDefinitionForAttributedString:attr atPoint:NSPoint::new(0., 0.)];
         }
-        let _: () = msg_send![anchor, performSelector:objc2::sel!(removeFromSuperview) afterDelay:3.0f64];
+        let _: () =
+            msg_send![anchor, performSelector:objc2::sel!(removeFromSuperview) afterDelay:3.0f64];
     }
 }
 
@@ -58,7 +60,8 @@ pub(crate) fn native_translate(text: &str) {
         let string_type = NSString::from_str("public.utf8-plain-text");
         let _: () = msg_send![pasteboard, setString:&*string forType:&*string_type];
         let name = NSString::from_str("Translate");
-        let _: bool = msg_send![objc2::class!(NSApplication), performService:&*name onPasteboard:pasteboard];
+        let _: bool =
+            msg_send![objc2::class!(NSApplication), performService:&*name onPasteboard:pasteboard];
     }
 }
 
@@ -91,7 +94,8 @@ pub(crate) fn native_set_default_pdf_app() {
 pub(crate) fn native_open_url(url: &str) {
     unsafe {
         let workspace: *mut AnyObject = msg_send![objc2::class!(NSWorkspace), sharedWorkspace];
-        let ns_url: *mut AnyObject = msg_send![objc2::class!(NSURL), URLWithString:&*NSString::from_str(url)];
+        let ns_url: *mut AnyObject =
+            msg_send![objc2::class!(NSURL), URLWithString:&*NSString::from_str(url)];
         if !ns_url.is_null() {
             let _: bool = msg_send![workspace, openURL:ns_url];
         }

@@ -6,7 +6,10 @@
 use super::*;
 
 impl PdfWindow {
-    pub(super) fn image_at(&self, event: &EditActionRequested) -> Option<(arc_pdf_model::PageId, usize)> {
+    pub(super) fn image_at(
+        &self,
+        event: &EditActionRequested,
+    ) -> Option<(arc_pdf_model::PageId, usize)> {
         let page = arc_pdf_model::PageId(event.page as u32);
         let point = Vec2::new(event.x, event.y);
         let inside = |rect: Rect| {
@@ -15,13 +18,14 @@ impl PdfWindow {
                 && point.y >= rect.origin.y
                 && point.y <= rect.origin.y + rect.size.height
         };
-        self.image_objects.iter().find_map(|(key, edit)| {
-            (key.0 == page && inside(edit.rect)).then_some(*key)
-        }).or_else(|| {
-            self.page_images.iter().find_map(|(key, matrix)| {
-                (key.0 == page && inside(Self::object_rect(*matrix))).then_some(*key)
+        self.image_objects
+            .iter()
+            .find_map(|(key, edit)| (key.0 == page && inside(edit.rect)).then_some(*key))
+            .or_else(|| {
+                self.page_images.iter().find_map(|(key, matrix)| {
+                    (key.0 == page && inside(Self::object_rect(*matrix))).then_some(*key)
+                })
             })
-        })
     }
 
     /// Select an image that already existed in the PDF, using the element
@@ -370,7 +374,10 @@ impl PdfWindow {
         if self.link_url.is_empty() {
             self.link_url = "https://".to_string();
         }
-        self.pending_link = Some((arc_pdf_model::PageId(event.page as u32), Vec2::new(event.x, event.y)));
+        self.pending_link = Some((
+            arc_pdf_model::PageId(event.page as u32),
+            Vec2::new(event.x, event.y),
+        ));
         self.link_panel_open = true;
         self.link_mode = LinkMode::Web;
         self.link_page = event.page;
@@ -469,5 +476,4 @@ impl PdfWindow {
         })
         .detach();
     }
-
 }

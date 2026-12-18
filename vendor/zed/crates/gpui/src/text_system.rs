@@ -653,8 +653,14 @@ pub struct WindowTextSystem {
 impl WindowTextSystem {
     /// quiet.md: a glyph's outline in font units, y up, for drawing text with
     /// another rasterizer (the board's CPU renderer).
-    pub fn glyph_outline(&self, font_id: FontId, glyph_id: GlyphId) -> Option<Vec<GlyphOutlineCmd>> {
-        self.text_system.platform_text_system.glyph_outline(font_id, glyph_id)
+    pub fn glyph_outline(
+        &self,
+        font_id: FontId,
+        glyph_id: GlyphId,
+    ) -> Option<Vec<GlyphOutlineCmd>> {
+        self.text_system
+            .platform_text_system
+            .glyph_outline(font_id, glyph_id)
     }
 
     /// Create a new WindowTextSystem with the given TextSystem.

@@ -59,7 +59,10 @@ pub enum VectorGeometry {
         line_width: f32,
     },
     /// Paths extracted from `/AP /N`, already mapped into PDF page space.
-    Paths { bbox: Rect, paths: Vec<AppearancePath> },
+    Paths {
+        bbox: Rect,
+        paths: Vec<AppearancePath>,
+    },
     /// Subtype has no vector presentation and must use the AP raster.
     Empty,
 }
@@ -355,7 +358,9 @@ impl<'page> Annotation<'page> {
             )
         });
         if bitmap.is_null() {
-            return Err(EngineError::new("FPDFBitmap_CreateEx failed for annotation"));
+            return Err(EngineError::new(
+                "FPDFBitmap_CreateEx failed for annotation",
+            ));
         }
         let _guard = BitmapGuard(bitmap);
         serial::with_pdfium(|| unsafe {
@@ -436,10 +441,7 @@ impl<'page> Annotation<'page> {
                 if len == 0 {
                     continue;
                 }
-                let mut buffer = vec![
-                    sys::FS_POINTF { x: 0.0, y: 0.0 };
-                    len as usize
-                ];
+                let mut buffer = vec![sys::FS_POINTF { x: 0.0, y: 0.0 }; len as usize];
                 let written = sys::FPDFAnnot_GetInkListPath(
                     self.handle.as_ptr(),
                     index,
@@ -473,9 +475,7 @@ impl<'page> Annotation<'page> {
         if raw.is_null() {
             return self.key_geometry();
         }
-        let geometry = serial::with_pdfium(|| unsafe {
-            Self::copy_appearance(&*raw, self.rect)
-        });
+        let geometry = serial::with_pdfium(|| unsafe { Self::copy_appearance(&*raw, self.rect) });
         serial::with_pdfium(|| unsafe { ext::FPDFExt_FreeShapeAppearance(raw) });
         geometry.unwrap_or_else(|| self.key_geometry())
     }
@@ -502,14 +502,9 @@ impl<'page> Annotation<'page> {
         let mut paths = Vec::new();
         for index in 0..raw.path_count as usize {
             let source = &*raw.paths.add(index);
-            let ops = std::slice::from_raw_parts(
-                source.ops,
-                source.op_count.max(0) as usize,
-            );
-            let points = std::slice::from_raw_parts(
-                source.points,
-                source.point_count.max(0) as usize,
-            );
+            let ops = std::slice::from_raw_parts(source.ops, source.op_count.max(0) as usize);
+            let points =
+                std::slice::from_raw_parts(source.points, source.point_count.max(0) as usize);
             let mut out_ops = Vec::with_capacity(ops.len());
             let mut out_points = Vec::new();
             let mut cursor = 0usize;
@@ -729,8 +724,8 @@ mod tests {
     #[test]
     fn annotation_render_appearance_produces_transparent_raster() {
         let runtime = crate::PdfiumRuntime::init();
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/smoke.pdf");
+        let fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/smoke.pdf");
         let doc = runtime.open_document(&fixture).expect("open fixture");
         let page = doc.page(arc_pdf_model::PageId(0)).expect("page");
 
@@ -775,8 +770,8 @@ mod tests {
     #[test]
     fn annotation_with_appearance_stream_renders_visible_pixels() {
         let runtime = crate::PdfiumRuntime::init();
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/smoke.pdf");
+        let fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/smoke.pdf");
         let doc = runtime.open_document(&fixture).expect("open fixture");
         let page = doc.page(arc_pdf_model::PageId(0)).expect("page");
         let handle = serial::with_pdfium(|| unsafe {
@@ -805,7 +800,7 @@ mod tests {
             .render_appearance(&page, 2.0)
             .expect("render annotation AP");
         assert!(
-            raster.pixels.chunks_exact(4).any(|p| p[3] > 0),
+            raster.pixels.as_chunks::<4>().0.iter().any(|p| p[3] > 0),
             "annotation with an appearance stream must produce visible pixels"
         );
     }
@@ -813,8 +808,8 @@ mod tests {
     #[test]
     fn created_annotation_survives_save_and_is_listed_as_snapshot() {
         let runtime = crate::PdfiumRuntime::init();
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/smoke.pdf");
+        let fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/smoke.pdf");
         let doc = runtime.open_document(&fixture).expect("open fixture");
         let page = doc.page(arc_pdf_model::PageId(0)).expect("page");
         let handle = serial::with_pdfium(|| unsafe {
@@ -848,7 +843,8 @@ mod tests {
         assert!(
             annotations
                 .iter()
-                .any(|item| item.string_value("Contents").unwrap_or_default() == "visible annotation"),
+                .any(|item| item.string_value("Contents").unwrap_or_default()
+                    == "visible annotation"),
             "saved annotation must be readable so the view can build a layer"
         );
     }
@@ -856,8 +852,8 @@ mod tests {
     #[test]
     fn markup_subtypes_have_no_vector_projection() {
         let runtime = crate::PdfiumRuntime::init();
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/smoke.pdf");
+        let fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/smoke.pdf");
         let doc = runtime.open_document(&fixture).expect("open fixture");
         let page = doc.page(arc_pdf_model::PageId(0)).expect("page");
         let handle = serial::with_pdfium(|| unsafe {

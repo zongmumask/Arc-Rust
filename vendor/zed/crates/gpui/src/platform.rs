@@ -1618,7 +1618,11 @@ pub trait PlatformTextSystem: Send + Sync {
     /// quiet.md: a glyph's outline in font units, y up, for drawing text with
     /// another rasterizer (the board's CPU renderer). None for bitmap glyphs
     /// and where a platform can't tell.
-    fn glyph_outline(&self, _font_id: FontId, _glyph_id: GlyphId) -> Option<Vec<crate::GlyphOutlineCmd>> {
+    fn glyph_outline(
+        &self,
+        _font_id: FontId,
+        _glyph_id: GlyphId,
+    ) -> Option<Vec<crate::GlyphOutlineCmd>> {
         None
     }
     /// Rasterize a glyph.

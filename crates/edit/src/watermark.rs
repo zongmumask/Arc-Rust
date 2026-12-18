@@ -6,11 +6,11 @@
 //! are page-relative, grid spacing is continuous, and `tiles = 2` is the
 //! kernel sentinel meaning "derive an odd tile count from step".
 
-use arc_pdfium::{to_pdfium, with_pdfium, EngineError, Page, Result};
 use arc_pdf_model::{
     SourceBitmap, WatermarkContentType, WatermarkDefinition, WatermarkInfo, WatermarkLayout,
     WatermarkSourceKind,
 };
+use arc_pdfium::{to_pdfium, with_pdfium, EngineError, Page, Result};
 use arc_pdfium_ext as ext;
 use image::codecs::png::PngEncoder;
 use image::imageops::{resize, FilterType};
@@ -226,12 +226,7 @@ fn decode_source(data: &[u8]) -> Result<SourceBitmap> {
             let scale = 1024.0 / longest;
             let target_width = (rgba.width() as f64 * scale).round().max(1.0) as u32;
             let target_height = (rgba.height() as f64 * scale).round().max(1.0) as u32;
-            resize(
-                &rgba,
-                target_width,
-                target_height,
-                FilterType::Lanczos3,
-            )
+            resize(&rgba, target_width, target_height, FilterType::Lanczos3)
         } else {
             rgba
         };
@@ -253,7 +248,11 @@ fn decode_source(data: &[u8]) -> Result<SourceBitmap> {
 
 fn rasterize_pdf(data: &[u8], scale: f32) -> Result<SourceBitmap> {
     with_pdfium(|| unsafe {
-        let document = ext::FPDF_LoadMemDocument(data.as_ptr() as *const c_void, data.len() as c_int, ptr::null());
+        let document = ext::FPDF_LoadMemDocument(
+            data.as_ptr() as *const c_void,
+            data.len() as c_int,
+            ptr::null(),
+        );
         if document.is_null() {
             return Err(EngineError::new("load watermark PDF failed"));
         }
@@ -280,9 +279,18 @@ fn rasterize_pdf(data: &[u8], scale: f32) -> Result<SourceBitmap> {
                     stride,
                 );
                 if bitmap.is_null() {
-                    return Err(EngineError::new("FPDFBitmap_CreateEx failed for PDF watermark"));
+                    return Err(EngineError::new(
+                        "FPDFBitmap_CreateEx failed for PDF watermark",
+                    ));
                 }
-                ext::FPDFBitmap_FillRect(bitmap, 0, 0, width as c_int, height as c_int, 0xFFFF_FFFF);
+                ext::FPDFBitmap_FillRect(
+                    bitmap,
+                    0,
+                    0,
+                    width as c_int,
+                    height as c_int,
+                    0xFFFF_FFFF,
+                );
                 ext::FPDF_RenderPageBitmap(
                     bitmap,
                     page,
@@ -356,11 +364,7 @@ pub fn remove_watermarks(page: &Page<'_>) -> Result<()> {
 pub fn remove_watermark_by_guid(page: &Page<'_>, guid: &str) -> Result<()> {
     let wide_guid = to_pdfium(guid);
     let ok = with_pdfium(|| unsafe {
-        ext::FPDFPage_RemoveWatermarkByGuid(
-            page_handle(page),
-            doc_handle(page),
-            wide_guid.as_ptr(),
-        )
+        ext::FPDFPage_RemoveWatermarkByGuid(page_handle(page), doc_handle(page), wide_guid.as_ptr())
     });
     if ok == 0 {
         return Err(EngineError::new("FPDFPage_RemoveWatermarkByGuid failed"));
@@ -417,13 +421,23 @@ pub fn watermark_image_png(page: &Page<'_>, index: i32) -> Result<Option<Vec<u8>
             rgba.put_pixel(
                 x as u32,
                 y as u32,
-                image::Rgba([source.bgra[i + 2], source.bgra[i + 1], source.bgra[i], source.bgra[i + 3]]),
+                image::Rgba([
+                    source.bgra[i + 2],
+                    source.bgra[i + 1],
+                    source.bgra[i],
+                    source.bgra[i + 3],
+                ]),
             );
         }
     }
     let mut bytes = Vec::new();
     PngEncoder::new(&mut bytes)
-        .write_image(rgba.as_raw(), rgba.width(), rgba.height(), ExtendedColorType::Rgba8)
+        .write_image(
+            rgba.as_raw(),
+            rgba.width(),
+            rgba.height(),
+            ExtendedColorType::Rgba8,
+        )
         .map_err(|error| EngineError::new(format!("encode watermark image failed: {error}")))?;
     Ok(Some(bytes))
 }

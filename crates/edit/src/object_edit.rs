@@ -5,8 +5,8 @@
 //! same primitive operations through send-safe snapshots so the actor can
 //! register symmetric undo commands.
 
-use arc_pdfium::{with_pdfium, EngineError, PdfMatrix, Page, Result};
 use arc_pdf_model::{PageId, Rect, Vec2};
+use arc_pdfium::{with_pdfium, EngineError, Page, PdfMatrix, Result};
 use arc_pdfium_ext as ext;
 use arc_pdfium_sys as sys;
 use std::ffi::CString;
@@ -81,11 +81,7 @@ unsafe extern "C" fn read_block(
     if start >= bytes.len() || end <= start {
         return 0;
     }
-    std::ptr::copy_nonoverlapping(
-        bytes.as_ptr().add(start),
-        buffer,
-        end - start,
-    );
+    std::ptr::copy_nonoverlapping(bytes.as_ptr().add(start), buffer, end - start);
     1
 }
 
@@ -93,9 +89,7 @@ unsafe extern "C" fn read_block(
 pub fn create_image(page: &Page<'_>, edit: &ImageEdit) -> Result<usize> {
     let bytes = std::fs::read(&edit.path)
         .map_err(|error| EngineError::new(format!("read image failed: {error}")))?;
-    let object = with_pdfium(|| unsafe {
-        sys::FPDFPageObj_NewImageObj(page.document_handle())
-    });
+    let object = with_pdfium(|| unsafe { sys::FPDFPageObj_NewImageObj(page.document_handle()) });
     if object.is_null() {
         return Err(EngineError::new("FPDFPageObj_NewImageObj failed"));
     }
@@ -113,8 +107,7 @@ pub fn create_image(page: &Page<'_>, edit: &ImageEdit) -> Result<usize> {
     }
     let matrix: sys::FS_MATRIX = edit.matrix.into();
     with_pdfium(|| unsafe { sys::FPDFPageObj_SetMatrix(object, &matrix) });
-    if with_pdfium(|| unsafe { sys::FPDFPage_InsertObject(page.handle(), object) }) == 0
-    {
+    if with_pdfium(|| unsafe { sys::FPDFPage_InsertObject(page.handle(), object) }) == 0 {
         return Err(EngineError::new("FPDFPage_InsertObject failed"));
     }
     with_pdfium(|| unsafe { sys::FPDFPage_GenerateContent(page.handle()) });
@@ -143,9 +136,7 @@ pub fn create_text(page: &Page<'_>, point: Vec2, font_size: f32) -> Result<usize
         f: page_height - point.y,
     };
     with_pdfium(|| unsafe { sys::FPDFPageObj_SetMatrix(object, &matrix) });
-    if with_pdfium(|| unsafe { sys::FPDFPage_InsertObject(page.handle(), object) })
-        == 0
-    {
+    if with_pdfium(|| unsafe { sys::FPDFPage_InsertObject(page.handle(), object) }) == 0 {
         return Err(EngineError::new("FPDFPage_InsertObject failed for text"));
     }
     with_pdfium(|| unsafe { sys::FPDFPage_GenerateContent(page.handle()) });
@@ -155,9 +146,7 @@ pub fn create_text(page: &Page<'_>, point: Vec2, font_size: f32) -> Result<usize
 fn object_index(page: &Page<'_>, object: sys::FPDF_PAGEOBJECT) -> Result<usize> {
     let count = with_pdfium(|| unsafe { sys::FPDFPage_CountObjects(page.handle()) });
     for index in 0..count {
-        let candidate = with_pdfium(|| unsafe {
-            sys::FPDFPage_GetObject(page.handle(), index)
-        });
+        let candidate = with_pdfium(|| unsafe { sys::FPDFPage_GetObject(page.handle(), index) });
         if candidate == object {
             return Ok(index as usize);
         }
@@ -166,16 +155,11 @@ fn object_index(page: &Page<'_>, object: sys::FPDF_PAGEOBJECT) -> Result<usize> 
 }
 
 pub fn remove_object(page: &Page<'_>, index: usize) -> Result<()> {
-    let object = with_pdfium(|| unsafe {
-        sys::FPDFPage_GetObject(page.handle(), index as c_int)
-    });
+    let object = with_pdfium(|| unsafe { sys::FPDFPage_GetObject(page.handle(), index as c_int) });
     if object.is_null() {
         return Err(EngineError::new("page object not found"));
     }
-    if with_pdfium(|| unsafe {
-        sys::FPDFPage_RemoveObject(page.handle(), object)
-    }) == 0
-    {
+    if with_pdfium(|| unsafe { sys::FPDFPage_RemoveObject(page.handle(), object) }) == 0 {
         return Err(EngineError::new("FPDFPage_RemoveObject failed"));
     }
     with_pdfium(|| unsafe { sys::FPDFPage_GenerateContent(page.handle()) });
@@ -183,9 +167,7 @@ pub fn remove_object(page: &Page<'_>, index: usize) -> Result<()> {
 }
 
 pub fn object_matrix(page: &Page<'_>, index: usize) -> Option<ObjectMatrix> {
-    let object = with_pdfium(|| unsafe {
-        sys::FPDFPage_GetObject(page.handle(), index as c_int)
-    });
+    let object = with_pdfium(|| unsafe { sys::FPDFPage_GetObject(page.handle(), index as c_int) });
     if object.is_null() {
         return None;
     }
@@ -204,9 +186,7 @@ pub fn object_matrix(page: &Page<'_>, index: usize) -> Option<ObjectMatrix> {
 }
 
 pub fn transform_object(page: &Page<'_>, index: usize, matrix: ObjectMatrix) -> Result<()> {
-    let object = with_pdfium(|| unsafe {
-        sys::FPDFPage_GetObject(page.handle(), index as c_int)
-    });
+    let object = with_pdfium(|| unsafe { sys::FPDFPage_GetObject(page.handle(), index as c_int) });
     if object.is_null() {
         return Err(EngineError::new("page object not found"));
     }
@@ -217,9 +197,7 @@ pub fn transform_object(page: &Page<'_>, index: usize, matrix: ObjectMatrix) -> 
 }
 
 pub fn reorder_object(page: &Page<'_>, index: usize, new_index: usize) -> Result<()> {
-    let object = with_pdfium(|| unsafe {
-        sys::FPDFPage_GetObject(page.handle(), index as c_int)
-    });
+    let object = with_pdfium(|| unsafe { sys::FPDFPage_GetObject(page.handle(), index as c_int) });
     if object.is_null() {
         return Err(EngineError::new("page object not found"));
     }

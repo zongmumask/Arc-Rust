@@ -25,14 +25,12 @@ fn store_path() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     let base = env::var_os("APPDATA").map(PathBuf::from);
     #[cfg(target_os = "macos")]
-    let base = env::var_os("HOME")
-        .map(|home| PathBuf::from(home).join("Library/Application Support"));
+    let base =
+        env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support"));
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let base = env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
-        .or_else(|| {
-            env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
-        });
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")));
     base.map(|dir| dir.join("Arc PDF").join("recent_documents.json"))
 }
 
@@ -73,7 +71,10 @@ fn now_millis() -> u64 {
 pub fn record(path: &Path) {
     let mut entries = load();
     let now = now_millis();
-    if let Some(index) = entries.iter().position(|entry| entry.path.as_path() == path) {
+    if let Some(index) = entries
+        .iter()
+        .position(|entry| entry.path.as_path() == path)
+    {
         let mut entry = entries.remove(index);
         entry.last_opened = now;
         entries.insert(0, entry);
@@ -93,7 +94,10 @@ pub fn record(path: &Path) {
 
 pub fn set_starred(path: &Path, starred: bool) {
     let mut entries = load();
-    if let Some(entry) = entries.iter_mut().find(|entry| entry.path.as_path() == path) {
+    if let Some(entry) = entries
+        .iter_mut()
+        .find(|entry| entry.path.as_path() == path)
+    {
         entry.starred = starred;
         save(&entries);
     }

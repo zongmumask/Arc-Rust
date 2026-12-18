@@ -134,8 +134,17 @@ impl PlatformTextSystem for DirectWriteTextSystem {
             let mut metrics = std::mem::zeroed();
             face.GetMetrics(&mut metrics);
             let glyph = glyph_id.0 as u16;
-            face.GetGlyphRunOutline(metrics.Base.designUnitsPerEm as f32, &glyph, None, None, 1, false, false, &sink)
-                .ok()?;
+            face.GetGlyphRunOutline(
+                metrics.Base.designUnitsPerEm as f32,
+                &glyph,
+                None,
+                None,
+                1,
+                false,
+                false,
+                &sink,
+            )
+            .ok()?;
         }
         drop(sink);
         Some(std::rc::Rc::try_unwrap(cmds).ok()?.into_inner())
@@ -596,7 +605,10 @@ impl DirectWriteState {
             // take their places as on macOS (CoreText picks the paragraph
             // direction from the text). A finite width keeps the run origins
             // DirectWrite reports within the line.
-            let rtl_paragraph = text.chars().find(|c| c.is_alphabetic()).is_some_and(is_rtl_char);
+            let rtl_paragraph = text
+                .chars()
+                .find(|c| c.is_alphabetic())
+                .is_some_and(is_rtl_char);
             if rtl_paragraph {
                 let mut metrics = DWRITE_TEXT_METRICS::default();
                 text_layout.GetMetrics(&mut metrics)?;
@@ -1479,7 +1491,11 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                 (true, false) => baselineoriginx,
                 (true, true) => baselineoriginx - run_width,
             };
-            let mut pen = if rtl_run { run_left + run_width } else { run_left };
+            let mut pen = if rtl_run {
+                run_left + run_width
+            } else {
+                run_left
+            };
             let cluster_analyzer = ClusterAnalyzer::new(cluster_map, glyph_count);
             let mut utf16_idx = desc.textPosition as usize;
             let mut glyph_idx = 0;
@@ -1507,10 +1523,7 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                     };
                     glyphs.push(ShapedGlyph {
                         id,
-                        position: point(
-                            px(x),
-                            px(-glyph_offsets[this_glyph_idx].ascenderOffset),
-                        ),
+                        position: point(px(x), px(-glyph_offsets[this_glyph_idx].ascenderOffset)),
                         index: context.index_converter.utf8_ix,
                         is_emoji,
                     });
@@ -2161,20 +2174,38 @@ struct OutlineSink {
 }
 
 #[allow(non_snake_case)]
-impl windows::Win32::Graphics::Direct2D::Common::ID2D1SimplifiedGeometrySink_Impl for OutlineSink_Impl {
+impl windows::Win32::Graphics::Direct2D::Common::ID2D1SimplifiedGeometrySink_Impl
+    for OutlineSink_Impl
+{
     fn SetFillMode(&self, _: windows::Win32::Graphics::Direct2D::Common::D2D1_FILL_MODE) {}
     fn SetSegmentFlags(&self, _: windows::Win32::Graphics::Direct2D::Common::D2D1_PATH_SEGMENT) {}
-    fn BeginFigure(&self, p: &Vector2, _: windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_BEGIN) {
-        self.cmds.borrow_mut().push(GlyphOutlineCmd::MoveTo([p.X, -p.Y]));
+    fn BeginFigure(
+        &self,
+        p: &Vector2,
+        _: windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_BEGIN,
+    ) {
+        self.cmds
+            .borrow_mut()
+            .push(GlyphOutlineCmd::MoveTo([p.X, -p.Y]));
     }
     fn AddLines(&self, points: *const Vector2, count: u32) {
         let points = unsafe { std::slice::from_raw_parts(points, count as usize) };
-        self.cmds.borrow_mut().extend(points.iter().map(|p| GlyphOutlineCmd::LineTo([p.X, -p.Y])));
+        self.cmds
+            .borrow_mut()
+            .extend(points.iter().map(|p| GlyphOutlineCmd::LineTo([p.X, -p.Y])));
     }
-    fn AddBeziers(&self, beziers: *const windows::Win32::Graphics::Direct2D::Common::D2D1_BEZIER_SEGMENT, count: u32) {
+    fn AddBeziers(
+        &self,
+        beziers: *const windows::Win32::Graphics::Direct2D::Common::D2D1_BEZIER_SEGMENT,
+        count: u32,
+    ) {
         let beziers = unsafe { std::slice::from_raw_parts(beziers, count as usize) };
         self.cmds.borrow_mut().extend(beziers.iter().map(|b| {
-            GlyphOutlineCmd::CubicTo([b.point1.X, -b.point1.Y], [b.point2.X, -b.point2.Y], [b.point3.X, -b.point3.Y])
+            GlyphOutlineCmd::CubicTo(
+                [b.point1.X, -b.point1.Y],
+                [b.point2.X, -b.point2.Y],
+                [b.point3.X, -b.point3.Y],
+            )
         }));
     }
     fn EndFigure(&self, _: windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END) {

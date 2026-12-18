@@ -38,7 +38,12 @@ pub fn page_frame(page_sizes: &[Size]) -> Vec<PageFrame> {
         .iter()
         .enumerate()
         .map(|(index, size)| {
-            let frame = Rect::new((content_width - size.width) * 0.5, y, size.width, size.height);
+            let frame = Rect::new(
+                (content_width - size.width) * 0.5,
+                y,
+                size.width,
+                size.height,
+            );
             y += size.height + LINE_SPACING_PT;
             PageFrame {
                 index,

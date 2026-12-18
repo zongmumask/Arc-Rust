@@ -17,7 +17,8 @@ use core_text::{
     font::CTFont,
     font_collection::CTFontCollectionRef,
     font_descriptor::{
-        CTFontDescriptor, kCTFontDefaultOrientation, kCTFontItalicTrait, kCTFontSlantTrait, kCTFontSymbolicTrait, kCTFontWeightTrait,
+        CTFontDescriptor, kCTFontDefaultOrientation, kCTFontItalicTrait, kCTFontSlantTrait,
+        kCTFontSymbolicTrait, kCTFontWeightTrait,
     },
     line::CTLine,
     string_attributes::kCTFontAttributeName,
@@ -45,11 +46,7 @@ use smallvec::SmallVec;
 use std::{borrow::Cow, char, convert::TryFrom, sync::Arc};
 
 #[cfg(target_os = "macos")]
-use {
-    core_foundation::base::CFType,
-    gpui::Hsla,
-    std::sync::OnceLock,
-};
+use {core_foundation::base::CFType, gpui::Hsla, std::sync::OnceLock};
 
 use crate::open_type::apply_features_and_fallbacks;
 
@@ -113,7 +110,11 @@ impl Default for AppleTextSystem {
 impl PlatformTextSystem for AppleTextSystem {
     // quiet.md: outlines for the board's CPU renderer (synthetic italics
     // sheared like their raster).
-    fn glyph_outline(&self, font_id: FontId, glyph_id: GlyphId) -> Option<Vec<gpui::GlyphOutlineCmd>> {
+    fn glyph_outline(
+        &self,
+        font_id: FontId,
+        glyph_id: GlyphId,
+    ) -> Option<Vec<gpui::GlyphOutlineCmd>> {
         use font_kit::{hinting::HintingOptions, outline::OutlineSink};
         use gpui::GlyphOutlineCmd as C;
         use pathfinder_geometry::line_segment::LineSegment2F;
@@ -146,9 +147,14 @@ impl PlatformTextSystem for AppleTextSystem {
         }
         let state = self.0.read();
         let font = state.fonts.get(font_id.0)?;
-        let skew = if state.oblique.contains(&font_id) { OBLIQUE_SKEW } else { 0. };
+        let skew = if state.oblique.contains(&font_id) {
+            OBLIQUE_SKEW
+        } else {
+            0.
+        };
         let mut sink = Sink(vec![], skew);
-        font.outline(glyph_id.0, HintingOptions::None, &mut sink).ok()?;
+        font.outline(glyph_id.0, HintingOptions::None, &mut sink)
+            .ok()?;
         Some(sink.0)
     }
 
@@ -225,7 +231,9 @@ impl PlatformTextSystem for AppleTextSystem {
             )?;
 
             let mut font_id = candidates[ix];
-            if font.style != FontStyle::Normal && candidate_properties[ix].style == FontkitStyle::Normal {
+            if font.style != FontStyle::Normal
+                && candidate_properties[ix].style == FontkitStyle::Normal
+            {
                 font_id = lock.oblique_twin(font_id);
             }
             lock.font_selections.insert(font.clone(), font_id);
@@ -384,8 +392,17 @@ impl AppleTextSystemState {
             // quiet.md: font.properties() unwraps four trait numbers. iOS leaves
             // some out (Helvetica, Arial), so they are read with defaults
             // (font_properties) instead of skipping the face.
-            if font.native_font().all_traits().get(unsafe { kCTFontSymbolicTrait }).downcast::<CFNumber>().is_none() {
-                log::warn!("font {:?} has no symbolic traits; reading defaults", font.full_name());
+            if font
+                .native_font()
+                .all_traits()
+                .get(unsafe { kCTFontSymbolicTrait })
+                .downcast::<CFNumber>()
+                .is_none()
+            {
+                log::warn!(
+                    "font {:?} has no symbolic traits; reading defaults",
+                    font.full_name()
+                );
             }
 
             let Some(postscript_name) = font.postscript_name() else {
@@ -440,7 +457,10 @@ impl AppleTextSystemState {
         if let Some(font_id) = self
             .font_ids_by_postscript_name
             .get(&postscript_name)
-            .and_then(|ids| ids.iter().find(|id| self.fonts[id.0].glyph_count() == glyph_count))
+            .and_then(|ids| {
+                ids.iter()
+                    .find(|id| self.fonts[id.0].glyph_count() == glyph_count)
+            })
         {
             *font_id
         } else {
@@ -476,7 +496,8 @@ impl AppleTextSystemState {
     fn is_italic(&self, font_id: FontId) -> bool {
         // quiet.md: font_properties, not font-kit's properties(): iOS leaves the
         // slant number out of some fallback faces' traits and properties() unwraps it.
-        self.oblique.contains(&font_id) || font_properties(&self.fonts[font_id.0]).style != FontkitStyle::Normal
+        self.oblique.contains(&font_id)
+            || font_properties(&self.fonts[font_id.0]).style != FontkitStyle::Normal
     }
 
     fn is_emoji(&self, font_id: FontId) -> bool {
@@ -496,21 +517,31 @@ impl AppleTextSystemState {
         let rect = self.fonts[params.font_id.0]
             .native_font()
             .clone_with_font_size(f32::from(params.font_size) as CGFloat)
-            .get_bounding_rects_for_glyphs(kCTFontDefaultOrientation, &[params.glyph_id.0 as CGGlyph]);
+            .get_bounding_rects_for_glyphs(
+                kCTFontDefaultOrientation,
+                &[params.glyph_id.0 as CGGlyph],
+            );
         // A sheared glyph reaches further right at the top, left below the baseline.
         let mut rect = rect;
         if self.oblique.contains(&params.font_id) {
             let k = OBLIQUE_SKEW as CGFloat;
-            let (x0, x1) = (rect.origin.x + k * rect.origin.y, rect.origin.x + rect.size.width + k * (rect.origin.y + rect.size.height));
+            let (x0, x1) = (
+                rect.origin.x + k * rect.origin.y,
+                rect.origin.x + rect.size.width + k * (rect.origin.y + rect.size.height),
+            );
             rect.origin.x = x0;
             rect.size.width = x1 - x0;
         }
         // Flip to "origin is top left", as font-kit does.
         let rect = RectF::new(
-            Vector2F::new(rect.origin.x as f32, -(rect.origin.y + rect.size.height) as f32),
+            Vector2F::new(
+                rect.origin.x as f32,
+                -(rect.origin.y + rect.size.height) as f32,
+            ),
             Vector2F::new(rect.size.width as f32, rect.size.height as f32),
         );
-        let bounds: Bounds<DevicePixels> = bounds_from_rect_i((rect * params.scale_factor).round_out().to_i32());
+        let bounds: Bounds<DevicePixels> =
+            bounds_from_rect_i((rect * params.scale_factor).round_out().to_i32());
 
         // Expand the bounds by 1 pixel on each side to give CG room for anti-aliasing.
         Ok(bounds.dilate(DevicePixels(1)))
@@ -592,7 +623,14 @@ impl AppleTextSystemState {
             }
             cx.set_gray_fill_color(0.0, 1.0);
             if self.oblique.contains(&params.font_id) {
-                cx.concat_ctm(core_graphics::geometry::CGAffineTransform::new(1., 0., OBLIQUE_SKEW as CGFloat, 1., 0., 0.));
+                cx.concat_ctm(core_graphics::geometry::CGAffineTransform::new(
+                    1.,
+                    0.,
+                    OBLIQUE_SKEW as CGFloat,
+                    1.,
+                    0.,
+                    0.,
+                ));
             }
             self.fonts[params.font_id.0]
                 .native_font()
@@ -828,8 +866,14 @@ fn fontkit_weight(value: FontWeight) -> FontkitWeight {
 fn font_properties(font: &FontKitFont) -> font_kit::properties::Properties {
     let ct = font.native_font();
     let traits = ct.all_traits();
-    let number = |key| traits.find(key).and_then(|v| v.downcast::<CFNumber>()).and_then(|n| n.to_f64());
-    let italic = ct.symbolic_traits() & kCTFontItalicTrait != 0 || number(unsafe { kCTFontSlantTrait }).is_some_and(|s| s.abs() > 0.01);
+    let number = |key| {
+        traits
+            .find(key)
+            .and_then(|v| v.downcast::<CFNumber>())
+            .and_then(|n| n.to_f64())
+    };
+    let italic = ct.symbolic_traits() & kCTFontItalicTrait != 0
+        || number(unsafe { kCTFontSlantTrait }).is_some_and(|s| s.abs() > 0.01);
     // Core Text weights at the CSS hundreds, as font-kit maps them.
     const W: [f64; 9] = [-0.7, -0.5, -0.23, 0.0, 0.2, 0.3, 0.4, 0.6, 0.8];
     let w = number(unsafe { kCTFontWeightTrait }).unwrap_or(0.0);
@@ -839,7 +883,11 @@ fn font_properties(font: &FontKitFont) -> font_kit::properties::Properties {
         None => 900.0,
     };
     font_kit::properties::Properties {
-        style: if italic { FontkitStyle::Italic } else { FontkitStyle::Normal },
+        style: if italic {
+            FontkitStyle::Italic
+        } else {
+            FontkitStyle::Normal
+        },
         weight: FontkitWeight(weight as f32),
         stretch: Default::default(),
     }

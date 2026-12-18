@@ -125,7 +125,6 @@ impl Destination {
     }
 }
 
-
 /// Convert a handle-based outline tree into an owned, `Send` snapshot.
 pub fn outline_snapshot(nodes: &[Bookmark]) -> Vec<crate::OutlineNode> {
     nodes

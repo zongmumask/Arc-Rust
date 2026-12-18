@@ -41,12 +41,7 @@ impl Viewport {
         let top = raw.origin.y.max(0.0);
         let raw_bottom = raw.origin.y + raw.size.height;
         let bottom = raw_bottom.min(content_height);
-        Rect::new(
-            raw.origin.x,
-            top,
-            raw.size.width,
-            (bottom - top).max(0.0),
-        )
+        Rect::new(raw.origin.x, top, raw.size.width, (bottom - top).max(0.0))
     }
 
     pub fn is_in_prefetch(&self, rect: Rect) -> bool {
@@ -227,4 +222,3 @@ fn intersect(a: Rect, b: Rect) -> Option<Rect> {
         Some(Rect::new(min_x, min_y, max_x - min_x, max_y - min_y))
     }
 }
-

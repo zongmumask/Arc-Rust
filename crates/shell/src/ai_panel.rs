@@ -3,15 +3,15 @@
 //! 7 layout bands, six suggested actions, cumulative streaming, read-only
 //! tools, dual-cap history, per-document switching.
 
-use std::sync::Arc;
 use futures::StreamExt;
+use std::sync::Arc;
 
+use crate::style::small_shadow;
 use arc_pdf_ai::models::{
-    AIProviderType, AIResponseType, AIMessage, AIMessageRole, Language, PDFContext,
+    AIMessage, AIMessageRole, AIProviderType, AIResponseType, Language, PDFContext,
 };
 use arc_pdf_ai::prompt::{self, PromptTemplate};
 use arc_pdf_ai::{history::HistoryManager, provider, service};
-use crate::style::small_shadow;
 use gpui::prelude::*;
 use gpui::*;
 
@@ -64,7 +64,6 @@ pub struct AiPanel {
     tools: Option<Arc<dyn AiHost>>,
 }
 
-
 /// Snapshot host built from PdfWindow state; avoids holding GPUI entities
 /// across threads. Document text tools are served through the async service.
 pub struct AiHostSnapshot {
@@ -78,13 +77,24 @@ pub struct AiHostSnapshot {
 }
 
 impl AiHost for AiHostSnapshot {
-    fn document_title(&self) -> String { self.title.clone() }
-    fn page_count(&self) -> usize { self.page_count }
-    fn current_page(&self) -> usize { self.current_page }
-    fn selected_text(&self) -> Option<String> { self.selected_text.clone() }
+    fn document_title(&self) -> String {
+        self.title.clone()
+    }
+    fn page_count(&self) -> usize {
+        self.page_count
+    }
+    fn current_page(&self) -> usize {
+        self.current_page
+    }
+    fn selected_text(&self) -> Option<String> {
+        self.selected_text.clone()
+    }
     fn page_text(&self, page: usize, max_chars: usize) -> Result<String, String> {
         let texts = self.page_texts.read().map_err(|e| e.to_string())?;
-        let text = texts.get(page.saturating_sub(1)).cloned().unwrap_or_default();
+        let text = texts
+            .get(page.saturating_sub(1))
+            .cloned()
+            .unwrap_or_default();
         if text.len() > max_chars {
             Ok(format!("{}…[truncated]", &text[..max_chars]))
         } else {
@@ -100,13 +110,21 @@ impl AiHost for AiHostSnapshot {
                 let start = pos.saturating_sub(40);
                 let end = (pos + query.len() + 40).min(text.len());
                 out.push(format!("Page {}: …{}…", index + 1, &text[start..end]));
-                if out.len() >= 10 { break; }
+                if out.len() >= 10 {
+                    break;
+                }
             }
         }
-        Ok(if out.is_empty() { "No matches found.".into() } else { out.join("\n") })
+        Ok(if out.is_empty() {
+            "No matches found.".into()
+        } else {
+            out.join("\n")
+        })
     }
     fn list_annotations(&self, page: usize) -> Result<String, String> {
-        Ok(format!("[Annotations on page {page} are not exposed to the AI tool loop in this build.]"))
+        Ok(format!(
+            "[Annotations on page {page} are not exposed to the AI tool loop in this build.]"
+        ))
     }
     fn get_bookmarks(&self) -> Result<String, String> {
         Ok("[Bookmarks are not exposed to the AI tool loop in this build.]".into())
@@ -114,8 +132,15 @@ impl AiHost for AiHostSnapshot {
     fn navigate(&self, page: usize) -> Result<(), String> {
         Err(format!("NAVIGATE:{page}"))
     }
-    fn process_document(&self, action: &str, range: &str, _language: Option<&str>) -> Result<String, String> {
-        Ok(format!("[{action} over {range} requires document text extraction.]"))
+    fn process_document(
+        &self,
+        action: &str,
+        range: &str,
+        _language: Option<&str>,
+    ) -> Result<String, String> {
+        Ok(format!(
+            "[{action} over {range} requires document text extraction.]"
+        ))
     }
 }
 
@@ -142,7 +167,12 @@ pub trait AiHost: Send + Sync {
         let _ = (page, scale);
         Err("render_page unavailable".into())
     }
-    fn process_document(&self, action: &str, range: &str, language: Option<&str>) -> Result<String, String>;
+    fn process_document(
+        &self,
+        action: &str,
+        range: &str,
+        language: Option<&str>,
+    ) -> Result<String, String>;
 }
 
 impl AiPanel {
@@ -206,7 +236,11 @@ impl AiPanel {
             .map(|m| {
                 let id = self.next_id;
                 self.next_id += 1;
-                ChatEntry { id, message: m.clone(), error: None }
+                ChatEntry {
+                    id,
+                    message: m.clone(),
+                    error: None,
+                }
             })
             .collect();
     }
@@ -233,7 +267,11 @@ impl AiPanel {
                 selected_text: host.selected_text(),
                 page_number: Some(host.current_page()),
                 document_title: Some(host.document_title()),
-                context_string: if surrounding.is_empty() { None } else { Some(surrounding) },
+                context_string: if surrounding.is_empty() {
+                    None
+                } else {
+                    Some(surrounding)
+                },
             };
         }
     }
@@ -285,12 +323,19 @@ impl AiPanel {
             self.response_language,
             None,
         );
-        let mut messages =
-            service::build_request_messages(&system, &self.history.messages, None, Some(&self.context));
+        let mut messages = service::build_request_messages(
+            &system,
+            &self.history.messages,
+            None,
+            Some(&self.context),
+        );
         messages.push(AIMessage::new(AIMessageRole::User, text.clone()));
 
         // Push the user bubble and a pending assistant bubble.
-        self.history.append(AIMessage::new(AIMessageRole::User, text), &self.history_store);
+        self.history.append(
+            AIMessage::new(AIMessageRole::User, text),
+            &self.history_store,
+        );
         let id = self.next_id;
         self.next_id += 1;
         self.entries.push(ChatEntry {
@@ -352,27 +397,85 @@ impl AiPanel {
 
     /// Execute tool calls from a response against the read-only registry.
     fn execute_tools(&self, calls: &serde_json::Value) -> Vec<(String, serde_json::Value)> {
-        let Some(host) = self.tools.clone() else { return Vec::new(); };
-        let Some(array) = calls.as_array() else { return Vec::new(); };
+        let Some(host) = self.tools.clone() else {
+            return Vec::new();
+        };
+        let Some(array) = calls.as_array() else {
+            return Vec::new();
+        };
         let ctx = arc_pdf_ai::tools::ToolContext {
             title: host.document_title(),
             page_count: host.page_count(),
             file_path: String::new(),
             supports_vision: self.selected_provider.supports_vision(),
-            page_text: { let h = host.clone(); Box::new(move |p, m| h.page_text(p, m).map_err(arc_pdf_ai::AIError::ToolExecutionFailed)) },
-            search: { let h = host.clone(); Box::new(move |q| h.search(q).map_err(arc_pdf_ai::AIError::ToolExecutionFailed)) },
-            list_annotations: { let h = host.clone(); Box::new(move |p| h.list_annotations(p).map_err(arc_pdf_ai::AIError::ToolExecutionFailed)) },
-            get_bookmarks: { let h = host.clone(); Box::new(move || h.get_bookmarks().map_err(arc_pdf_ai::AIError::ToolExecutionFailed)) },
-            navigate: { let h = host.clone(); Box::new(move |p| match h.navigate(p) { Ok(()) => Ok(()), Err(e) if e.starts_with("NAVIGATE:") => { Ok(()) }, Err(e) => Err(arc_pdf_ai::AIError::ToolExecutionFailed(e)) }) },
-            render_page: { let h = host.clone(); Box::new(move |p, s| h.render_page(p, s).map_err(arc_pdf_ai::AIError::ToolExecutionFailed)) },
-            process_document: { let h = host.clone(); Box::new(move |a, r, l| h.process_document(a, r, l).map_err(arc_pdf_ai::AIError::ToolExecutionFailed)) },
+            page_text: {
+                let h = host.clone();
+                Box::new(move |p, m| {
+                    h.page_text(p, m)
+                        .map_err(arc_pdf_ai::AIError::ToolExecutionFailed)
+                })
+            },
+            search: {
+                let h = host.clone();
+                Box::new(move |q| {
+                    h.search(q)
+                        .map_err(arc_pdf_ai::AIError::ToolExecutionFailed)
+                })
+            },
+            list_annotations: {
+                let h = host.clone();
+                Box::new(move |p| {
+                    h.list_annotations(p)
+                        .map_err(arc_pdf_ai::AIError::ToolExecutionFailed)
+                })
+            },
+            get_bookmarks: {
+                let h = host.clone();
+                Box::new(move || {
+                    h.get_bookmarks()
+                        .map_err(arc_pdf_ai::AIError::ToolExecutionFailed)
+                })
+            },
+            navigate: {
+                let h = host.clone();
+                Box::new(move |p| match h.navigate(p) {
+                    Ok(()) => Ok(()),
+                    Err(e) if e.starts_with("NAVIGATE:") => Ok(()),
+                    Err(e) => Err(arc_pdf_ai::AIError::ToolExecutionFailed(e)),
+                })
+            },
+            render_page: {
+                let h = host.clone();
+                Box::new(move |p, s| {
+                    h.render_page(p, s)
+                        .map_err(arc_pdf_ai::AIError::ToolExecutionFailed)
+                })
+            },
+            process_document: {
+                let h = host.clone();
+                Box::new(move |a, r, l| {
+                    h.process_document(a, r, l)
+                        .map_err(arc_pdf_ai::AIError::ToolExecutionFailed)
+                })
+            },
         };
         let registry = arc_pdf_ai::tools::read_only_tools();
         let mut results = Vec::new();
         for call in array {
-            let id = call.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let name = call.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let args = call.get("arguments").cloned().unwrap_or(serde_json::json!({}));
+            let id = call
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let name = call
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let args = call
+                .get("arguments")
+                .cloned()
+                .unwrap_or(serde_json::json!({}));
             if let Some(tool) = registry.iter().find(|t| t.definition().name == name) {
                 // Synchronous execution against the snapshot host; async tools
                 // are served through prefetched context.
@@ -402,11 +505,15 @@ impl AiPanel {
                 if let Some(calls) = &response.tool_calls {
                     let tool_results = self.execute_tools(calls);
                     if !tool_results.is_empty() {
-                        let mut assistant = AIMessage::new(AIMessageRole::Assistant, response.content);
+                        let mut assistant =
+                            AIMessage::new(AIMessageRole::Assistant, response.content);
                         assistant.tool_calls = Some(calls.clone());
                         messages.push(assistant);
                         for (id, content) in tool_results {
-                            let mut tool_message = AIMessage::new(AIMessageRole::Tool, content.as_str().unwrap_or("").to_string());
+                            let mut tool_message = AIMessage::new(
+                                AIMessageRole::Tool,
+                                content.as_str().unwrap_or("").to_string(),
+                            );
                             tool_message.tool_call_id = Some(id);
                             messages.push(tool_message);
                         }
@@ -417,7 +524,8 @@ impl AiPanel {
                         return;
                     }
                 }
-                let mut assistant = AIMessage::new(AIMessageRole::Assistant, response.content.clone());
+                let mut assistant =
+                    AIMessage::new(AIMessageRole::Assistant, response.content.clone());
                 assistant.content_type = Some(response_type);
                 self.history.append(assistant.clone(), &self.history_store);
                 if let Some(id) = self.streaming_entry_id {
@@ -432,7 +540,8 @@ impl AiPanel {
             Err(error) => {
                 // Failure rollback: remove the last history entry and bubble.
                 self.history.remove_last(&self.history_store);
-                self.entries.retain(|e| Some(e.id) != self.streaming_entry_id);
+                self.entries
+                    .retain(|e| Some(e.id) != self.streaming_entry_id);
                 self.push_error(&error.to_string(), cx);
             }
         }
@@ -495,7 +604,10 @@ fn parse_language(name: &str) -> Option<Language> {
     if name == "auto" || name.is_empty() {
         return None;
     }
-    Language::ALL.iter().copied().find(|l| l.language_code() == name)
+    Language::ALL
+        .iter()
+        .copied()
+        .find(|l| l.language_code() == name)
 }
 
 mod dirs {
@@ -510,7 +622,6 @@ mod dirs {
         PathBuf::from(".")
     }
 }
-
 
 impl AiPanel {
     fn render_suggested_actions(
@@ -557,18 +668,29 @@ impl AiPanel {
     }
 
     fn open_model_menu(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.menu_open = if self.menu_open == Some(PopupMenu::Model) { None } else { Some(PopupMenu::Model) };
+        self.menu_open = if self.menu_open == Some(PopupMenu::Model) {
+            None
+        } else {
+            Some(PopupMenu::Model)
+        };
         cx.notify();
     }
 
     fn open_language_menu(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.menu_open = if self.menu_open == Some(PopupMenu::Language) { None } else { Some(PopupMenu::Language) };
+        self.menu_open = if self.menu_open == Some(PopupMenu::Language) {
+            None
+        } else {
+            Some(PopupMenu::Language)
+        };
         cx.notify();
     }
 
     fn select_model(&mut self, model: String, cx: &mut Context<Self>) {
         let mut settings = crate::settings::ai_settings();
-        settings.models.insert(provider_name(self.selected_provider).to_string(), model.clone());
+        settings.models.insert(
+            provider_name(self.selected_provider).to_string(),
+            model.clone(),
+        );
         crate::settings::set_ai_settings(settings);
         self.selected_model = model;
         self.menu_open = None;
@@ -577,7 +699,9 @@ impl AiPanel {
 
     fn select_language(&mut self, language: Option<Language>, cx: &mut Context<Self>) {
         let mut settings = crate::settings::ai_settings();
-        settings.response_language = language.map(|l| l.language_code().to_string()).unwrap_or_else(|| "auto".into());
+        settings.response_language = language
+            .map(|l| l.language_code().to_string())
+            .unwrap_or_else(|| "auto".into());
         crate::settings::set_ai_settings(settings);
         self.response_language = language;
         self.menu_open = None;
@@ -592,11 +716,31 @@ impl Render for AiPanel {
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         );
         let bg = if dark { rgb(0x1E1E1E) } else { rgb(0xF7F7F7) };
-        let surface: Hsla = if dark { rgb(0x2A2A2A).into() } else { rgb(0xFFFFFF).into() };
-        let fg: Hsla = if dark { rgb(0xE7E7E7).into() } else { rgb(0x1D1D1F).into() };
-        let muted: Hsla = if dark { rgb(0x98989D).into() } else { rgb(0x6E6E73).into() };
-        let border: Hsla = if dark { rgb(0x3A3A3A).into() } else { rgb(0xD6D6D8).into() };
-        let accent: Hsla = if dark { rgb(0x0A84FF).into() } else { rgb(0x007AFF).into() };
+        let surface: Hsla = if dark {
+            rgb(0x2A2A2A).into()
+        } else {
+            rgb(0xFFFFFF).into()
+        };
+        let fg: Hsla = if dark {
+            rgb(0xE7E7E7).into()
+        } else {
+            rgb(0x1D1D1F).into()
+        };
+        let muted: Hsla = if dark {
+            rgb(0x98989D).into()
+        } else {
+            rgb(0x6E6E73).into()
+        };
+        let border: Hsla = if dark {
+            rgb(0x3A3A3A).into()
+        } else {
+            rgb(0xD6D6D8).into()
+        };
+        let accent: Hsla = if dark {
+            rgb(0x0A84FF).into()
+        } else {
+            rgb(0x007AFF).into()
+        };
 
         let entries = self.entries.clone();
         let streaming_id = self.streaming_entry_id;
@@ -629,12 +773,7 @@ impl Render for AiPanel {
                             .rounded(px(6.))
                             .cursor_pointer()
                             .hover(|s| s.bg(hsla(0., 0., 0.5, 0.1)))
-                            .child(
-                                svg()
-                                    .data(DELETE_SVG)
-                                    .size(px(14.))
-                                    .text_color(fg),
-                            )
+                            .child(svg().data(DELETE_SVG).size(px(14.)).text_color(fg))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_clear_confirm = true;
                                 cx.notify();
@@ -644,17 +783,45 @@ impl Render for AiPanel {
             // Clear-history confirmation sheet (AIChatPanelController.swift:115-128).
             .when(self.show_clear_confirm, |this| {
                 this.child(
-                    div().mx(px(12.)).mb(px(4.)).p(px(8.)).rounded(px(8.))
-                        .bg(surface).border_1().border_color(border)
-                        .flex().items_center().gap(px(8.))
-                        .child(div().text_xs().text_color(fg).child("Clear this conversation?"))
+                    div()
+                        .mx(px(12.))
+                        .mb(px(4.))
+                        .p(px(8.))
+                        .rounded(px(8.))
+                        .bg(surface)
+                        .border_1()
+                        .border_color(border)
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(fg)
+                                .child("Clear this conversation?"),
+                        )
                         .child(div().flex_1())
-                        .child(div().id("ai-clear-cancel").text_xs().text_color(muted).cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| { this.show_clear_confirm = false; cx.notify(); }))
-                            .child("Cancel"))
-                        .child(div().id("ai-clear-confirm").text_xs().text_color(hsla(0., 0.8, 0.5, 1.)).cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| this.clear_history(cx)))
-                            .child("Clear")),
+                        .child(
+                            div()
+                                .id("ai-clear-cancel")
+                                .text_xs()
+                                .text_color(muted)
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_clear_confirm = false;
+                                    cx.notify();
+                                }))
+                                .child("Cancel"),
+                        )
+                        .child(
+                            div()
+                                .id("ai-clear-confirm")
+                                .text_xs()
+                                .text_color(hsla(0., 0.8, 0.5, 1.))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| this.clear_history(cx)))
+                                .child("Clear"),
+                        ),
                 )
             })
             // 2. Message list (scrollable).
@@ -672,20 +839,46 @@ impl Render for AiPanel {
                     .gap(px(16.))
                     .children(entries.into_iter().map(|entry| {
                         let is_streaming = streaming_id == Some(entry.id);
-                        let copy_text = if is_streaming { accumulated.clone() } else { entry.message.display().to_string() };
-                        let bubble = render_message(entry.clone(), is_streaming, if is_streaming { &accumulated } else { "" }, dark, surface, fg, muted, border);
+                        let copy_text = if is_streaming {
+                            accumulated.clone()
+                        } else {
+                            entry.message.display().to_string()
+                        };
+                        let bubble = render_message(
+                            entry.clone(),
+                            is_streaming,
+                            if is_streaming { &accumulated } else { "" },
+                            dark,
+                            surface,
+                            fg,
+                            muted,
+                            border,
+                        );
                         // Message actions row: copy on all (macOS chat-bridge.js:423-462).
                         div()
-                            .w_full().flex().flex_col().gap(px(2.))
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
                             .child(bubble)
                             .child(
-                                div().flex().gap(px(8.)).px(px(4.))
+                                div()
+                                    .flex()
+                                    .gap(px(8.))
+                                    .px(px(4.))
                                     .child(
-                                        div().id(SharedString::from(format!("ai-copy-{}", entry.id)))
-                                            .text_size(px(10.)).text_color(muted).cursor_pointer()
+                                        div()
+                                            .id(SharedString::from(format!("ai-copy-{}", entry.id)))
+                                            .text_size(px(10.))
+                                            .text_color(muted)
+                                            .cursor_pointer()
                                             .hover(|s| s.text_color(fg))
                                             .on_click(cx.listener(move |_, _, _, cx| {
-                                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_text.clone()));
+                                                cx.write_to_clipboard(
+                                                    gpui::ClipboardItem::new_string(
+                                                        copy_text.clone(),
+                                                    ),
+                                                );
                                             }))
                                             .child("Copy"),
                                     )
@@ -694,8 +887,14 @@ impl Render for AiPanel {
                                     .when(entry.message.role == AIMessageRole::Assistant, |d| {
                                         let speak_text = entry.message.display().to_string();
                                         d.child(
-                                            div().id(SharedString::from(format!("ai-speak-{}", entry.id)))
-                                                .text_size(px(10.)).text_color(muted).cursor_pointer()
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "ai-speak-{}",
+                                                    entry.id
+                                                )))
+                                                .text_size(px(10.))
+                                                .text_color(muted)
+                                                .cursor_pointer()
                                                 .hover(|s| s.text_color(fg))
                                                 .on_click(cx.listener(move |_, _, _, _| {
                                                     crate::platform::native_speak(&speak_text, 1.0);
@@ -719,16 +918,35 @@ impl Render for AiPanel {
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(div().text_xs().text_color(muted).child("Insert generated outline?"))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .child("Insert generated outline?"),
+                        )
                         .child(div().flex_1())
                         .child(
-                            div().id("ai-outline-cancel").text_xs().text_color(muted).cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| { this.outline_bar = None; cx.notify(); }))
+                            div()
+                                .id("ai-outline-cancel")
+                                .text_xs()
+                                .text_color(muted)
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.outline_bar = None;
+                                    cx.notify();
+                                }))
                                 .child("Cancel"),
                         )
                         .child(
-                            div().id("ai-outline-insert").px(px(8.)).py(px(4.)).rounded(px(6.))
-                                .bg(accent).text_color(hsla(0., 0., 1., 1.)).text_xs().cursor_pointer()
+                            div()
+                                .id("ai-outline-insert")
+                                .px(px(8.))
+                                .py(px(4.))
+                                .rounded(px(6.))
+                                .bg(accent)
+                                .text_color(hsla(0., 0., 1., 1.))
+                                .text_xs()
+                                .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if let Some(markdown) = this.outline_bar.take() {
                                         cx.emit(AiPanelEvent::InsertOutline { markdown });
@@ -750,66 +968,104 @@ impl Render for AiPanel {
                     .bg(surface)
                     .p(px(8.))
                     .child(
-                        div()
-                            .w_full()
-                            .min_h(px(28.))
-                            .max_h(px(60.))
-                            .child(
-                                div()
-                                    .id("ai-input")
-                                    .w_full()
-                                    .min_h(px(20.))
-                                    .text_size(px(13.))
-                                    .text_color(fg)
-                                    .child(if self.input.is_empty() { SharedString::from("Ask about this document…") } else { SharedString::from(self.input.clone()) })
-                                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                                        if event.keystroke.key == "enter" && !event.keystroke.modifiers.shift {
-                                            this.request(cx);
-                                            cx.stop_propagation();
-                                        } else {
-                                            let key = &event.keystroke.key;
-                                            if key == "backspace" {
-                                                this.input.pop();
-                                            } else if let Some(ch) = &event.keystroke.key_char {
-                                                this.input.push_str(ch);
-                                            }
-                                            cx.notify();
+                        div().w_full().min_h(px(28.)).max_h(px(60.)).child(
+                            div()
+                                .id("ai-input")
+                                .w_full()
+                                .min_h(px(20.))
+                                .text_size(px(13.))
+                                .text_color(fg)
+                                .child(if self.input.is_empty() {
+                                    SharedString::from("Ask about this document…")
+                                } else {
+                                    SharedString::from(self.input.clone())
+                                })
+                                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                                    if event.keystroke.key == "enter"
+                                        && !event.keystroke.modifiers.shift
+                                    {
+                                        this.request(cx);
+                                        cx.stop_propagation();
+                                    } else {
+                                        let key = &event.keystroke.key;
+                                        if key == "backspace" {
+                                            this.input.pop();
+                                        } else if let Some(ch) = &event.keystroke.key_char {
+                                            this.input.push_str(ch);
                                         }
-                                    })),
-                            ),
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
                     )
                     .mt(px(6.))
                     .flex()
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        div().id("ai-model-button").text_xs().text_color(fg).cursor_pointer()
-                            .on_click(cx.listener(|this, _, window, cx| this.open_model_menu(window, cx)))
+                        div()
+                            .id("ai-model-button")
+                            .text_xs()
+                            .text_color(fg)
+                            .cursor_pointer()
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_model_menu(window, cx)),
+                            )
                             .child(SharedString::from(self.selected_model.clone())),
                     )
                     .child(
-                        div().id("ai-language-button").text_xs().text_color(muted).cursor_pointer()
-                            .on_click(cx.listener(|this, _, window, cx| this.open_language_menu(window, cx)))
+                        div()
+                            .id("ai-language-button")
+                            .text_xs()
+                            .text_color(muted)
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_language_menu(window, cx)
+                            }))
                             .child(SharedString::from(
-                                self.response_language.map(|l| l.display_name()).unwrap_or("Auto").to_string(),
+                                self.response_language
+                                    .map(|l| l.display_name())
+                                    .unwrap_or("Auto")
+                                    .to_string(),
                             )),
                     )
                     .child(div().flex_1())
                     .when(self.is_streaming, |this| {
                         this.child(
-                            div().id("ai-cancel-button").w(px(60.)).h(px(28.)).rounded(px(6.))
-                                .flex().items_center().justify_center()
-                                .bg(hsla(0., 0., 0., 0.55)).text_color(hsla(0., 0., 1., 1.)).text_xs().cursor_pointer()
+                            div()
+                                .id("ai-cancel-button")
+                                .w(px(60.))
+                                .h(px(28.))
+                                .rounded(px(6.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(hsla(0., 0., 0., 0.55))
+                                .text_color(hsla(0., 0., 1., 1.))
+                                .text_xs()
+                                .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
                                 .child("Stop"),
                         )
                     })
                     .when(!self.is_streaming, |this| {
                         this.child(
-                            div().id("ai-send-button").w(px(80.)).h(px(28.)).rounded(px(6.))
-                                .flex().items_center().justify_center()
-                                .bg(if self.input.trim().is_empty() { hsla(0., 0., 0.5, 0.2) } else { accent })
-                                .text_color(hsla(0., 0., 1., 1.)).text_xs().cursor_pointer()
+                            div()
+                                .id("ai-send-button")
+                                .w(px(80.))
+                                .h(px(28.))
+                                .rounded(px(6.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(if self.input.trim().is_empty() {
+                                    hsla(0., 0., 0.5, 0.2)
+                                } else {
+                                    accent
+                                })
+                                .text_color(hsla(0., 0., 1., 1.))
+                                .text_xs()
+                                .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| this.request(cx)))
                                 .child("Send  →"),
                         )
@@ -820,7 +1076,9 @@ impl Render for AiPanel {
                 let menu = self.menu_open.unwrap();
                 let items: Vec<SharedString> = match menu {
                     PopupMenu::Model => arc_pdf_ai::models::models_for(self.selected_provider)
-                        .into_iter().map(|m| m.display_name.into()).collect(),
+                        .into_iter()
+                        .map(|m| m.display_name.into())
+                        .collect(),
                     PopupMenu::Language => std::iter::once("Auto".into())
                         .chain(Language::ALL.iter().map(|l| l.display_name().into()))
                         .collect(),
@@ -850,18 +1108,21 @@ impl Render for AiPanel {
                                 .text_color(fg)
                                 .cursor_pointer()
                                 .hover(|s| s.bg(hsla(0., 0., 0.5, 0.08)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    match menu {
-                                        PopupMenu::Model => {
-                                            let models = arc_pdf_ai::models::models_for(this.selected_provider);
-                                            if let Some(model) = models.get(index) {
-                                                this.select_model(model.id.clone(), cx);
-                                            }
+                                .on_click(cx.listener(move |this, _, _, cx| match menu {
+                                    PopupMenu::Model => {
+                                        let models =
+                                            arc_pdf_ai::models::models_for(this.selected_provider);
+                                        if let Some(model) = models.get(index) {
+                                            this.select_model(model.id.clone(), cx);
                                         }
-                                        PopupMenu::Language => {
-                                            let language = if index == 0 { None } else { Language::ALL.get(index - 1).copied() };
-                                            this.select_language(language, cx);
-                                        }
+                                    }
+                                    PopupMenu::Language => {
+                                        let language = if index == 0 {
+                                            None
+                                        } else {
+                                            Language::ALL.get(index - 1).copied()
+                                        };
+                                        this.select_language(language, cx);
                                     }
                                 }))
                                 .child(label)
@@ -884,9 +1145,17 @@ fn render_message(
     border: Hsla,
 ) -> AnyElement {
     let is_user = entry.message.role == AIMessageRole::User;
-    let content = if streaming { accumulated } else { entry.message.display() };
+    let content = if streaming {
+        accumulated
+    } else {
+        entry.message.display()
+    };
     let bubble_bg = if is_user {
-        if dark { hsla(0.6, 0.9, 0.5, 0.28) } else { hsla(0.6, 0.9, 0.5, 0.16) }
+        if dark {
+            hsla(0.6, 0.9, 0.5, 0.28)
+        } else {
+            hsla(0.6, 0.9, 0.5, 0.16)
+        }
     } else {
         surface
     };
@@ -915,14 +1184,23 @@ fn render_message(
         )
         .when(!is_user && entry.error.is_none(), |d| {
             d.child(
-                div().mt(px(2.)).text_size(px(10.)).text_color(muted)
+                div()
+                    .mt(px(2.))
+                    .text_size(px(10.))
+                    .text_color(muted)
                     .child("Assistant"),
             )
         })
         .when_some(entry.error, |d, error| {
             d.child(
-                div().mt(px(4.)).max_w(px(400.)).p(px(8.)).rounded(px(8.))
-                    .bg(hsla(0., 0.8, 0.5, 0.12)).text_xs().text_color(hsla(0., 0.75, 0.45, 1.))
+                div()
+                    .mt(px(4.))
+                    .max_w(px(400.))
+                    .p(px(8.))
+                    .rounded(px(8.))
+                    .bg(hsla(0., 0.8, 0.5, 0.12))
+                    .text_xs()
+                    .text_color(hsla(0., 0.75, 0.45, 1.))
                     .child(error),
             )
         })
@@ -938,13 +1216,19 @@ fn render_markdown(text: &str, fg: Hsla) -> AnyElement {
     let mut code_lines: Vec<String> = Vec::new();
 
     let flush_code = |lines: &mut Vec<String>, elements: &mut Vec<AnyElement>| {
-        if lines.is_empty() { return; }
+        if lines.is_empty() {
+            return;
+        }
         elements.push(
             div()
-                .w_full().p(px(8.)).rounded(px(6.))
+                .w_full()
+                .p(px(8.))
+                .rounded(px(6.))
                 .bg(hsla(0., 0., 0.5, 0.08))
                 .font_family("Menlo")
-                .text_size(px(11.)).line_height(px(15.)).text_color(fg)
+                .text_size(px(11.))
+                .line_height(px(15.))
+                .text_color(fg)
                 .child(lines.join("\n"))
                 .into_any_element(),
         );
@@ -967,11 +1251,14 @@ fn render_markdown(text: &str, fg: Hsla) -> AnyElement {
             code_lines.push(raw.to_string());
             continue;
         }
-        if trimmed.is_empty() { continue; }
+        if trimmed.is_empty() {
+            continue;
+        }
 
         let is_heading = trimmed.starts_with('#');
         let is_bullet = trimmed.starts_with("- ") || trimmed.starts_with("* ");
-        let is_numbered = trimmed.chars().next().is_some_and(|c| c.is_ascii_digit()) && trimmed.contains(". ");
+        let is_numbered =
+            trimmed.chars().next().is_some_and(|c| c.is_ascii_digit()) && trimmed.contains(". ");
         let is_table = trimmed.starts_with('|') && trimmed.ends_with('|');
         // Skip markdown table separator rows.
         if is_table && trimmed.chars().filter(|c| *c == '-' || *c == '|').count() == trimmed.len() {
@@ -983,23 +1270,41 @@ fn render_markdown(text: &str, fg: Hsla) -> AnyElement {
         } else if is_bullet {
             trimmed.trim_start_matches("- ").trim_start_matches("* ")
         } else if is_numbered {
-            trimmed.split_once(". ").map(|(_, rest)| rest).unwrap_or(trimmed)
+            trimmed
+                .split_once(". ")
+                .map(|(_, rest)| rest)
+                .unwrap_or(trimmed)
         } else {
             trimmed
         };
 
-        let bullet = if is_bullet { "• " } else if is_numbered { "" } else { "" };
+        let bullet = if is_bullet { "• " } else { "" };
         let style = if is_heading {
-            div().text_size(px(14.)).line_height(px(19.)).font_weight(FontWeight::BOLD).text_color(fg)
+            div()
+                .text_size(px(14.))
+                .line_height(px(19.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(fg)
         } else if is_table {
-            div().text_size(px(11.)).line_height(px(16.)).font_family("Menlo").text_color(fg)
+            div()
+                .text_size(px(11.))
+                .line_height(px(16.))
+                .font_family("Menlo")
+                .text_color(fg)
         } else {
             div().text_size(px(12.)).line_height(px(17.)).text_color(fg)
         };
         elements.push(
-            style.child(SharedString::from(format!("{bullet}{body}"))).into_any_element(),
+            style
+                .child(SharedString::from(format!("{bullet}{body}")))
+                .into_any_element(),
         );
     }
     flush_code(&mut code_lines, &mut elements);
-    div().flex().flex_col().gap(px(2.)).children(elements).into_any_element()
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .children(elements)
+        .into_any_element()
 }

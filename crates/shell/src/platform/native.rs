@@ -20,7 +20,8 @@ pub fn native_close(window: &Window) {
     let view = appkit.ns_view.as_ptr() as *mut AnyObject;
     let ns_window: *mut AnyObject = unsafe { msg_send![view, window] };
     if !ns_window.is_null() {
-        let _: () = unsafe { msg_send![ns_window, performClose: std::ptr::null_mut::<AnyObject>()] };
+        let _: () =
+            unsafe { msg_send![ns_window, performClose: std::ptr::null_mut::<AnyObject>()] };
     }
 }
 

@@ -130,7 +130,10 @@ mod tests {
     #[test]
     fn bounds_unions_line_boxes() {
         let selection = TextSelection {
-            rects: vec![Rect::new(10.0, 20.0, 30.0, 5.0), Rect::new(12.0, 30.0, 20.0, 5.0)],
+            rects: vec![
+                Rect::new(10.0, 20.0, 30.0, 5.0),
+                Rect::new(12.0, 30.0, 20.0, 5.0),
+            ],
             ..Default::default()
         };
         assert_eq!(selection.bounds(), Some(Rect::new(10.0, 20.0, 30.0, 15.0)));

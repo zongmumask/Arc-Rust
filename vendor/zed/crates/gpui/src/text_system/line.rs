@@ -464,8 +464,17 @@ impl WrappedLine {
     /// sits against the right edge, as those scripts read. Only the default
     /// (left) alignment changes; single rows and `paint_rows` keep theirs.
     fn rtl_align(&self, align: TextAlign) -> TextAlign {
-        let rtl = || self.text.chars().find(|c| c.is_alphabetic()).is_some_and(super::line_layout::is_rtl);
-        if matches!(align, TextAlign::Left) && !self.wrap_boundaries.is_empty() && rtl() { TextAlign::Right } else { align }
+        let rtl = || {
+            self.text
+                .chars()
+                .find(|c| c.is_alphabetic())
+                .is_some_and(super::line_layout::is_rtl)
+        };
+        if matches!(align, TextAlign::Left) && !self.wrap_boundaries.is_empty() && rtl() {
+            TextAlign::Right
+        } else {
+            align
+        }
     }
 
     /// The length of the underlying, unwrapped layout, in utf-8 bytes.

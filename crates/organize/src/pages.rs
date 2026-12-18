@@ -62,12 +62,16 @@ pub fn rotate_page(document: &Document, index: usize) -> Result<(i32, i32)> {
     with_document_handle(document, |document| unsafe {
         let page = sys::FPDF_LoadPage(document, index as c_int);
         if page.is_null() {
-            return Err(EngineError::new(format!("load page {index} for rotation failed")));
+            return Err(EngineError::new(format!(
+                "load page {index} for rotation failed"
+            )));
         }
         let old = sys::FPDFPage_GetRotation(page);
         if old < 0 {
             sys::FPDF_ClosePage(page);
-            return Err(EngineError::new(format!("invalid rotation on page {index}")));
+            return Err(EngineError::new(format!(
+                "invalid rotation on page {index}"
+            )));
         }
         let next = (old + 1) % 4;
         sys::FPDFPage_SetRotation(page, next);
@@ -81,7 +85,9 @@ pub fn set_page_rotation(document: &Document, index: usize, rotation: i32) -> Re
     with_document_handle(document, |document| unsafe {
         let page = sys::FPDF_LoadPage(document, index as c_int);
         if page.is_null() {
-            return Err(EngineError::new(format!("load page {index} for rotation failed")));
+            return Err(EngineError::new(format!(
+                "load page {index} for rotation failed"
+            )));
         }
         sys::FPDFPage_SetRotation(page, rotation);
         sys::FPDF_ClosePage(page);
@@ -95,15 +101,16 @@ pub fn delete_page(document: &Document, index: usize) -> Result<Vec<u8>> {
     with_document_handle(document, |document| unsafe {
         let count = sys::FPDF_GetPageCount(document) as usize;
         if index >= count || count <= 1 {
-            return Err(EngineError::new("cannot delete page: invalid index or last page"));
+            return Err(EngineError::new(
+                "cannot delete page: invalid index or last page",
+            ));
         }
         let backup = sys::FPDF_CreateNewDocument();
         if backup.is_null() {
             return Err(EngineError::new("FPDF_CreateNewDocument failed"));
         }
-        let range = CString::new(format!("{}", index + 1)).map_err(|_| {
-            EngineError::new("page range contains a nul byte")
-        })?;
+        let range = CString::new(format!("{}", index + 1))
+            .map_err(|_| EngineError::new("page range contains a nul byte"))?;
         let imported = sys::FPDF_ImportPages(backup, document, range.as_ptr(), 0);
         let data = if imported != 0 {
             Some(save_to_bytes(backup)?)
@@ -129,12 +136,7 @@ pub fn insert_page(document: &Document, data: &[u8], index: usize) -> Result<()>
             return Err(EngineError::new("load page backup for undo failed"));
         }
         let range = CString::new("1").unwrap();
-        let ok = sys::FPDF_ImportPages(
-            document,
-            source,
-            range.as_ptr(),
-            index as c_int,
-        );
+        let ok = sys::FPDF_ImportPages(document, source, range.as_ptr(), index as c_int);
         sys::FPDF_CloseDocument(source);
         if ok == 0 {
             return Err(EngineError::new("FPDF_ImportPages failed for undo"));
@@ -177,12 +179,7 @@ pub fn reorder_pages(document: &Document, order: &[i32]) -> Result<()> {
 
 /// Insert one blank page of `width` x `height` PDF points at `index`.
 /// `index == page_count` appends, mirroring PDFium's insertion semantics.
-pub fn insert_blank_page(
-    document: &Document,
-    index: usize,
-    width: f32,
-    height: f32,
-) -> Result<()> {
+pub fn insert_blank_page(document: &Document, index: usize, width: f32, height: f32) -> Result<()> {
     with_document_handle(document, |document| unsafe {
         let count = sys::FPDF_GetPageCount(document) as usize;
         if index > count
@@ -195,12 +192,7 @@ pub fn insert_blank_page(
                 "cannot insert blank page: invalid index or page size",
             ));
         }
-        let page = sys::FPDFPage_New(
-            document,
-            index as c_int,
-            width as f64,
-            height as f64,
-        );
+        let page = sys::FPDFPage_New(document, index as c_int, width as f64, height as f64);
         if page.is_null() {
             return Err(EngineError::new("FPDFPage_New failed"));
         }
@@ -213,11 +205,7 @@ pub fn insert_blank_page(
 
 /// Import every page of the PDF at `path` into `document` at `index`.
 /// Returns the number of pages actually inserted.
-pub fn append_pages_from_path(
-    document: &Document,
-    path: &Path,
-    index: usize,
-) -> Result<usize> {
+pub fn append_pages_from_path(document: &Document, path: &Path, index: usize) -> Result<usize> {
     let bytes = std::fs::read(path)
         .map_err(|error| EngineError::new(format!("read PDF for append failed: {error}")))?;
     with_document_handle(document, |document| unsafe {
@@ -238,12 +226,7 @@ pub fn append_pages_from_path(
                 ));
             }
             // A null page range imports all pages from the source document.
-            let ok = sys::FPDF_ImportPages(
-                document,
-                source,
-                std::ptr::null(),
-                index as c_int,
-            );
+            let ok = sys::FPDF_ImportPages(document, source, std::ptr::null(), index as c_int);
             let after = sys::FPDF_GetPageCount(document) as usize;
             if ok == 0 || after != before + source_count {
                 // Best-effort rollback: leave the document as it was.
@@ -279,19 +262,14 @@ pub fn export_pages(document: &Document, indices: &[usize]) -> Result<Vec<u8>> {
             }
             range.push_str(&(index + 1).to_string());
         }
-        let range = CString::new(range)
-            .map_err(|_| EngineError::new("page range contains a nul byte"))?;
+        let range =
+            CString::new(range).map_err(|_| EngineError::new("page range contains a nul byte"))?;
         let backup = sys::FPDF_CreateNewDocument();
         if backup.is_null() {
             return Err(EngineError::new("FPDF_CreateNewDocument failed"));
         }
         let data = (|| {
-            let imported = sys::FPDF_ImportPages(
-                backup,
-                document,
-                range.as_ptr(),
-                0,
-            );
+            let imported = sys::FPDF_ImportPages(backup, document, range.as_ptr(), 0);
             if imported == 0 {
                 return Err(EngineError::new("FPDF_ImportPages failed while exporting"));
             }
@@ -328,12 +306,7 @@ pub fn insert_pages_from_bytes(
                     "page backup count or insertion index does not match",
                 ));
             }
-            let ok = sys::FPDF_ImportPages(
-                document,
-                source,
-                std::ptr::null(),
-                index as c_int,
-            );
+            let ok = sys::FPDF_ImportPages(document, source, std::ptr::null(), index as c_int);
             let after = sys::FPDF_GetPageCount(document) as usize;
             if ok == 0 || after != before + expected_count {
                 for _ in 0..after.saturating_sub(before) {
@@ -370,8 +343,7 @@ mod tests {
     use arc_pdfium::PdfiumRuntime;
 
     fn fixture() -> std::path::PathBuf {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/smoke.pdf")
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/smoke.pdf")
     }
 
     #[test]
@@ -410,8 +382,8 @@ mod tests {
         let source_count = source.page_count();
         drop(source);
 
-        let inserted = append_pages_from_path(&document, &fixture(), before)
-            .expect("append from path");
+        let inserted =
+            append_pages_from_path(&document, &fixture(), before).expect("append from path");
         assert_eq!(inserted, source_count);
         assert_eq!(document.page_count(), before + source_count);
 
@@ -423,4 +395,3 @@ mod tests {
         assert_eq!(target.page_count(), target_before + 2);
     }
 }
-

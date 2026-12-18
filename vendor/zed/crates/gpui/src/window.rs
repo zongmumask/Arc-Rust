@@ -8,9 +8,8 @@ use crate::subscription::SingleSubscriberSet;
 use crate::taffy::TaffyLayoutEngine;
 use crate::{
     Action, AnyDrag, AnyElement, AnyImageCache, AnyTooltip, AnyView, App, AppContext, Arena, Asset,
-    BlendMode,
-    AsyncWindowContext, AtlasTile, AvailableSpace, Background, BorderStyle, Bounds, BoxShadow,
-    Capslock, Context, Corners, CursorHideMode, CursorStyle, Decorations, DevicePixels,
+    AsyncWindowContext, AtlasTile, AvailableSpace, Background, BlendMode, BorderStyle, Bounds,
+    BoxShadow, Capslock, Context, Corners, CursorHideMode, CursorStyle, Decorations, DevicePixels,
     DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity,
     EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId, GlyphId, GpuSpecs,
     Hsla, InputHandler, InputPreference, IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent,
@@ -4018,7 +4017,8 @@ impl Window {
         #[cfg(feature = "profiler")]
         let present_start = Instant::now();
         if self.present_in_transaction.take() {
-            self.platform_window.draw_in_transaction(&self.rendered_frame.scene);
+            self.platform_window
+                .draw_in_transaction(&self.rendered_frame.scene);
         } else {
             self.platform_window.draw(&self.rendered_frame.scene);
         }
@@ -5030,7 +5030,8 @@ impl Window {
                 shape_bounds,
                 // quiet.md: grow the corners with the spread as CSS does, so a ring drawn by a
                 // spread shadow (a focus halo) is as wide at the corners as along the sides.
-                shape_corner_radii: spread_corners(corner_radii, shadow.spread_radius).scale(scale_factor),
+                shape_corner_radii: spread_corners(corner_radii, shadow.spread_radius)
+                    .scale(scale_factor),
                 inset: false.into(),
                 pad: 0,
             });
@@ -11071,10 +11072,19 @@ mod inspector_tests {
 fn spread_corners(r: Corners<Pixels>, s: Pixels) -> Corners<Pixels> {
     let grow = |r: Pixels| {
         let (r, s) = (f32::from(r), f32::from(s));
-        if s <= 0. { return px((r + s).max(0.)); }
-        if r >= s { return px(r + s); }
+        if s <= 0. {
+            return px((r + s).max(0.));
+        }
+        if r >= s {
+            return px(r + s);
+        }
         let t = r / s - 1.;
         px(r + s * (1. + t * t * t))
     };
-    Corners { top_left: grow(r.top_left), top_right: grow(r.top_right), bottom_right: grow(r.bottom_right), bottom_left: grow(r.bottom_left) }
+    Corners {
+        top_left: grow(r.top_left),
+        top_right: grow(r.top_right),
+        bottom_right: grow(r.bottom_right),
+        bottom_left: grow(r.bottom_left),
+    }
 }

@@ -2,11 +2,12 @@
 
 use super::NavColors;
 use arc_pdf_model::PageId;
-use arc_pdfium::OutlineNode;
 use arc_pdf_worker::PdfiumActor;
+use arc_pdfium::OutlineNode;
 use gpui::{
     div, px, radians, svg, AppContext, Context, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Pixels, StatefulInteractiveElement, Styled, Transformation, Window,
+    KeyDownEvent, ParentElement, Pixels, StatefulInteractiveElement, Styled, Transformation,
+    Window,
 };
 use std::collections::HashSet;
 
@@ -90,7 +91,11 @@ impl OutlinePanel {
                 .justify_center()
                 .text_size(px(15.))
                 .text_color(colors.muted)
-                .child(if query.is_empty() { "No Outlines" } else { "No Matches" })
+                .child(if query.is_empty() {
+                    "No Outlines"
+                } else {
+                    "No Matches"
+                })
                 .into_any_element();
         }
 
@@ -133,42 +138,40 @@ impl OutlinePanel {
                     .text_color(text_color)
                     .cursor_pointer()
                     .hover(move |d| d.bg(colors.hover))
-                    .child(
-                        if row.has_children {
-                            div()
-                                .id(chevron_id)
-                                .w(px(14.))
-                                .flex_none()
-                                .text_color(colors.muted)
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    window.focus(&chevron_focus, cx);
-                                    let outline = &mut this.outline;
-                                    if !outline.collapsed.remove(&chevron_path) {
-                                        outline.collapsed.insert(chevron_path.clone());
-                                    }
-                                    outline.selected = Some(chevron_path.clone());
-                                    cx.notify();
-                                }))
-                                .child(
-                                    svg()
-                                        .data(OUTLINE_ARROW_SVG)
-                                        .size(px(14.))
-                                        .text_color(colors.muted)
-                                        .with_transformation(if row.expanded {
-                                            Transformation::default()
-                                        } else {
-                                            Transformation::rotate(radians(
-                                                -std::f32::consts::FRAC_PI_2,
-                                            ))
-                                        }),
-                                )
-                                .into_any_element()
-                        } else {
-                            div().w(px(14.)).flex_none().into_any_element()
-                        },
-                    )
+                    .child(if row.has_children {
+                        div()
+                            .id(chevron_id)
+                            .w(px(14.))
+                            .flex_none()
+                            .text_color(colors.muted)
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                window.focus(&chevron_focus, cx);
+                                let outline = &mut this.outline;
+                                if !outline.collapsed.remove(&chevron_path) {
+                                    outline.collapsed.insert(chevron_path.clone());
+                                }
+                                outline.selected = Some(chevron_path.clone());
+                                cx.notify();
+                            }))
+                            .child(
+                                svg()
+                                    .data(OUTLINE_ARROW_SVG)
+                                    .size(px(14.))
+                                    .text_color(colors.muted)
+                                    .with_transformation(if row.expanded {
+                                        Transformation::default()
+                                    } else {
+                                        Transformation::rotate(radians(
+                                            -std::f32::consts::FRAC_PI_2,
+                                        ))
+                                    }),
+                            )
+                            .into_any_element()
+                    } else {
+                        div().w(px(14.)).flex_none().into_any_element()
+                    })
                     .child(
                         div()
                             .pl(px(row.depth as f32 * 13.0))
@@ -281,7 +284,10 @@ fn collect_rows(
         let matches = query.is_empty() || node.title.to_lowercase().contains(query);
         let include = matches
             || (!query.is_empty()
-                && node.children.iter().any(|child| subtree_matches(child, query)));
+                && node
+                    .children
+                    .iter()
+                    .any(|child| subtree_matches(child, query)));
         if include {
             // Search shows the full ancestor chain so matches keep their place.
             let expanded = query.is_empty() || !collapsed.contains(path.as_slice());

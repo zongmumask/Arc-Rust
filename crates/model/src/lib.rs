@@ -17,9 +17,7 @@ pub use annotation_edit::{AnnotationEdit, AnnotationKind, AnnotationState};
 pub use fill_sign::{FillSignEdit, FillSignTool};
 pub use page_label::{rebasing_page_labels, PageLabelRange, PageLabelStyle};
 pub use page_selection::PageSelection;
-pub use paragraph::{
-    Matrix, ParagraphChar, ParagraphModel, ReflowedLine, TextAlignment,
-};
+pub use paragraph::{Matrix, ParagraphChar, ParagraphModel, ReflowedLine, TextAlignment};
 pub use text_model::{
     CharacterInfo, GlyphInfo, SemanticTextSource, TextModel, TextObjectInfo, TextRun,
 };

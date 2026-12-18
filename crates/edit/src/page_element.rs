@@ -5,10 +5,8 @@
 //! (top-left origin) rectangles so the UI never has to touch PDFium handles.
 
 use crate::{paragraphs_in, ObjectMatrix, ParagraphSnapshot};
-use arc_pdfium::{
-    with_pdfium, AnnotationSnapshot, AnnotationSubtype, Page, PageObject, Result,
-};
 use arc_pdf_model::{PageId, Rect, Vec2};
+use arc_pdfium::{with_pdfium, AnnotationSnapshot, AnnotationSubtype, Page, PageObject, Result};
 use arc_pdfium_sys as sys;
 use std::ptr::NonNull;
 
@@ -65,14 +63,11 @@ pub fn extract_page_elements(
         });
     }
 
-    let count = with_pdfium(|| unsafe {
-        sys::FPDFPage_CountObjects(page.handle())
-    })
-    .max(0) as usize;
+    let count =
+        with_pdfium(|| unsafe { sys::FPDFPage_CountObjects(page.handle()) }).max(0) as usize;
     for index in 0..count {
-        let handle = with_pdfium(|| unsafe {
-            sys::FPDFPage_GetObject(page.handle(), index as i32)
-        });
+        let handle =
+            with_pdfium(|| unsafe { sys::FPDFPage_GetObject(page.handle(), index as i32) });
         let Some(handle) = NonNull::new(handle) else {
             continue;
         };
@@ -91,19 +86,14 @@ pub fn extract_page_elements(
                 let Some(bounds) = object.bounds() else {
                     continue;
                 };
-                if bounds.size.width.abs() < f32::EPSILON
-                    && bounds.size.height.abs() < f32::EPSILON
+                if bounds.size.width.abs() < f32::EPSILON && bounds.size.height.abs() < f32::EPSILON
                 {
                     continue;
                 }
                 let mut fill_mode = 0i32;
                 let mut stroked = 0i32;
                 let visible = with_pdfium(|| unsafe {
-                    sys::FPDFPath_GetDrawMode(
-                        handle.as_ptr(),
-                        &mut fill_mode,
-                        &mut stroked,
-                    )
+                    sys::FPDFPath_GetDrawMode(handle.as_ptr(), &mut fill_mode, &mut stroked)
                 });
                 if visible == 0 || (fill_mode == 0 && stroked == 0) {
                     continue;
@@ -156,9 +146,7 @@ impl PageElementKind {
 /// then the front-most vector path.
 pub fn element_at(elements: &[PageElement], point: Vec2) -> Option<PageElement> {
     for element in elements {
-        if matches!(element.kind, PageElementKind::Link { .. })
-            && contains(element.rect, point)
-        {
+        if matches!(element.kind, PageElementKind::Link { .. }) && contains(element.rect, point) {
             return Some(element.clone());
         }
     }

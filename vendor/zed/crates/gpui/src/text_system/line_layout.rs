@@ -700,30 +700,71 @@ impl LineLayoutCache {
         max_lines: Option<usize>,
     ) -> Option<(Arc<LineLayout>, SmallVec<[WrapBoundary; 1]>)> {
         // Advances in visual order, then the glyphs in logical order.
-        let mut glyphs: Vec<(usize, Pixels)> = visual.runs.iter().flat_map(|r| r.glyphs.iter()).map(|g| (g.index, g.position.x)).collect();
+        let mut glyphs: Vec<(usize, Pixels)> = visual
+            .runs
+            .iter()
+            .flat_map(|r| r.glyphs.iter())
+            .map(|g| (g.index, g.position.x))
+            .collect();
         glyphs.sort_by(|a, b| f32::from(a.1).total_cmp(&f32::from(b.1)));
-        let mut advances: Vec<(usize, Pixels)> = (0..glyphs.len()).map(|i| (glyphs[i].0, glyphs.get(i + 1).map_or(visual.width, |g| g.1) - glyphs[i].1)).collect();
+        let mut advances: Vec<(usize, Pixels)> = (0..glyphs.len())
+            .map(|i| {
+                (
+                    glyphs[i].0,
+                    glyphs.get(i + 1).map_or(visual.width, |g| g.1) - glyphs[i].1,
+                )
+            })
+            .collect();
         advances.sort_by_key(|a| a.0);
         let mut x = px(0.);
-        let logical_glyphs = advances.iter().map(|&(index, advance)| {
-            let glyph = ShapedGlyph { id: GlyphId(0), position: point(x, px(0.)), index, is_emoji: false };
-            x += advance;
-            glyph
-        }).collect();
+        let logical_glyphs = advances
+            .iter()
+            .map(|&(index, advance)| {
+                let glyph = ShapedGlyph {
+                    id: GlyphId(0),
+                    position: point(x, px(0.)),
+                    index,
+                    is_emoji: false,
+                };
+                x += advance;
+                glyph
+            })
+            .collect();
         let font_id = visual.runs.first()?.font_id;
-        let logical = LineLayout { font_size, width: x, ascent: visual.ascent, descent: visual.descent, runs: vec![ShapedRun { font_id, glyphs: logical_glyphs }], len: visual.len };
+        let logical = LineLayout {
+            font_size,
+            width: x,
+            ascent: visual.ascent,
+            descent: visual.descent,
+            runs: vec![ShapedRun {
+                font_id,
+                glyphs: logical_glyphs,
+            }],
+            len: visual.len,
+        };
         let breaks: Vec<usize> = logical
-            .compute_wrap_boundaries(text, wrap_width, max_lines, &mut self.wrap_scratch.borrow_mut())
+            .compute_wrap_boundaries(
+                text,
+                wrap_width,
+                max_lines,
+                &mut self.wrap_scratch.borrow_mut(),
+            )
             .iter()
             .map(|b| logical.runs[0].glyphs[b.glyph_ix].index)
             .collect();
         let mut rows = Vec::with_capacity(breaks.len() + 1);
         let mut start = 0;
         for end in breaks.into_iter().chain([text.len()]) {
-            if end > start { rows.push(start..end); }
+            if end > start {
+                rows.push(start..end);
+            }
             start = end;
         }
-        let mut out = LineLayout { font_size, len: text.len(), ..Default::default() };
+        let mut out = LineLayout {
+            font_size,
+            len: text.len(),
+            ..Default::default()
+        };
         let mut boundaries = SmallVec::new();
         for row in rows {
             // A row's trailing spaces would sit at its visual start in a
@@ -735,18 +776,38 @@ impl LineLayoutCache {
             let mut at = 0;
             for run in runs {
                 let (lo, hi) = (at.max(row.start), (at + run.len).min(row.end));
-                if lo < hi { row_runs.push(FontRun { len: hi - lo, font_id: run.font_id }); }
+                if lo < hi {
+                    row_runs.push(FontRun {
+                        len: hi - lo,
+                        font_id: run.font_id,
+                    });
+                }
                 at += run.len;
             }
-            let layout = self.layout_line(text[row.clone()].to_string(), font_size, &row_runs, None);
+            let layout =
+                self.layout_line(text[row.clone()].to_string(), font_size, &row_runs, None);
             let offset = out.width;
             if offset > px(0.) {
                 let skip = layout.runs.iter().position(|r| !r.glyphs.is_empty())?;
-                boundaries.push(WrapBoundary { run_ix: out.runs.len() + skip, glyph_ix: 0 });
+                boundaries.push(WrapBoundary {
+                    run_ix: out.runs.len() + skip,
+                    glyph_ix: 0,
+                });
             }
             for run in &layout.runs {
-                let glyphs = run.glyphs.iter().map(|g| ShapedGlyph { position: point(g.position.x + offset, g.position.y), index: g.index + row.start, ..g.clone() }).collect();
-                out.runs.push(ShapedRun { font_id: run.font_id, glyphs });
+                let glyphs = run
+                    .glyphs
+                    .iter()
+                    .map(|g| ShapedGlyph {
+                        position: point(g.position.x + offset, g.position.y),
+                        index: g.index + row.start,
+                        ..g.clone()
+                    })
+                    .collect();
+                out.runs.push(ShapedRun {
+                    font_id: run.font_id,
+                    glyphs,
+                });
             }
             out.width += layout.width;
             out.ascent = out.ascent.max(layout.ascent);

@@ -9,8 +9,10 @@ mod text_edit_session;
 mod tool_state;
 pub mod tooltip;
 
+pub use annotation_layer::{
+    AnnotationLayerKey, AnnotationLayerSnapshot, AnnotationRepresentation, AnnotationSelection,
+};
 pub use navigation_event::NavigationEvent;
-pub use annotation_layer::{AnnotationLayerKey, AnnotationLayerSnapshot, AnnotationRepresentation, AnnotationSelection};
 pub use page_view::{image_from_raster, PageView};
 pub use pdf_view::{
     AnnotationEdited, AnnotationPanelRequested, AnnotationSelected, AnnotationSelectionCleared,
@@ -47,18 +49,10 @@ pub fn search_field_with_caret(
     marked: Option<&str>,
     dark: bool,
 ) -> gpui::Stateful<gpui::Div> {
-    use gpui::{
-        div, px, rgb, svg, FontWeight, Hsla, InteractiveElement, ParentElement, Styled,
-    };
+    use gpui::{div, px, rgb, svg, FontWeight, Hsla, InteractiveElement, ParentElement, Styled};
 
-    let (bg, border, icon, muted, text, caret_color): (
-        Hsla,
-        Hsla,
-        Hsla,
-        Hsla,
-        Hsla,
-        Hsla,
-    ) = if dark {
+    let (bg, border, icon, muted, text, caret_color): (Hsla, Hsla, Hsla, Hsla, Hsla, Hsla) = if dark
+    {
         (
             rgb(0x202323).into(),
             rgb(0x3C4242).into(),
@@ -92,16 +86,19 @@ pub fn search_field_with_caret(
         .bg(bg)
         .text_size(px(14.))
         .font_weight(FontWeight::MEDIUM)
-        .child(svg().data(NAV_SEARCH_FIELD_SVG).size(px(18.)).text_color(icon));
+        .child(
+            svg()
+                .data(NAV_SEARCH_FIELD_SVG)
+                .size(px(18.))
+                .text_color(icon),
+        );
 
     match caret_utf16 {
         None => {
             let empty = value.is_empty();
-            field = field.text_color(if empty { muted } else { text }).child(if empty {
-                placeholder
-            } else {
-                value.into()
-            });
+            field = field
+                .text_color(if empty { muted } else { text })
+                .child(if empty { placeholder } else { value.into() });
         }
         Some(offset) => {
             let units: Vec<u16> = value.encode_utf16().collect();
@@ -112,17 +109,11 @@ pub fn search_field_with_caret(
             let empty = before.is_empty() && after.is_empty() && composing.is_empty();
             field = field
                 .text_color(text)
-                .child(
-                    div()
-                        .min_w(px(0.))
-                        .flex_1()
-                        .truncate()
-                        .child(if empty {
-                            div().text_color(muted).child(placeholder)
-                        } else {
-                            div().child(before)
-                        }),
-                )
+                .child(div().min_w(px(0.)).flex_1().truncate().child(if empty {
+                    div().text_color(muted).child(placeholder)
+                } else {
+                    div().child(before)
+                }))
                 .child(
                     div()
                         .flex_none()

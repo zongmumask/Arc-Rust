@@ -161,15 +161,15 @@ impl<'page> TextPage<'page> {
 
     /// Character index at a PDF user-space point, with hit tolerance in
     /// points. `-1` means no text nearby; `-3` means an engine error.
-    pub fn char_index_at(&self, x: f64, y: f64, tolerance_x: f64, tolerance_y: f64) -> Option<usize> {
+    pub fn char_index_at(
+        &self,
+        x: f64,
+        y: f64,
+        tolerance_x: f64,
+        tolerance_y: f64,
+    ) -> Option<usize> {
         let index = serial::with_pdfium(|| unsafe {
-            sys::FPDFText_GetCharIndexAtPos(
-                self.handle.as_ptr(),
-                x,
-                y,
-                tolerance_x,
-                tolerance_y,
-            )
+            sys::FPDFText_GetCharIndexAtPos(self.handle.as_ptr(), x, y, tolerance_x, tolerance_y)
         });
         (index >= 0).then_some(index as usize)
     }
@@ -206,7 +206,12 @@ impl<'page> TextPage<'page> {
         generation: u64,
     ) -> Result<TextSelection> {
         if count == 0 {
-            return Ok(TextSelection::from_indices(self._page.id(), start, start, generation));
+            return Ok(TextSelection::from_indices(
+                self._page.id(),
+                start,
+                start,
+                generation,
+            ));
         }
         let page_height = self._page.size()?.height;
         let mut rects = Vec::new();

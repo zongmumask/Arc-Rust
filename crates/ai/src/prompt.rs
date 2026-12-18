@@ -16,7 +16,11 @@ pub struct ChipOption {
 
 impl ChipOption {
     pub fn new(title: impl Into<String>, value: impl Into<String>) -> Self {
-        Self { title: title.into(), value: value.into(), is_page_range: false }
+        Self {
+            title: title.into(),
+            value: value.into(),
+            is_page_range: false,
+        }
     }
 }
 
@@ -65,7 +69,11 @@ pub const SUGGESTED_ACTIONS: [&str; 6] = [
 fn page_scope_options() -> Vec<ChipOption> {
     vec![
         ChipOption::new("All pages", "all_pages"),
-        ChipOption { title: "Page range".into(), value: "page_range".into(), is_page_range: true },
+        ChipOption {
+            title: "Page range".into(),
+            value: "page_range".into(),
+            is_page_range: true,
+        },
     ]
 }
 
@@ -73,7 +81,11 @@ fn text_scope_options() -> Vec<ChipOption> {
     vec![
         ChipOption::new("Selected text", "selected_text"),
         ChipOption::new("All pages", "all_pages"),
-        ChipOption { title: "Page range".into(), value: "page_range".into(), is_page_range: true },
+        ChipOption {
+            title: "Page range".into(),
+            value: "page_range".into(),
+            is_page_range: true,
+        },
     ]
 }
 
@@ -134,7 +146,12 @@ pub fn template_for(action: &str) -> Option<PromptTemplate> {
             action: action.into(),
             segments: vec![
                 TemplateSegment::Text("Translate ".into()),
-                chip("Selected text", "selected_text", "scope", text_scope_options()),
+                chip(
+                    "Selected text",
+                    "selected_text",
+                    "scope",
+                    text_scope_options(),
+                ),
                 TemplateSegment::Text(" to ".into()),
                 chip("English", "en", "language", language_options()),
                 TemplateSegment::Text(".".into()),
@@ -154,11 +171,21 @@ pub fn template_for(action: &str) -> Option<PromptTemplate> {
             action: action.into(),
             segments: vec![
                 TemplateSegment::Text("Generate a ".into()),
-                chip("Mind Map", "mindmap", "diagram_type", diagram_type_options()),
+                chip(
+                    "Mind Map",
+                    "mindmap",
+                    "diagram_type",
+                    diagram_type_options(),
+                ),
                 TemplateSegment::Text(" for ".into()),
                 chip("All pages", "all_pages", "scope", page_scope_options()),
                 TemplateSegment::Text(" with ".into()),
-                chip("Classic color", "classic_color", "color_style", color_style_options()),
+                chip(
+                    "Classic color",
+                    "classic_color",
+                    "color_style",
+                    color_style_options(),
+                ),
                 TemplateSegment::Text(".".into()),
             ],
             response_type: AIResponseType::Mindmap,
@@ -191,9 +218,15 @@ pub fn template_for(action: &str) -> Option<PromptTemplate> {
 /// Resolves the response type from a chip selection, mirroring
 /// `responseTypeResolver` on the diagram template: only `diagram_type`
 /// changes it; mindmap stays Mindmap, everything else becomes Diagram.
-pub fn resolved_response_type(template: &PromptTemplate, values: &[(String, String)]) -> AIResponseType {
+pub fn resolved_response_type(
+    template: &PromptTemplate,
+    values: &[(String, String)],
+) -> AIResponseType {
     if template.action == ACTION_DIAGRAM {
-        if let Some((_, value)) = values.iter().find(|(placeholder, _)| placeholder == "diagram_type") {
+        if let Some((_, value)) = values
+            .iter()
+            .find(|(placeholder, _)| placeholder == "diagram_type")
+        {
             return if value == "mindmap" {
                 AIResponseType::Mindmap
             } else {
@@ -237,10 +270,13 @@ pub fn detailed_prompt(
                 if value == "page_range" {
                     out.push_str(page_range_text.unwrap_or("selected pages"));
                 } else {
-                    out.push_str(&chip.options.iter()
-                        .find(|o| o.value == value)
-                        .map(|o| o.title.as_str())
-                        .unwrap_or(value));
+                    out.push_str(
+                        chip.options
+                            .iter()
+                            .find(|o| o.value == value)
+                            .map(|o| o.title.as_str())
+                            .unwrap_or(value),
+                    );
                 }
             }
         }

@@ -185,7 +185,11 @@ impl PdfWindow {
                 .px(px(10.))
                 .py(px(5.))
                 .rounded(px(5.))
-                .bg(if source == kind { accent } else { gpui::hsla(0., 0., 0., 0.) })
+                .bg(if source == kind {
+                    accent
+                } else {
+                    gpui::hsla(0., 0., 0., 0.)
+                })
                 .text_size(px(12.))
                 .text_color(if source == kind {
                     Hsla::from(rgb(0xFFFFFF))
@@ -253,21 +257,19 @@ impl PdfWindow {
                                         cx.stop_propagation();
                                     },
                                 ))
-                                .child(
-                                    div()
-                                        .text_size(px(26.))
-                                        .text_color(text)
-                                        .child(if typed.is_empty() {
-                                            "Type your signature".to_string()
-                                        } else {
-                                            typed.clone()
-                                        }),
-                                )
+                                .child(div().text_size(px(26.)).text_color(text).child(
+                                    if typed.is_empty() {
+                                        "Type your signature".to_string()
+                                    } else {
+                                        typed.clone()
+                                    },
+                                ))
                         })
                         .when(source == SignatureSource::Draw, |d| {
                             d.relative()
-                                .on_mouse_down(MouseButton::Left, cx.listener(
-                                    |this, event: &MouseDownEvent, _, cx| {
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
                                         this.signature_drawing = true;
                                         this.signature_draw_points.push(Vec2::new(
                                             event.position.x.as_f32(),
@@ -275,23 +277,28 @@ impl PdfWindow {
                                         ));
                                         cx.notify();
                                         cx.stop_propagation();
+                                    }),
+                                )
+                                .on_mouse_move(cx.listener(
+                                    |this, event: &MouseMoveEvent, _, cx| {
+                                        if this.signature_drawing
+                                            && event.pressed_button == Some(MouseButton::Left)
+                                        {
+                                            this.signature_draw_points.push(Vec2::new(
+                                                event.position.x.as_f32(),
+                                                event.position.y.as_f32(),
+                                            ));
+                                            cx.notify();
+                                        }
                                     },
                                 ))
-                                .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                                    if this.signature_drawing
-                                        && event.pressed_button == Some(MouseButton::Left)
-                                    {
-                                        this.signature_draw_points.push(Vec2::new(
-                                            event.position.x.as_f32(),
-                                            event.position.y.as_f32(),
-                                        ));
+                                .on_mouse_up(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                                        this.signature_drawing = false;
                                         cx.notify();
-                                    }
-                                }))
-                                .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                                    this.signature_drawing = false;
-                                    cx.notify();
-                                }))
+                                    }),
+                                )
                                 .child(gpui::canvas(
                                     |_, _, _| (),
                                     move |_, _, window, _| {
@@ -299,10 +306,7 @@ impl PdfWindow {
                                             return;
                                         }
                                         let mut path = PathBuilder::stroke(px(2.5));
-                                        path.move_to(gpui::point(
-                                            px(points[0].x),
-                                            px(points[0].y),
-                                        ));
+                                        path.move_to(gpui::point(px(points[0].x), px(points[0].y)));
                                         for point in points.iter().skip(1) {
                                             path.line_to(gpui::point(px(point.x), px(point.y)));
                                         }
@@ -337,7 +341,11 @@ impl PdfWindow {
                                 .py(px(6.))
                                 .rounded(px(5.))
                                 .border_1()
-                                .border_color(Hsla::from(rgb(if dark { 0x3B3B3D } else { 0xC6C6C8 })))
+                                .border_color(Hsla::from(rgb(if dark {
+                                    0x3B3B3D
+                                } else {
+                                    0xC6C6C8
+                                })))
                                 .text_size(px(12.))
                                 .text_color(text)
                                 .cursor_pointer()

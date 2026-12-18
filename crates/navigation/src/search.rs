@@ -1,8 +1,11 @@
 //! Navigation tab implementation; mirrors one Swift child controller.
 
 use super::{NavColors, NavigationEvent};
+use gpui::{
+    div, px, InteractiveElement, IntoElement, ParentElement, Pixels, StatefulInteractiveElement,
+    Styled,
+};
 use gpui::{AppContext, Context};
-use gpui::{div, px, InteractiveElement, IntoElement, ParentElement, Pixels, StatefulInteractiveElement, Styled};
 use std::time::Duration;
 
 /// Mirrors Swift `controlTextDidChange`: search starts 0.5s after the last key.
@@ -115,5 +118,4 @@ impl super::NavigationPanelState {
             .child(results)
             .into_any_element()
     }
-
 }

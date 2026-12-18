@@ -4,7 +4,7 @@
 //! system+history prefix stays byte-stable for provider caches.
 
 use crate::error::{AIError, Result};
-use crate::models::{AIResponseType, AIMessage, AIMessageRole, Language, PDFContext};
+use crate::models::{AIMessage, AIMessageRole, AIResponseType, Language, PDFContext};
 
 /// System prompt read-only policy (AIServiceManager.swift:767-782).
 pub const READ_ONLY_POLICY: &str = "You may only read and understand the document. \
@@ -14,12 +14,15 @@ Never recommend external software.";
 
 fn task_guidance(response_type: Option<AIResponseType>) -> &'static str {
     match response_type {
-        Some(AIResponseType::Outline) =>
-            "Use the get_page_text tool to locate the correct page for each section of the outline.",
-        Some(AIResponseType::Table) =>
-            "Output only Markdown tables with consistent column counts; if none are found, say so.",
-        Some(AIResponseType::Mindmap) | Some(AIResponseType::Diagram) =>
-            "Output a nested Markdown list representing the diagram.",
+        Some(AIResponseType::Outline) => {
+            "Use the get_page_text tool to locate the correct page for each section of the outline."
+        }
+        Some(AIResponseType::Table) => {
+            "Output only Markdown tables with consistent column counts; if none are found, say so."
+        }
+        Some(AIResponseType::Mindmap) | Some(AIResponseType::Diagram) => {
+            "Output a nested Markdown list representing the diagram."
+        }
         Some(AIResponseType::Chat) | None => "",
     }
 }
@@ -139,6 +142,12 @@ pub struct AIService {
     pub user_facts: Option<String>,
 }
 
+impl Default for AIService {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl AIService {
     pub fn new() -> Self {
         Self {
@@ -177,11 +186,28 @@ mod tests {
 
     #[test]
     fn context_carrier_is_last() {
-        let system = build_system_messages(Some("Doc"), Some(AIResponseType::Chat), Some(Language::English), None);
+        let system = build_system_messages(
+            Some("Doc"),
+            Some(AIResponseType::Chat),
+            Some(Language::English),
+            None,
+        );
         let history = vec![AIMessage::new(AIMessageRole::User, "hi")];
-        let context = PDFContext { page_number: Some(3), selected_text: Some("select".into()), ..Default::default() };
-        let messages = build_request_messages(&system, &history, Some(AIMessage::new(AIMessageRole::User, "q")), Some(&context));
-        assert_eq!(messages.last().unwrap().content, context_carrier(&context).unwrap().content);
+        let context = PDFContext {
+            page_number: Some(3),
+            selected_text: Some("select".into()),
+            ..Default::default()
+        };
+        let messages = build_request_messages(
+            &system,
+            &history,
+            Some(AIMessage::new(AIMessageRole::User, "q")),
+            Some(&context),
+        );
+        assert_eq!(
+            messages.last().unwrap().content,
+            context_carrier(&context).unwrap().content
+        );
         assert_eq!(messages[0].role, AIMessageRole::System);
     }
 

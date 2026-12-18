@@ -1,8 +1,11 @@
 //! Navigation tab implementation; mirrors one Swift child controller.
 
 use super::{NavColors, NavigationEvent};
+use gpui::{
+    div, px, InteractiveElement, IntoElement, ParentElement, Pixels, StatefulInteractiveElement,
+    Styled,
+};
 use gpui::{AppContext, Context};
-use gpui::{div, px, InteractiveElement, IntoElement, ParentElement, Pixels, StatefulInteractiveElement, Styled};
 
 impl super::NavigationPanelState {
     pub(crate) fn load_user_bookmarks(&mut self, cx: &mut Context<Self>) {
@@ -76,5 +79,4 @@ impl super::NavigationPanelState {
             .children(rows)
             .into_any_element()
     }
-
 }

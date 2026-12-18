@@ -12,6 +12,9 @@ case ":$PATH:" in
   *) PATH="$HOME/.cargo/bin:$PATH"; export PATH ;;
 esac
 
+# Fast source-only gate: formatting never needs a PDFium artifact.
+cargo fmt --all -- --check
+
 # P0/P1 CI gate: verify the frozen artifact (including the internal header
 # mirror) before compiling against it.
 python3 tools/check-pdfium-manifest.py --target macos_arm64

@@ -3,11 +3,11 @@
 //! General and AI Provider sections.
 
 use gpui::prelude::*;
-use gpui::*;
 use gpui::AppContext;
+use gpui::*;
 
-use crate::i18n::tr;
 use crate::chrome::{chrome_window_options, observe_frame, ChromeOptions};
+use crate::i18n::tr;
 use crate::settings::{self, DefaultPageZoom};
 use crate::window_state::WindowFrameKey;
 
@@ -149,10 +149,16 @@ impl Render for SettingsWindow {
                     .text_color(fg)
                     .child(self.section.title()),
             )
-            .child(div().flex_1().child(match self.section {
-                Section::General => self.render_general(dark, fg, muted, border, hover_bg, cx).into_any_element(),
-                Section::AiProvider => self.render_ai_provider(dark, fg, muted, border, cx).into_any_element(),
-            }));
+            .child(
+                div().flex_1().child(match self.section {
+                    Section::General => self
+                        .render_general(dark, fg, muted, border, hover_bg, cx)
+                        .into_any_element(),
+                    Section::AiProvider => self
+                        .render_ai_provider(dark, fg, muted, border, cx)
+                        .into_any_element(),
+                }),
+            );
 
         div()
             .id("settings-workspace")
@@ -197,19 +203,19 @@ impl SettingsWindow {
             .gap(px(8.))
             .rounded(px(6.))
             .text_color(fg)
-            .when(selected, |d| d.bg(selected_bg).font_weight(FontWeight::SEMIBOLD))
+            .when(selected, |d| {
+                d.bg(selected_bg).font_weight(FontWeight::SEMIBOLD)
+            })
             .when(!selected, |d| d.hover(move |s| s.bg(hover_bg)))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.set_section(section, cx);
             }))
-            .child(
-                div()
-                    .w(px(6.))
-                    .h(px(6.))
-                    .rounded(px(3.))
-                    .bg(if selected { accent } else { hsla(0., 0., 0., 0.) }),
-            )
+            .child(div().w(px(6.)).h(px(6.)).rounded(px(3.)).bg(if selected {
+                accent
+            } else {
+                hsla(0., 0., 0., 0.)
+            }))
             .child(section.title())
     }
 
@@ -240,7 +246,12 @@ impl SettingsWindow {
                     .py(px(10.))
                     .border_b_1()
                     .border_color(border)
-                    .child(div().text_size(px(13.)).text_color(fg).child(default_app_label))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(fg)
+                            .child(default_app_label),
+                    )
                     .child(
                         div()
                             .id("settings-default-app")
@@ -273,8 +284,22 @@ impl SettingsWindow {
                         div()
                             .flex()
                             .gap(px(8.))
-                            .child(self.zoom_option(DefaultPageZoom::FitWidth, fit_width, fg, border, hover_bg, cx))
-                            .child(self.zoom_option(DefaultPageZoom::FitPage, fit_page, fg, border, hover_bg, cx)),
+                            .child(self.zoom_option(
+                                DefaultPageZoom::FitWidth,
+                                fit_width,
+                                fg,
+                                border,
+                                hover_bg,
+                                cx,
+                            ))
+                            .child(self.zoom_option(
+                                DefaultPageZoom::FitPage,
+                                fit_page,
+                                fg,
+                                border,
+                                hover_bg,
+                                cx,
+                            )),
                     ),
             )
             .child(
@@ -307,7 +332,11 @@ impl SettingsWindow {
             .rounded(px(6.))
             .border_1()
             .border_color(border)
-            .bg(if selected { rgb(0x0A84FF) } else { rgb(0x00000000) })
+            .bg(if selected {
+                rgb(0x0A84FF)
+            } else {
+                rgb(0x00000000)
+            })
             .text_color(if selected { rgb(0xFFFFFF) } else { fg })
             .text_size(px(12.))
             .cursor_pointer()
@@ -352,7 +381,8 @@ impl SettingsWindow {
                     "glm" => arc_pdf_ai::models::AIProviderType::Glm,
                     "grok" => arc_pdf_ai::models::AIProviderType::Grok,
                     _ => arc_pdf_ai::models::AIProviderType::Openai,
-                })[0].clone()
+                })[0]
+                    .clone()
             });
             col = col.child(
                 div()
@@ -364,13 +394,23 @@ impl SettingsWindow {
                     .border_b_1()
                     .border_color(border)
                     .child(
-                        div().flex().items_center().justify_between()
-                            .text_size(px(13.)).text_color(fg)
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_size(px(13.))
+                            .text_color(fg)
                             .child(name)
-                            .child(if configured { "Configured" } else { "Not configured" }),
+                            .child(if configured {
+                                "Configured"
+                            } else {
+                                "Not configured"
+                            }),
                     )
                     .child(
-                        div().text_size(px(11.)).text_color(muted)
+                        div()
+                            .text_size(px(11.))
+                            .text_color(muted)
                             .child(SharedString::from(format!("Model: {model}"))),
                     ),
             );

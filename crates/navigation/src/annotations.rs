@@ -6,16 +6,16 @@
 use super::panel::NavSearchKind;
 use super::{NavColors, NavigationEvent};
 use arc_pdf_model::{PageId, Rect, Vec2};
+use arc_pdf_worker::RenderGuard;
 use arc_pdfium::{
     AnnotationSnapshot, AnnotationSubtype, AnnotationVectorSnapshot, AppearancePath, PathOp, Rgb,
 };
-use arc_pdf_worker::RenderGuard;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     canvas, div, img, px, radians, svg, AnimationExt, AnyElement, AppContext, ClickEvent, Context,
     FillOptions, FillRule, ImageSource, InteractiveElement, IntoElement, LineCap, LineJoin,
     ObjectFit, ParentElement, Path, PathBuilder, PathStyle, Pixels, Point, RenderImage,
-    SpringAnimation, SpringConfig, Styled, StyledImage, StatefulInteractiveElement, StrokeOptions,
+    SpringAnimation, SpringConfig, StatefulInteractiveElement, StrokeOptions, Styled, StyledImage,
     Transformation, Window,
 };
 use std::path::PathBuf;
@@ -34,8 +34,7 @@ const ICON_RECTANGLE: &[u8] = include_bytes!("../../../assets/svg/shape_rectangl
 const ICON_LINE: &[u8] = include_bytes!("../../../assets/svg/shape_line.svg");
 const ICON_ARROW: &[u8] = include_bytes!("../../../assets/svg/shape_arrow.svg");
 const ICON_EXPORT: &[u8] = include_bytes!("../../../assets/svg/export.svg");
-const ICON_SECTION_CHEVRON: &[u8] =
-    include_bytes!("../../../assets/svg/section_chevron_down.svg");
+const ICON_SECTION_CHEVRON: &[u8] = include_bytes!("../../../assets/svg/section_chevron_down.svg");
 
 /// Near-critically damped spring for section expand/collapse.
 const ANNOT_GROUP_SPRING: SpringConfig = SpringConfig::new(420.0, 42.0, 1.0);
@@ -168,9 +167,7 @@ impl super::NavigationPanelState {
             | AnnotationSubtype::Square
             | AnnotationSubtype::Circle
             | AnnotationSubtype::Polygon
-            | AnnotationSubtype::PolyLine => {
-                actor.annotation_geometry(PageId(key.0 as u32), key.1)
-            }
+            | AnnotationSubtype::PolyLine => actor.annotation_geometry(PageId(key.0 as u32), key.1),
             _ => {
                 self.annotation_preview_inflight.remove(&key);
                 return;
@@ -475,72 +472,68 @@ impl super::NavigationPanelState {
         // Height must follow the rows. `size_full()` gave every group a full
         // viewport height (blank gaps between sections) and shrank rows when a
         // group was taller than the viewport (items overlapping the next header).
-        let column = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .id(("annotation-header", page))
-                    .relative()
-                    .w_full()
-                    .h(px(ANNOT_HEADER_HEIGHT))
-                    .px(px(10.))
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        if this.annotation_expanded.remove(&page) {
-                            // Page starts expanded; a missing entry is expanded.
-                        } else {
-                            this.annotation_expanded.insert(page);
-                        }
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(colors.text)
-                            .child(format!("Page {}", page + 1)),
-                    )
-                    .child(
-                        div()
-                            .ml_auto()
-                            .min_w(px(30.))
-                            .text_right()
-                            .text_size(px(11.))
-                            .text_color(colors.text)
-                            .child(group.annots.len().to_string()),
-                    )
-                    .child(
-                        svg()
-                            .data(ICON_SECTION_CHEVRON)
-                            .size(px(14.))
-                            .text_color(colors.text)
-                            .with_spring(
-                                ("annotation-section-chevron", page),
-                                SpringAnimation::new(ANNOT_GROUP_SPRING)
-                                    .to(if expanded { 0.0_f32 } else { 1.0 }),
-                                move |chevron, progress| {
-                                    chevron.with_transformation(Transformation::rotate(
-                                        radians(
-                                            -std::f32::consts::FRAC_PI_2
-                                                * progress.clamp(0.0, 1.0),
-                                        ),
-                                    ))
-                                },
-                            ),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom(px(0.))
-                            .left(px(10.))
-                            .right(px(10.))
-                            .h(px(0.5))
-                            .bg(colors.border),
-                    ),
-            );
+        let column = div().w_full().flex().flex_col().child(
+            div()
+                .id(("annotation-header", page))
+                .relative()
+                .w_full()
+                .h(px(ANNOT_HEADER_HEIGHT))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if this.annotation_expanded.remove(&page) {
+                        // Page starts expanded; a missing entry is expanded.
+                    } else {
+                        this.annotation_expanded.insert(page);
+                    }
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(colors.text)
+                        .child(format!("Page {}", page + 1)),
+                )
+                .child(
+                    div()
+                        .ml_auto()
+                        .min_w(px(30.))
+                        .text_right()
+                        .text_size(px(11.))
+                        .text_color(colors.text)
+                        .child(group.annots.len().to_string()),
+                )
+                .child(
+                    svg()
+                        .data(ICON_SECTION_CHEVRON)
+                        .size(px(14.))
+                        .text_color(colors.text)
+                        .with_spring(
+                            ("annotation-section-chevron", page),
+                            SpringAnimation::new(ANNOT_GROUP_SPRING).to(if expanded {
+                                0.0_f32
+                            } else {
+                                1.0
+                            }),
+                            move |chevron, progress| {
+                                chevron.with_transformation(Transformation::rotate(radians(
+                                    -std::f32::consts::FRAC_PI_2 * progress.clamp(0.0, 1.0),
+                                )))
+                            },
+                        ),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .bottom(px(0.))
+                        .left(px(10.))
+                        .right(px(10.))
+                        .h(px(0.5))
+                        .bg(colors.border),
+                ),
+        );
         // Keep the rows mounted while collapsing so the spring has content to
         // reveal; the clipped container supplies the height transition.
         let content_height: f32 = group
@@ -548,7 +541,10 @@ impl super::NavigationPanelState {
             .iter()
             .map(|item| annotation_row_height(window, item, width))
             .sum();
-        let mut rows = div().id(("annotation-rows", page)).w_full().overflow_hidden();
+        let mut rows = div()
+            .id(("annotation-rows", page))
+            .w_full()
+            .overflow_hidden();
         for item in group.annots {
             rows = rows.child(self.render_annotation_row(window, item, width, colors, cx));
         }
@@ -590,13 +586,9 @@ impl super::NavigationPanelState {
         };
         let content = match item.subtype {
             AnnotationSubtype::Text => render_note_row(&item, contents_height, colors),
-            AnnotationSubtype::Ink => {
-                render_ink_row(&item, note_height, key, self, colors)
-            }
+            AnnotationSubtype::Ink => render_ink_row(&item, note_height, key, self, colors),
             AnnotationSubtype::Stamp => render_stamp_row(&item, note_height, key, self, colors),
-            subtype if is_shape(subtype) => {
-                render_shape_row(&item, note_height, key, self, colors)
-            }
+            subtype if is_shape(subtype) => render_shape_row(&item, note_height, key, self, colors),
             _ => render_markup_row(&item, contents_height, markup_height, colors),
         };
         div()
@@ -740,7 +732,11 @@ fn wrapped_height(window: &Window, text: &str, width: f32, font_size: f32) -> f3
         .iter()
         .map(|line| line.wrap_boundaries().len() + 1)
         .sum();
-    let line_height = if font_size == 12.0 { 16.0 } else { font_size * 1.4 };
+    let line_height = if font_size == 12.0 {
+        16.0
+    } else {
+        font_size * 1.4
+    };
     (visual_lines.max(1) as f32) * line_height
 }
 
@@ -776,12 +772,7 @@ fn formatted_date(raw: &str) -> String {
     if digits.len() < 14 {
         return String::new();
     }
-    format!(
-        "{}/{}/{}",
-        &digits[0..4],
-        &digits[4..6],
-        &digits[6..8]
-    )
+    format!("{}/{}/{}", &digits[0..4], &digits[4..6], &digits[6..8])
 }
 
 fn subtype_label(subtype: AnnotationSubtype) -> &'static str {
@@ -973,12 +964,7 @@ fn note_badge(
                 .h(px(25.))
                 .flex()
                 .items_center()
-                .child(
-                    svg()
-                        .data(ICON_NOTE)
-                        .size(px(16.))
-                        .text_color(colors.text),
-                )
+                .child(svg().data(ICON_NOTE).size(px(16.)).text_color(colors.text))
                 .child(
                     div()
                         .ml(px(2.))
@@ -1004,7 +990,11 @@ fn empty_note_space() -> AnyElement {
     div().mt(px(12.)).h(px(13.)).into_any_element()
 }
 
-fn render_note_row(item: &AnnotationSnapshot, contents_height: f32, colors: &NavColors) -> AnyElement {
+fn render_note_row(
+    item: &AnnotationSnapshot,
+    contents_height: f32,
+    colors: &NavColors,
+) -> AnyElement {
     div()
         .w_full()
         .pb(px(12.))
@@ -1050,32 +1040,27 @@ fn render_markup_row(
 ) -> AnyElement {
     let mut column = div().w_full();
     column = column.child(
-        div()
-            .w_full()
-            .h(px(35.))
-            .pt(px(5.))
-            .flex()
-            .child(
-                div()
-                    .w_full()
-                    .h(px(30.))
-                    .flex()
-                    .items_center()
-                    .child(icon_box(subtype_icon(item.subtype), colors))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(colors.text)
-                            .child(item.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .ml_auto()
-                            .text_size(px(11.))
-                            .text_color(colors.text)
-                            .child(formatted_date(&item.pdf_date)),
-                    ),
-            ),
+        div().w_full().h(px(35.)).pt(px(5.)).flex().child(
+            div()
+                .w_full()
+                .h(px(30.))
+                .flex()
+                .items_center()
+                .child(icon_box(subtype_icon(item.subtype), colors))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(colors.text)
+                        .child(item.title.clone()),
+                )
+                .child(
+                    div()
+                        .ml_auto()
+                        .text_size(px(11.))
+                        .text_color(colors.text)
+                        .child(formatted_date(&item.pdf_date)),
+                ),
+        ),
     );
     column = column.child(
         div()
@@ -1123,13 +1108,7 @@ fn render_preview_row(
 ) -> AnyElement {
     let mut column = div().w_full();
     column = column.child(header(item, icon, colors));
-    column = column.child(
-        div()
-            .mt(px(8.))
-            .mx(px(5.))
-            .h(px(100.))
-            .child(preview),
-    );
+    column = column.child(div().mt(px(8.)).mx(px(5.)).h(px(100.)).child(preview));
     if item.contents.is_empty() {
         column = column.child(empty_note_space());
     } else {
@@ -1276,11 +1255,7 @@ fn transform_for(
     }
 }
 
-fn append_path_ops(
-    builder: &mut PathBuilder,
-    path: &AppearancePath,
-    transform: ThumbTransform,
-) {
+fn append_path_ops(builder: &mut PathBuilder, path: &AppearancePath, transform: ThumbTransform) {
     let mut cursor = 0usize;
     for op in &path.ops {
         match op {
@@ -1314,10 +1289,7 @@ fn append_path_ops(
     }
 }
 
-fn vector_thumbnail(
-    geometry: Arc<AnnotationVectorSnapshot>,
-    fallback: gpui::Rgba,
-) -> AnyElement {
+fn vector_thumbnail(geometry: Arc<AnnotationVectorSnapshot>, fallback: gpui::Rgba) -> AnyElement {
     canvas(
         move |_, _, _| (),
         move |bounds, _, window, _| {

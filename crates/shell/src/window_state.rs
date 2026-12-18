@@ -32,14 +32,12 @@ fn store_path() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     let base = env::var_os("APPDATA").map(PathBuf::from);
     #[cfg(target_os = "macos")]
-    let base = env::var_os("HOME")
-        .map(|home| PathBuf::from(home).join("Library/Application Support"));
+    let base =
+        env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support"));
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let base = env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
-        .or_else(|| {
-            env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
-        });
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")));
     base.map(|dir| dir.join("Arc PDF").join("window_state.json"))
 }
 
@@ -106,7 +104,11 @@ pub fn remember(key: WindowFrameKey, window: &mut Window) {
         width: f32::from(bounds.size.width),
         height: f32::from(bounds.size.height),
     };
-    if !frame.width.is_finite() || !frame.height.is_finite() || frame.width <= 0.0 || frame.height <= 0.0 {
+    if !frame.width.is_finite()
+        || !frame.height.is_finite()
+        || frame.width <= 0.0
+        || frame.height <= 0.0
+    {
         return;
     }
     let mut store = load();

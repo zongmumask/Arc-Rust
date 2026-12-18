@@ -11,8 +11,8 @@
 
 use arc_pdf_model::{ContentGeneration, DocumentId, PageId, Rect};
 use arc_pdf_render::{Priority, RenderKey, ScaleBucket, Viewport};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::sync::Mutex;
 
 /// Which band a request belongs to. This decides the region re-check at the
@@ -157,7 +157,10 @@ impl RenderGuard {
     /// Publish the most recent viewport for this request. Called on the UI
     /// thread; the worker only reads the resulting snapshot.
     pub fn publish_viewport(&self, viewport: &Viewport, page_rect: Rect, content_height: f32) {
-        let mut state = self.region.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut state = self
+            .region
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         state.visible = viewport.visible;
         state.prefetch = viewport.prefetch_bounded(content_height);
         state.page_rect = page_rect;
@@ -176,7 +179,10 @@ impl RenderGuard {
         if !self.can_render(current) {
             return false;
         }
-        let state = self.region.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let state = self
+            .region
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if !state.has_viewport {
             return true;
         }
@@ -233,12 +239,8 @@ mod tests {
             generation,
             Default::default(),
         );
-        let guard = RenderGuard::for_preview(
-            key,
-            Priority::Prefetch,
-            RenderScope::PrefetchPreview,
-            true,
-        );
+        let guard =
+            RenderGuard::for_preview(key, Priority::Prefetch, RenderScope::PrefetchPreview, true);
         guard.set_generation(generation);
         let viewport = Viewport::new(Rect::new(0.0, 0.0, 100.0, 100.0));
         guard.publish_viewport(&viewport, Rect::new(0.0, 0.0, 100.0, 100.0), 1000.0);

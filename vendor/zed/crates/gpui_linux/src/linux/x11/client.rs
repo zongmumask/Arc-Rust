@@ -611,7 +611,13 @@ impl X11Client {
                             client.with_common(|common| common.appearance = appearance);
                             // quiet.md: application callbacks may re-enter the platform:
                             // release the client borrow before running them.
-                            let windows = client.0.borrow().windows.values().map(|window| window.window.clone()).collect::<Vec<_>>();
+                            let windows = client
+                                .0
+                                .borrow()
+                                .windows
+                                .values()
+                                .map(|window| window.window.clone())
+                                .collect::<Vec<_>>();
                             for mut window in windows {
                                 window.set_appearance(appearance);
                             }

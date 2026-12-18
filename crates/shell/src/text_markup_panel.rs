@@ -141,8 +141,8 @@ impl Render for TextMarkupPanel {
 
         // Vertical: below the selection unless there isn't room (then above).
         let panel_h = BUTTON_H;
-        let place_above = bounds.origin.y + bounds.size.height + MARGIN + panel_h
-            > vp.height - px(52.);
+        let place_above =
+            bounds.origin.y + bounds.size.height + MARGIN + panel_h > vp.height - px(52.);
         let top = if place_above {
             bounds.origin.y - panel_h - MARGIN
         } else {
@@ -172,9 +172,7 @@ impl Render for TextMarkupPanel {
                         .top(px(5.))
                         .size(HOVER_SIZE)
                         .rounded(px(6.))
-                        .group_hover(group_name, |style| {
-                            style.bg(hsla(0.58, 0.95, 0.55, 0.18))
-                        }),
+                        .group_hover(group_name, |style| style.bg(hsla(0.58, 0.95, 0.55, 0.18))),
                 )
                 .child(svg().data(data).size(ICON_SIZE).text_color(icon_color))
         };
@@ -196,24 +194,27 @@ impl Render for TextMarkupPanel {
             .bg(bg)
             .shadow(small_shadow())
             .child(
-                icon_button("markup-highlight", MARKUP_HIGHLIGHT_SVG)
-                    .on_click(cx.listener(|this, _, _, cx| this.request(MarkupSubtype::Highlight, cx))),
+                icon_button("markup-highlight", MARKUP_HIGHLIGHT_SVG).on_click(
+                    cx.listener(|this, _, _, cx| this.request(MarkupSubtype::Highlight, cx)),
+                ),
             )
             .child(
-                icon_button("markup-underline", MARKUP_UNDERLINE_SVG)
-                    .on_click(cx.listener(|this, _, _, cx| this.request(MarkupSubtype::Underline, cx))),
+                icon_button("markup-underline", MARKUP_UNDERLINE_SVG).on_click(
+                    cx.listener(|this, _, _, cx| this.request(MarkupSubtype::Underline, cx)),
+                ),
             )
             .child(
-                icon_button("markup-squiggly", MARKUP_SQUIGGLY_SVG)
-                    .on_click(cx.listener(|this, _, _, cx| this.request(MarkupSubtype::Squiggly, cx))),
+                icon_button("markup-squiggly", MARKUP_SQUIGGLY_SVG).on_click(
+                    cx.listener(|this, _, _, cx| this.request(MarkupSubtype::Squiggly, cx)),
+                ),
             )
             .child(
-                icon_button("markup-strikeout", MARKUP_STRIKEOUT_SVG)
-                    .on_click(cx.listener(|this, _, _, cx| this.request(MarkupSubtype::Strikeout, cx))),
+                icon_button("markup-strikeout", MARKUP_STRIKEOUT_SVG).on_click(
+                    cx.listener(|this, _, _, cx| this.request(MarkupSubtype::Strikeout, cx)),
+                ),
             )
             .child(
-                icon_button("markup-note", MARKUP_NOTE_SVG)
-                    .on_click(cx.listener(|_, _, _, _| {})),
+                icon_button("markup-note", MARKUP_NOTE_SVG).on_click(cx.listener(|_, _, _, _| {})),
             )
             // Divider between markup tools and lookup/translate.
             .child(div().w(px(1.)).h(px(12.)).mx(px(8.)).bg(border))

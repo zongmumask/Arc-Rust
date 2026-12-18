@@ -5,9 +5,9 @@
 //! `FPDFAnnot_SetAppearance` extension, because PDFium's public C API has no
 //! generic AP generator for markup subtypes.
 
-use arc_pdfium::{to_pdfium, with_pdfium, EngineError, Result};
-use arc_pdfium::Page;
 use arc_pdf_model::{MarkupStyle, MarkupSubtype, Rect};
+use arc_pdfium::Page;
+use arc_pdfium::{to_pdfium, with_pdfium, EngineError, Result};
 use arc_pdfium_ext as ext;
 use arc_pdfium_sys as sys;
 use std::os::raw::c_char;
@@ -59,9 +59,8 @@ pub fn create_text_markup(page: &Page<'_>, style: MarkupStyle, quads: &[Rect]) -
         top: max_y,
     };
 
-    let annot = with_pdfium(|| unsafe {
-        sys::FPDFPage_CreateAnnot(page.handle(), style.subtype.as_raw())
-    });
+    let annot =
+        with_pdfium(|| unsafe { sys::FPDFPage_CreateAnnot(page.handle(), style.subtype.as_raw()) });
     if annot.is_null() {
         return Err(EngineError::new("FPDFPage_CreateAnnot failed"));
     }
@@ -81,9 +80,7 @@ pub fn create_text_markup(page: &Page<'_>, style: MarkupStyle, quads: &[Rect]) -
             x4: *x2,
             y4: *bottom,
         };
-        let ok = with_pdfium(|| unsafe {
-            sys::FPDFAnnot_AppendAttachmentPoints(annot, &quad)
-        });
+        let ok = with_pdfium(|| unsafe { sys::FPDFAnnot_AppendAttachmentPoints(annot, &quad) });
         if ok == 0 {
             return Err(EngineError::new("FPDFAnnot_AppendAttachmentPoints failed"));
         }
@@ -113,9 +110,7 @@ pub fn create_text_markup(page: &Page<'_>, style: MarkupStyle, quads: &[Rect]) -
         return Err(EngineError::new("FPDFAnnot_SetAppearance failed"));
     }
 
-    let index = with_pdfium(|| unsafe {
-        sys::FPDFPage_GetAnnotIndex(page.handle(), annot)
-    });
+    let index = with_pdfium(|| unsafe { sys::FPDFPage_GetAnnotIndex(page.handle(), annot) });
     if index < 0 {
         return Err(EngineError::new("FPDFPage_GetAnnotIndex failed"));
     }
@@ -154,13 +149,7 @@ pub(crate) fn regenerate_appearance(
             (x1, bottom, x2, top)
         })
         .collect();
-    let ap = appearance_stream(
-        MarkupStyle {
-            subtype,
-            color,
-        },
-        &rects,
-    );
+    let ap = appearance_stream(MarkupStyle { subtype, color }, &rects);
     let ap_wide = to_pdfium(&ap);
     let blend = b"Multiply\0";
     let ok = with_pdfium(|| unsafe {
@@ -222,7 +211,10 @@ fn appearance_stream(style: MarkupStyle, quads: &[(f32, f32, f32, f32)]) -> Stri
                 };
                 out.push_str(&format!(
                     "q {:.2} {:.2} {:.2} {:.2} re f Q\n",
-                    x1, y, x2 - x1, thickness
+                    x1,
+                    y,
+                    x2 - x1,
+                    thickness
                 ));
             }
         }
@@ -233,7 +225,10 @@ fn appearance_stream(style: MarkupStyle, quads: &[(f32, f32, f32, f32)]) -> Stri
                 .fold(0.0f32, f32::max);
             let amplitude = (height * 0.13).max(0.5);
             let step = (height * 0.4).max(1.5);
-            out.push_str(&format!("{:.2} w 1 j 1 J\n", (height * 0.1).clamp(1.0, 4.0)));
+            out.push_str(&format!(
+                "{:.2} w 1 j 1 J\n",
+                (height * 0.1).clamp(1.0, 4.0)
+            ));
             for &(x1, y1, x2, _) in quads {
                 let base = y1 - amplitude;
                 let mut x = x1;
@@ -244,7 +239,10 @@ fn appearance_stream(style: MarkupStyle, quads: &[(f32, f32, f32, f32)]) -> Stri
                     let peak = if up { base + amplitude * 2.0 } else { base };
                     out.push_str(&format!(
                         "{:.2} {:.2} {:.2} {:.2} ",
-                        next, peak, (x + next) * 0.5, peak
+                        next,
+                        peak,
+                        (x + next) * 0.5,
+                        peak
                     ));
                     x = next;
                     up = !up;

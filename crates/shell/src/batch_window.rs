@@ -219,7 +219,7 @@ impl BatchWindow {
         muted: Hsla,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let icon_color: Hsla = fg.into();
+        let icon_color = fg;
         div()
             .h(TOOLBAR_HEIGHT)
             .flex_none()

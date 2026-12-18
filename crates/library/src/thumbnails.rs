@@ -71,16 +71,13 @@ pub fn generate(path: &Path, kind: ThumbnailKind) -> Option<Arc<Image>> {
     let raster = arc_pdf_worker::render_thumbnail(path, PageId(0), target_width, target_height)?;
     let mut pixels = raster.pixels;
     bgra_to_rgba(&mut pixels);
-    let source = image::RgbaImage::from_raw(
-        raster.width as u32,
-        raster.height as u32,
-        pixels,
-    )?;
+    let source = image::RgbaImage::from_raw(raster.width as u32, raster.height as u32, pixels)?;
 
     let width = source.width().min(target_width);
     let height = source.height().min(target_height);
     let fitted = resize(&source, width, height, FilterType::Lanczos3);
-    let mut canvas = image::RgbaImage::from_pixel(target_width, target_height, Rgba([255, 255, 255, 255]));
+    let mut canvas =
+        image::RgbaImage::from_pixel(target_width, target_height, Rgba([255, 255, 255, 255]));
     overlay(
         &mut canvas,
         &fitted,
@@ -117,8 +114,7 @@ mod tests {
 
     #[test]
     fn renders_first_page_of_a_pdf() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/smoke.pdf");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/smoke.pdf");
         let image = generate(&path, ThumbnailKind::List).expect("first-page thumbnail");
         assert!(!image.bytes.is_empty());
         assert_eq!(image.format, ImageFormat::Png);

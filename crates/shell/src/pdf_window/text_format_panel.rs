@@ -9,21 +9,21 @@ use super::*;
 /// order of macOS `TextFormatPanelController` (align×4, B/I/Sup/Sub,
 /// line/paragraph/character spacing, then the four z-order buttons).
 const TF_ICON_SVGS: [&[u8]; 15] = [
-    include_bytes!("../../../../assets/svg/tf_align_left.svg"),      // 1
-    include_bytes!("../../../../assets/svg/tf_align_center.svg"),    // 2
-    include_bytes!("../../../../assets/svg/tf_align_right.svg"),     // 3
-    include_bytes!("../../../../assets/svg/tf_align_justify.svg"),   // 4
-    include_bytes!("../../../../assets/svg/tf_bold.svg"),            // 5
-    include_bytes!("../../../../assets/svg/tf_italic.svg"),          // 6
-    include_bytes!("../../../../assets/svg/tf_superscript.svg"),     // 7
-    include_bytes!("../../../../assets/svg/tf_subscript.svg"),       // 8
-    include_bytes!("../../../../assets/svg/tf_line_spacing.svg"),    // 9
+    include_bytes!("../../../../assets/svg/tf_align_left.svg"), // 1
+    include_bytes!("../../../../assets/svg/tf_align_center.svg"), // 2
+    include_bytes!("../../../../assets/svg/tf_align_right.svg"), // 3
+    include_bytes!("../../../../assets/svg/tf_align_justify.svg"), // 4
+    include_bytes!("../../../../assets/svg/tf_bold.svg"),       // 5
+    include_bytes!("../../../../assets/svg/tf_italic.svg"),     // 6
+    include_bytes!("../../../../assets/svg/tf_superscript.svg"), // 7
+    include_bytes!("../../../../assets/svg/tf_subscript.svg"),  // 8
+    include_bytes!("../../../../assets/svg/tf_line_spacing.svg"), // 9
     include_bytes!("../../../../assets/svg/tf_paragraph_after.svg"), // 10
     include_bytes!("../../../../assets/svg/tf_character_spacing.svg"), // 11
-    include_bytes!("../../../../assets/svg/tf_bring_to_front.svg"),  // 12
-    include_bytes!("../../../../assets/svg/tf_bring_forward.svg"),   // 13
-    include_bytes!("../../../../assets/svg/tf_send_backward.svg"),   // 14
-    include_bytes!("../../../../assets/svg/tf_send_to_back.svg"),    // 15
+    include_bytes!("../../../../assets/svg/tf_bring_to_front.svg"), // 12
+    include_bytes!("../../../../assets/svg/tf_bring_forward.svg"), // 13
+    include_bytes!("../../../../assets/svg/tf_send_backward.svg"), // 14
+    include_bytes!("../../../../assets/svg/tf_send_to_back.svg"), // 15
 ];
 
 /// macOS `Constants.hoverBackgroundColor`: lightGray at 20% alpha.
@@ -45,7 +45,12 @@ pub(super) struct TextFormatState {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum TextAlignment { Left, Center, Right, Justify }
+pub(super) enum TextAlignment {
+    Left,
+    Center,
+    Right,
+    Justify,
+}
 
 /// Actions behind the 12 icon buttons of the text-format panel.
 #[derive(Clone, Copy)]
@@ -85,13 +90,15 @@ impl Default for TextFormatState {
     }
 }
 
-
 impl PdfWindow {
     /// Right-inspector content in Edit mode, mirroring macOS
     /// `TextFormatPanelController` (7 control groups, 16pt content inset).
     /// Desktop 1–15 icon, tinted the way `createIconButton` tints its NSImage.
     pub(super) fn tf_icon(index: usize, color: Hsla, size: Pixels) -> Svg {
-        svg().data(TF_ICON_SVGS[index - 1]).size(size).text_color(color)
+        svg()
+            .data(TF_ICON_SVGS[index - 1])
+            .size(size)
+            .text_color(color)
     }
 
     /// Apply one `StepperInputView` increment with the Swift min/max values.
@@ -248,7 +255,9 @@ impl PdfWindow {
                             .rounded(px(2.))
                             .cursor_pointer()
                             .hover(|style| style.bg(TF_HOVER_BG))
-                            .on_click(cx.listener(move |this, _, _, cx| this.tf_apply_step(down, cx)))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.tf_apply_step(down, cx)),
+                            )
                             .child("▼"),
                     ),
             )
@@ -278,24 +287,58 @@ impl PdfWindow {
             .child(Self::tf_icon(icon, muted, px(16.)))
             .gap(px(6.))
             .child(div().text_size(px(13.)).text_color(fg).child(label))
-            .child(
-                div().flex_1().child(Self::tf_stepper(
-                    id, value, px(28.), up, down, fg, surface, border, cx,
-                )),
-            )
+            .child(div().flex_1().child(Self::tf_stepper(
+                id,
+                value,
+                px(28.),
+                up,
+                down,
+                fg,
+                surface,
+                border,
+                cx,
+            )))
             .into_any_element()
     }
 
     /// Strict transcription of macOS `TextFormatPanelController.setupLayout`:
     /// 16pt outer inset, 12pt between ordinary sections, 16pt around dividers,
     /// and the same control sizes / icon order.
-    pub(super) fn render_text_format_panel(&self, dark: bool, cx: &mut Context<Self>) -> AnyElement {
-        let fg: Hsla = if dark { rgb(0xE7E7E7).into() } else { rgb(0x1D1D1F).into() };
-        let muted: Hsla = if dark { rgb(0x98989D).into() } else { rgb(0x6B7380).into() };
-        let border: Hsla = if dark { rgb(0x434343).into() } else { rgb(0xC9CDD4).into() };
-        let accent: Hsla = if dark { rgb(0x0A84FF).into() } else { rgb(0x007AFF).into() };
-        let surface: Hsla = if dark { rgb(0x2E2E2E).into() } else { rgb(0xFFFFFF).into() };
-        let separator: Hsla = if dark { rgb(0x3B3B3D).into() } else { rgb(0xD6D6D8).into() };
+    pub(super) fn render_text_format_panel(
+        &self,
+        dark: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let fg: Hsla = if dark {
+            rgb(0xE7E7E7).into()
+        } else {
+            rgb(0x1D1D1F).into()
+        };
+        let muted: Hsla = if dark {
+            rgb(0x98989D).into()
+        } else {
+            rgb(0x6B7380).into()
+        };
+        let border: Hsla = if dark {
+            rgb(0x434343).into()
+        } else {
+            rgb(0xC9CDD4).into()
+        };
+        let accent: Hsla = if dark {
+            rgb(0x0A84FF).into()
+        } else {
+            rgb(0x007AFF).into()
+        };
+        let surface: Hsla = if dark {
+            rgb(0x2E2E2E).into()
+        } else {
+            rgb(0xFFFFFF).into()
+        };
+        let separator: Hsla = if dark {
+            rgb(0x3B3B3D).into()
+        } else {
+            rgb(0xD6D6D8).into()
+        };
 
         // TextFormatPanelController.updatePanelState(): font comes from the
         // character at the caret, falling back to a placeholder.
@@ -438,20 +481,48 @@ impl PdfWindow {
                     .justify_between()
                     .children([
                         Self::tf_icon_button(
-                            "tf-align-left", 1, fmt.alignment == TextAlignment::Left,
-                            TfAction::Align(TextAlignment::Left), fg, accent, surface, border, cx,
+                            "tf-align-left",
+                            1,
+                            fmt.alignment == TextAlignment::Left,
+                            TfAction::Align(TextAlignment::Left),
+                            fg,
+                            accent,
+                            surface,
+                            border,
+                            cx,
                         ),
                         Self::tf_icon_button(
-                            "tf-align-center", 2, fmt.alignment == TextAlignment::Center,
-                            TfAction::Align(TextAlignment::Center), fg, accent, surface, border, cx,
+                            "tf-align-center",
+                            2,
+                            fmt.alignment == TextAlignment::Center,
+                            TfAction::Align(TextAlignment::Center),
+                            fg,
+                            accent,
+                            surface,
+                            border,
+                            cx,
                         ),
                         Self::tf_icon_button(
-                            "tf-align-right", 3, fmt.alignment == TextAlignment::Right,
-                            TfAction::Align(TextAlignment::Right), fg, accent, surface, border, cx,
+                            "tf-align-right",
+                            3,
+                            fmt.alignment == TextAlignment::Right,
+                            TfAction::Align(TextAlignment::Right),
+                            fg,
+                            accent,
+                            surface,
+                            border,
+                            cx,
                         ),
                         Self::tf_icon_button(
-                            "tf-align-justify", 4, fmt.alignment == TextAlignment::Justify,
-                            TfAction::Align(TextAlignment::Justify), fg, accent, surface, border, cx,
+                            "tf-align-justify",
+                            4,
+                            fmt.alignment == TextAlignment::Justify,
+                            TfAction::Align(TextAlignment::Justify),
+                            fg,
+                            accent,
+                            surface,
+                            border,
+                            cx,
                         ),
                     ]),
             )
@@ -465,47 +536,97 @@ impl PdfWindow {
                     .justify_between()
                     .children([
                         Self::tf_icon_button(
-                            "tf-bold", 5, fmt.bold, TfAction::Bold,
-                            fg, accent, surface, border, cx,
+                            "tf-bold",
+                            5,
+                            fmt.bold,
+                            TfAction::Bold,
+                            fg,
+                            accent,
+                            surface,
+                            border,
+                            cx,
                         ),
                         Self::tf_icon_button(
-                            "tf-italic", 6, fmt.italic, TfAction::Italic,
-                            fg, accent, surface, border, cx,
+                            "tf-italic",
+                            6,
+                            fmt.italic,
+                            TfAction::Italic,
+                            fg,
+                            accent,
+                            surface,
+                            border,
+                            cx,
                         ),
                         Self::tf_icon_button(
-                            "tf-superscript", 7, fmt.superscript, TfAction::Superscript,
-                            fg, accent, surface, border, cx,
+                            "tf-superscript",
+                            7,
+                            fmt.superscript,
+                            TfAction::Superscript,
+                            fg,
+                            accent,
+                            surface,
+                            border,
+                            cx,
                         ),
                         Self::tf_icon_button(
-                            "tf-subscript", 8, fmt.subscript, TfAction::Subscript,
-                            fg, accent, surface, border, cx,
+                            "tf-subscript",
+                            8,
+                            fmt.subscript,
+                            TfAction::Subscript,
+                            fg,
+                            accent,
+                            surface,
+                            border,
+                            cx,
                         ),
                     ]),
             )
             .child(divider())
             // Sections 7–9: spacing rows, icons 9–11.
             .child(self.tf_spacing_row(
-                "tf-line-spacing", 9, "Line Spacing",
+                "tf-line-spacing",
+                9,
+                "Line Spacing",
                 format!("{:.1}", fmt.line_spacing),
-                TfStep::LineSpacing(0.1), TfStep::LineSpacing(-0.1),
-                fg, muted, surface, border, cx,
+                TfStep::LineSpacing(0.1),
+                TfStep::LineSpacing(-0.1),
+                fg,
+                muted,
+                surface,
+                border,
+                cx,
             ))
             .child(self.tf_spacing_row(
-                "tf-paragraph-spacing", 10, "Paragraph After Spacing",
+                "tf-paragraph-spacing",
+                10,
+                "Paragraph After Spacing",
                 format!("{:.0}", fmt.paragraph_after),
-                TfStep::ParagraphAfter(1.), TfStep::ParagraphAfter(-1.),
-                fg, muted, surface, border, cx,
+                TfStep::ParagraphAfter(1.),
+                TfStep::ParagraphAfter(-1.),
+                fg,
+                muted,
+                surface,
+                border,
+                cx,
             ))
             .child(self.tf_spacing_row(
-                "tf-character-spacing", 11, "Character Spacing",
+                "tf-character-spacing",
+                11,
+                "Character Spacing",
                 format!("{:.1}", fmt.character_spacing),
-                TfStep::CharacterSpacing(0.1), TfStep::CharacterSpacing(-0.1),
-                fg, muted, surface, border, cx,
+                TfStep::CharacterSpacing(0.1),
+                TfStep::CharacterSpacing(-0.1),
+                fg,
+                muted,
+                surface,
+                border,
+                cx,
             ))
             .child(divider())
             // Arrange Objects: 17pt heading, 10pt gap, icons 12–15.
             .child(
-                div().w_full()
+                div()
+                    .w_full()
                     .child(heading("Arrange Objects", px(17.)))
                     .child(
                         div()
@@ -517,20 +638,48 @@ impl PdfWindow {
                             .justify_between()
                             .children([
                                 Self::tf_icon_button(
-                                    "tf-bring-front", 12, false, TfAction::BringToFront,
-                                    fg, accent, surface, border, cx,
+                                    "tf-bring-front",
+                                    12,
+                                    false,
+                                    TfAction::BringToFront,
+                                    fg,
+                                    accent,
+                                    surface,
+                                    border,
+                                    cx,
                                 ),
                                 Self::tf_icon_button(
-                                    "tf-bring-forward", 13, false, TfAction::BringForward,
-                                    fg, accent, surface, border, cx,
+                                    "tf-bring-forward",
+                                    13,
+                                    false,
+                                    TfAction::BringForward,
+                                    fg,
+                                    accent,
+                                    surface,
+                                    border,
+                                    cx,
                                 ),
                                 Self::tf_icon_button(
-                                    "tf-send-backward", 14, false, TfAction::SendBackward,
-                                    fg, accent, surface, border, cx,
+                                    "tf-send-backward",
+                                    14,
+                                    false,
+                                    TfAction::SendBackward,
+                                    fg,
+                                    accent,
+                                    surface,
+                                    border,
+                                    cx,
                                 ),
                                 Self::tf_icon_button(
-                                    "tf-send-back", 15, false, TfAction::SendToBack,
-                                    fg, accent, surface, border, cx,
+                                    "tf-send-back",
+                                    15,
+                                    false,
+                                    TfAction::SendToBack,
+                                    fg,
+                                    accent,
+                                    surface,
+                                    border,
+                                    cx,
                                 ),
                             ]),
                     ),

@@ -45,14 +45,19 @@ pub(crate) fn with_state<R>(f: impl FnOnce(&mut AbiState) -> R) -> R {
 }
 
 pub(crate) fn next_slot(documents: &[Option<arc_pdfium::Document>]) -> usize {
-    documents.iter().position(Option::is_none).unwrap_or(documents.len())
+    documents
+        .iter()
+        .position(Option::is_none)
+        .unwrap_or(documents.len())
 }
 
 pub(crate) fn get_document(
     state: &mut AbiState,
     handle: ArcPdfDocument,
 ) -> Result<&mut arc_pdfium::Document, ArcPdfStatus> {
-    let index = (handle.0 as usize).checked_sub(1).ok_or(ArcPdfStatus::ERR_INVALID_HANDLE)?;
+    let index = (handle.0 as usize)
+        .checked_sub(1)
+        .ok_or(ArcPdfStatus::ERR_INVALID_HANDLE)?;
     state
         .documents
         .get_mut(index)
@@ -92,7 +97,11 @@ pub(crate) fn read_c_string(value: *const c_char) -> Result<String, ArcPdfStatus
         .map_err(|_| ArcPdfStatus::ERR_INVALID_ARGUMENT)
 }
 
-pub(crate) fn resolve_string(callback: Option<ArcPdfLocalizeFn>, key: &str, fallback: &str) -> String {
+pub(crate) fn resolve_string(
+    callback: Option<ArcPdfLocalizeFn>,
+    key: &str,
+    fallback: &str,
+) -> String {
     let Some(callback) = callback else {
         return fallback.to_owned();
     };
@@ -123,7 +132,10 @@ pub(crate) fn resolve_string(callback: Option<ArcPdfLocalizeFn>, key: &str, fall
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-pub(crate) fn locate_resource(callback: Option<ArcPdfResourceLocatorFn>, kind: &str) -> Option<String> {
+pub(crate) fn locate_resource(
+    callback: Option<ArcPdfResourceLocatorFn>,
+    kind: &str,
+) -> Option<String> {
     let callback = callback?;
     let kind_c = CString::new(kind).ok()?;
     let mut buffer = vec![0i8; 1024];
@@ -139,4 +151,3 @@ pub(crate) fn locate_resource(callback: Option<ArcPdfResourceLocatorFn>, kind: &
         .collect();
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
-

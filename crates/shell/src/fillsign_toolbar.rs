@@ -106,7 +106,6 @@ impl FillSignTool {
             Self::Stamp => Some(arc_pdf_model::FillSignTool::Stamp),
             Self::Image => Some(arc_pdf_model::FillSignTool::Image),
             Self::Selection | Self::Hand => None,
-
         }
     }
 
@@ -121,7 +120,6 @@ impl FillSignTool {
             Self::Cross => arc_pdf_canvas::ToolKind::FillCross,
             Self::Stamp => arc_pdf_canvas::ToolKind::FillStamp,
             Self::Image => arc_pdf_canvas::ToolKind::FillImage,
-
         }
     }
 }
@@ -133,6 +131,12 @@ impl EventEmitter<FillSignToolSelected> for FillSignToolbar {}
 
 pub struct FillSignToolbar {
     selected: FillSignTool,
+}
+
+impl Default for FillSignToolbar {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl FillSignToolbar {
@@ -190,7 +194,9 @@ impl FillSignToolbar {
             .on_click(cx.listener(move |this, _, _, cx| this.select(tool, cx)))
             .child(
                 div()
-                    .id(ElementId::Name(format!("fillsign-tool-{tool:?}-wash").into()))
+                    .id(ElementId::Name(
+                        format!("fillsign-tool-{tool:?}-wash").into(),
+                    ))
                     .size(WASH_SIZE)
                     .flex()
                     .items_center()
@@ -198,7 +204,12 @@ impl FillSignToolbar {
                     .rounded(px(6.))
                     .bg(if selected { HOVER_BG } else { CLEAR_BG })
                     .group_hover(hover_group, |style| style.bg(HOVER_BG))
-                    .child(svg().data(tool.icon()).size(ICON_SIZE).text_color(icon_color)),
+                    .child(
+                        svg()
+                            .data(tool.icon())
+                            .size(ICON_SIZE)
+                            .text_color(icon_color),
+                    ),
             )
     }
 }

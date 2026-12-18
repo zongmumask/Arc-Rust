@@ -160,7 +160,8 @@ impl<'doc> FormHandler<'doc> {
             right: 0.0,
             top: 0.0,
         };
-        if serial::with_pdfium(|| unsafe { sys::FPDFAnnot_GetRect(annot.as_ptr(), &mut raw) }) == 0 {
+        if serial::with_pdfium(|| unsafe { sys::FPDFAnnot_GetRect(annot.as_ptr(), &mut raw) }) == 0
+        {
             return None;
         }
         let height = page.size().ok()?.height;
@@ -179,12 +180,7 @@ impl<'doc> FormHandler<'doc> {
     /// Write a complete value to the widget at `point` and regenerate its
     /// appearance. Mirrors Swift `setTextFieldValue` (bypasses PWL focus so
     /// non-ASCII values render immediately).
-    pub fn set_text_field_value(
-        &self,
-        point: (f64, f64),
-        value: &str,
-        page: &Page<'_>,
-    ) -> bool {
+    pub fn set_text_field_value(&self, point: (f64, f64), value: &str, page: &Page<'_>) -> bool {
         let value = wide::to_pdfium(value);
         serial::with_pdfium(|| unsafe {
             ext::FPDF_Form_SetTextFieldValue(

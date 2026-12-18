@@ -3,8 +3,8 @@
 //! All FPDF calls stay inside the crate's serial boundary; only owned,
 //! sendable records leave this module.
 
-use arc_pdfium::{to_pdfium, with_pdfium, Document, UserBookmark};
 use arc_pdf_model::PageId;
+use arc_pdfium::{to_pdfium, with_pdfium, Document, UserBookmark};
 use arc_pdfium_ext as ext;
 use arc_pdfium_sys as sys;
 use std::ptr::NonNull;
@@ -32,29 +32,28 @@ fn title_of(handle: sys::FPDF_BOOKMARK) -> String {
 pub fn read_user_bookmarks(document: &Document) -> Vec<UserBookmark> {
     with_pdfium(|| {
         let mut group = None;
-        let mut child = unsafe { sys::FPDFBookmark_GetFirstChild(document.handle(), std::ptr::null_mut()) };
+        let mut child =
+            unsafe { sys::FPDFBookmark_GetFirstChild(document.handle(), std::ptr::null_mut()) };
         while let Some(handle) = NonNull::new(child) {
             if title_of(handle.as_ptr()) == GROUP_TITLE {
                 group = Some(handle);
                 break;
             }
-            child = unsafe {
-                sys::FPDFBookmark_GetNextSibling(document.handle(), handle.as_ptr())
-            };
+            child = unsafe { sys::FPDFBookmark_GetNextSibling(document.handle(), handle.as_ptr()) };
         }
         let Some(group) = group else {
             return Vec::new();
         };
         let mut result = Vec::new();
-        let mut item = unsafe { sys::FPDFBookmark_GetFirstChild(document.handle(), group.as_ptr()) };
+        let mut item =
+            unsafe { sys::FPDFBookmark_GetFirstChild(document.handle(), group.as_ptr()) };
         while let Some(handle) = NonNull::new(item) {
             let title = title_of(handle.as_ptr());
             let dest = unsafe { sys::FPDFBookmark_GetDest(document.handle(), handle.as_ptr()) };
             let (page, top_y) = NonNull::new(dest)
                 .map(|dest| {
-                    let index = unsafe {
-                        sys::FPDFDest_GetDestPageIndex(document.handle(), dest.as_ptr())
-                    };
+                    let index =
+                        unsafe { sys::FPDFDest_GetDestPageIndex(document.handle(), dest.as_ptr()) };
                     let mut has_x = 0;
                     let mut has_y = 0;
                     let mut has_zoom = 0;
@@ -73,15 +72,17 @@ pub fn read_user_bookmarks(document: &Document) -> Vec<UserBookmark> {
                         );
                     }
                     (
-                        if index >= 0 { Some(PageId(index as u32)) } else { None },
+                        if index >= 0 {
+                            Some(PageId(index as u32))
+                        } else {
+                            None
+                        },
                         if has_y != 0 { y } else { -1.0 },
                     )
                 })
                 .unwrap_or((None, -1.0));
             result.push(UserBookmark { title, page, top_y });
-            item = unsafe {
-                sys::FPDFBookmark_GetNextSibling(document.handle(), handle.as_ptr())
-            };
+            item = unsafe { sys::FPDFBookmark_GetNextSibling(document.handle(), handle.as_ptr()) };
         }
         result
     })
@@ -102,9 +103,7 @@ fn group_handle(document: &Document) -> Option<NonNull<sys::fpdf_bookmark_t__>> 
 fn bookmark_page(document: &Document, handle: sys::FPDF_BOOKMARK) -> Option<usize> {
     let dest = unsafe { sys::FPDFBookmark_GetDest(document.handle(), handle) };
     NonNull::new(dest).and_then(|dest| {
-        let index = unsafe {
-            sys::FPDFDest_GetDestPageIndex(document.handle(), dest.as_ptr())
-        };
+        let index = unsafe { sys::FPDFDest_GetDestPageIndex(document.handle(), dest.as_ptr()) };
         (index >= 0).then_some(index as usize)
     })
 }
@@ -134,9 +133,7 @@ pub fn toggle_user_bookmark(document: &Document, page: usize, title: &str, top_y
             return false;
         }
 
-        let mut item = unsafe {
-            sys::FPDFBookmark_GetFirstChild(document.handle(), group)
-        };
+        let mut item = unsafe { sys::FPDFBookmark_GetFirstChild(document.handle(), group) };
         while let Some(handle) = NonNull::new(item) {
             if bookmark_page(document, handle.as_ptr()) == Some(page) {
                 let removed = unsafe {
@@ -144,9 +141,7 @@ pub fn toggle_user_bookmark(document: &Document, page: usize, title: &str, top_y
                 };
                 return removed == 0;
             }
-            item = unsafe {
-                sys::FPDFBookmark_GetNextSibling(document.handle(), handle.as_ptr())
-            };
+            item = unsafe { sys::FPDFBookmark_GetNextSibling(document.handle(), handle.as_ptr()) };
         }
 
         let title_wide = to_pdfium(title);

@@ -39,7 +39,11 @@ unsafe extern "C" fn write_block(
         return 0;
     }
     let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size as usize) };
-    if let Err(error) = state.file.write_all(bytes).and_then(|()| state.file.flush()) {
+    if let Err(error) = state
+        .file
+        .write_all(bytes)
+        .and_then(|()| state.file.flush())
+    {
         state.error = Some(EngineError::new(format!("save write failed: {error}")));
         return 0;
     }
@@ -145,8 +149,8 @@ mod tests {
     #[test]
     fn save_failure_is_reported_without_overwriting_destination() {
         let runtime = crate::PdfiumRuntime::init();
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/smoke.pdf");
+        let fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/smoke.pdf");
         let doc = runtime.open_document(&fixture).expect("open fixture");
         let dir = tempfile::tempdir().expect("temp dir");
         let dir = dir.path();
@@ -160,7 +164,9 @@ mod tests {
         let error = save_document(&doc, &blocked).unwrap_err();
         assert!(error.to_string().contains("create temp file failed"));
 
-        assert_eq!(std::fs::read(&destination).expect("sentinel intact"), SENTINEL);
+        assert_eq!(
+            std::fs::read(&destination).expect("sentinel intact"),
+            SENTINEL
+        );
     }
-
 }

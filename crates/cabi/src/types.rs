@@ -57,4 +57,3 @@ pub struct ArcPdfHostHooks {
     pub ocr_resource: Option<ArcPdfResourceLocatorFn>,
     pub font_resource: Option<ArcPdfResourceLocatorFn>,
 }
-

@@ -258,7 +258,11 @@ mod tests {
     #[test]
     fn switch_returns_empty_session_for_cleanup_without_commit() {
         let mut state = ToolState::default();
-        state.begin_session(PageId(0), 1, EditCommand::RemoveWatermark(PageId(0), String::new()));
+        state.begin_session(
+            PageId(0),
+            1,
+            EditCommand::RemoveWatermark(PageId(0), String::new()),
+        );
         let (receipt, commit) = state.switch_tool(WorkMode::Read, ToolKind::Read);
         assert!(receipt.end_empty);
         assert!(!receipt.commit_active);

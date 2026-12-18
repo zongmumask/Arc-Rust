@@ -26,18 +26,16 @@ fn normalize(locale: &str) -> String {
     let value = locale.replace('_', "-").to_lowercase();
     let base = value.split('-').next().unwrap_or_default();
     match base {
-        "zh" => {
-            if value.contains("hant")
-                || value.contains("-tw")
-                || value.contains("-hk")
-                || value.contains("-mo")
-            {
-                "zh-Hant"
-            } else {
-                "zh-Hans"
-            }
-            .into()
+        "zh" => if value.contains("hant")
+            || value.contains("-tw")
+            || value.contains("-hk")
+            || value.contains("-mo")
+        {
+            "zh-Hant"
+        } else {
+            "zh-Hans"
         }
+        .into(),
         "pt" => "pt-BR".into(),
         "ja" | "ko" | "de" | "fr" | "it" | "es" | "ru" | "uk" => base.into(),
         _ => "en".into(),
@@ -103,7 +101,10 @@ mod tests {
         // Regression: settings keys were shown raw when the catalog was
         // binary-searched but not strictly sorted.
         assert_eq!(tr("settings.section.general").as_ref(), "通用");
-        assert_eq!(tr("settings.general.defaultPageZoom").as_ref(), "默认页面缩放");
+        assert_eq!(
+            tr("settings.general.defaultPageZoom").as_ref(),
+            "默认页面缩放"
+        );
         assert_eq!(tr("Fit Width").as_ref(), "适合宽度");
     }
 }

@@ -382,7 +382,11 @@ impl PathBuilder {
             self.raw.build()
         };
         let mut polys: Vec<Vec<Point<f32>>> = Vec::new();
-        let mut flat = Flattener { tolerance, polys: &mut polys, current: point(0.0, 0.0) };
+        let mut flat = Flattener {
+            tolerance,
+            polys: &mut polys,
+            current: point(0.0, 0.0),
+        };
         let rule = match self.style {
             PathStyle::Stroke(options) => {
                 if let Some(outline) = Self::stroked(&path, &options, self.dash_array.as_deref()) {
@@ -392,7 +396,9 @@ impl PathBuilder {
                             tiny_skia_path::PathSegment::MoveTo(p) => flat.move_to(at(p)),
                             tiny_skia_path::PathSegment::LineTo(p) => flat.line_to(at(p)),
                             tiny_skia_path::PathSegment::QuadTo(c, p) => flat.quad_to(at(c), at(p)),
-                            tiny_skia_path::PathSegment::CubicTo(c1, c2, p) => flat.cubic_to(at(c1), at(c2), at(p)),
+                            tiny_skia_path::PathSegment::CubicTo(c1, c2, p) => {
+                                flat.cubic_to(at(c1), at(c2), at(p))
+                            }
                             tiny_skia_path::PathSegment::Close => {}
                         }
                     }
@@ -406,7 +412,9 @@ impl PathBuilder {
                         Event::Begin { at: p } => flat.move_to(at(p)),
                         Event::Line { to, .. } => flat.line_to(at(to)),
                         Event::Quadratic { ctrl, to, .. } => flat.quad_to(at(ctrl), at(to)),
-                        Event::Cubic { ctrl1, ctrl2, to, .. } => flat.cubic_to(at(ctrl1), at(ctrl2), at(to)),
+                        Event::Cubic {
+                            ctrl1, ctrl2, to, ..
+                        } => flat.cubic_to(at(ctrl1), at(ctrl2), at(to)),
                         Event::End { .. } => {}
                     }
                 }
@@ -414,7 +422,11 @@ impl PathBuilder {
             }
         };
         polys.retain(|p| p.len() >= 3);
-        if polys.iter().flatten().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
+        if polys
+            .iter()
+            .flatten()
+            .any(|p| !p.x.is_finite() || !p.y.is_finite())
+        {
             bail!("path has a non-finite point");
         }
         Ok((polys, rule))
@@ -494,7 +506,10 @@ impl Path {
                 pad: 0,
             })
             .collect();
-        Self { curves: curves.into(), even_odd: self.even_odd }
+        Self {
+            curves: curves.into(),
+            even_odd: self.even_odd,
+        }
     }
 
     /// Whether the path paints nothing.
@@ -532,14 +547,27 @@ impl Flattener<'_> {
     }
     fn quad_to(&mut self, ctrl: Point<f32>, to: Point<f32>) {
         let l = |p: Point<f32>| lyon_path::math::point(p.x, p.y);
-        let segment = QuadraticBezierSegment { from: l(self.current), ctrl: l(ctrl), to: l(to) };
-        segment.for_each_flattened(self.tolerance, &mut |line| self.line_to(point(line.to.x, line.to.y)));
+        let segment = QuadraticBezierSegment {
+            from: l(self.current),
+            ctrl: l(ctrl),
+            to: l(to),
+        };
+        segment.for_each_flattened(self.tolerance, &mut |line| {
+            self.line_to(point(line.to.x, line.to.y))
+        });
         self.current = to;
     }
     fn cubic_to(&mut self, ctrl1: Point<f32>, ctrl2: Point<f32>, to: Point<f32>) {
         let l = |p: Point<f32>| lyon_path::math::point(p.x, p.y);
-        let segment = CubicBezierSegment { from: l(self.current), ctrl1: l(ctrl1), ctrl2: l(ctrl2), to: l(to) };
-        segment.for_each_flattened(self.tolerance, &mut |line| self.line_to(point(line.to.x, line.to.y)));
+        let segment = CubicBezierSegment {
+            from: l(self.current),
+            ctrl1: l(ctrl1),
+            ctrl2: l(ctrl2),
+            to: l(to),
+        };
+        segment.for_each_flattened(self.tolerance, &mut |line| {
+            self.line_to(point(line.to.x, line.to.y))
+        });
         self.current = to;
     }
 }

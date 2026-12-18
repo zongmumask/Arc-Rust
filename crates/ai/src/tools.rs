@@ -35,7 +35,8 @@ pub struct AIToolResult {
 #[async_trait]
 pub trait AITool: Send + Sync {
     fn definition(&self) -> AIToolDefinition;
-    async fn execute(&self, arguments: &serde_json::Value, context: &ToolContext) -> Result<String>;
+    async fn execute(&self, arguments: &serde_json::Value, context: &ToolContext)
+        -> Result<String>;
 }
 
 /// Host-provided document seam. Mirrors `PDFDocumentContext` protocol.
@@ -45,18 +46,30 @@ pub struct ToolContext {
     pub file_path: String,
     pub supports_vision: bool,
     /// Implementing these is supplied by the host (arc-pdf-shell) via closures.
-    pub page_text: Box<dyn Fn(usize, usize) -> Result<String> + Send + Sync>,
-    pub search: Box<dyn Fn(&str) -> Result<String> + Send + Sync>,
-    pub list_annotations: Box<dyn Fn(usize) -> Result<String> + Send + Sync>,
-    pub get_bookmarks: Box<dyn Fn() -> Result<String> + Send + Sync>,
-    pub navigate: Box<dyn Fn(usize) -> Result<()> + Send + Sync>,
-    pub render_page: Box<dyn Fn(usize, f32) -> Result<String> + Send + Sync>,
-    pub process_document: Box<dyn Fn(&str, &str, Option<&str>) -> Result<String> + Send + Sync>,
+    pub page_text: PageTextFn,
+    pub search: SearchFn,
+    pub list_annotations: ListAnnotationsFn,
+    pub get_bookmarks: GetBookmarksFn,
+    pub navigate: NavigateFn,
+    pub render_page: RenderPageFn,
+    pub process_document: ProcessDocumentFn,
 }
+
+type PageTextFn = Box<dyn Fn(usize, usize) -> Result<String> + Send + Sync>;
+type SearchFn = Box<dyn Fn(&str) -> Result<String> + Send + Sync>;
+type ListAnnotationsFn = Box<dyn Fn(usize) -> Result<String> + Send + Sync>;
+type GetBookmarksFn = Box<dyn Fn() -> Result<String> + Send + Sync>;
+type NavigateFn = Box<dyn Fn(usize) -> Result<()> + Send + Sync>;
+type RenderPageFn = Box<dyn Fn(usize, f32) -> Result<String> + Send + Sync>;
+type ProcessDocumentFn = Box<dyn Fn(&str, &str, Option<&str>) -> Result<String> + Send + Sync>;
 
 macro_rules! arg {
     ($args:expr, $key:expr, $default:expr) => {
-        $args.get($key).and_then(|v| v.as_str()).unwrap_or($default).to_string()
+        $args
+            .get($key)
+            .and_then(|v| v.as_str())
+            .unwrap_or($default)
+            .to_string()
     };
 }
 
@@ -78,7 +91,10 @@ impl AITool for GetDocumentInfo {
         }
     }
     async fn execute(&self, _: &serde_json::Value, ctx: &ToolContext) -> Result<String> {
-        Ok(format!("Title: {}\nPages: {}\nPath: {}", ctx.title, ctx.page_count, ctx.file_path))
+        Ok(format!(
+            "Title: {}\nPages: {}\nPath: {}",
+            ctx.title, ctx.page_count, ctx.file_path
+        ))
     }
 }
 
@@ -104,7 +120,9 @@ impl AITool for GetPageText {
         let page = arg_usize!(args, "page", 1);
         let max_length = arg_usize!(args, "max_length", 2000);
         if page == 0 || page > ctx.page_count {
-            return Err(AIError::ToolExecutionFailed(format!("Page {page} out of range")));
+            return Err(AIError::ToolExecutionFailed(format!(
+                "Page {page} out of range"
+            )));
         }
         let text = (ctx.page_text)(page, max_length)?;
         Ok(if text.len() >= max_length {
@@ -181,7 +199,9 @@ impl AITool for GoToPage {
     async fn execute(&self, args: &serde_json::Value, ctx: &ToolContext) -> Result<String> {
         let page = arg_usize!(args, "page", 1);
         if page == 0 || page > ctx.page_count {
-            return Err(AIError::ToolExecutionFailed(format!("Page {page} out of range")));
+            return Err(AIError::ToolExecutionFailed(format!(
+                "Page {page} out of range"
+            )));
         }
         (ctx.navigate)(page)?;
         Ok(format!("Navigated to page {page}"))
@@ -208,7 +228,9 @@ impl AITool for RenderPage {
     }
     async fn execute(&self, args: &serde_json::Value, ctx: &ToolContext) -> Result<String> {
         if !ctx.supports_vision {
-            return Err(AIError::ToolNotFound("render_page (provider has no vision support)".into()));
+            return Err(AIError::ToolNotFound(
+                "render_page (provider has no vision support)".into(),
+            ));
         }
         let page = arg_usize!(args, "page", 1);
         let scale = args.get("scale").and_then(|v| v.as_f64()).unwrap_or(2.0) as f32;
@@ -287,6 +309,13 @@ pub fn compress_tool_result(text: &str) -> String {
         return text.to_string();
     }
     let head: String = text.chars().take(2000).collect();
-    let tail: String = text.chars().rev().take(1000).collect::<Vec<_>>().into_iter().rev().collect();
+    let tail: String = text
+        .chars()
+        .rev()
+        .take(1000)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
     format!("{head}\n…[truncated]…\n{tail}")
 }

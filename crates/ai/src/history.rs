@@ -34,7 +34,7 @@ pub fn document_key(path: &str) -> String {
 
 fn base64_encode(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let b0 = chunk[0] as u32;
         let b1 = *chunk.get(1).unwrap_or(&0) as u32;
@@ -42,8 +42,16 @@ fn base64_encode(bytes: &[u8]) -> String {
         let n = (b0 << 16) | (b1 << 8) | b2;
         out.push(TABLE[((n >> 18) & 63) as usize] as char);
         out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -113,7 +121,9 @@ impl ChatHistoryStore {
 
     /// Evict oldest documents beyond `max_documents` (AIChatHistoryStore:107-123).
     pub fn evict_if_needed(&self, max_documents: usize) {
-        let Ok(entries) = std::fs::read_dir(&self.base_dir) else { return };
+        let Ok(entries) = std::fs::read_dir(&self.base_dir) else {
+            return;
+        };
         let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
             .flatten()
             .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("json"))
@@ -140,6 +150,12 @@ pub struct HistoryManager {
     cache: HashMap<String, Vec<AIMessage>>,
 }
 
+impl Default for HistoryManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl HistoryManager {
     pub fn new() -> Self {
         Self {
@@ -154,17 +170,17 @@ impl HistoryManager {
             return;
         }
         if !self.current_document_id.is_empty() {
-            self.cache.insert(
-                self.current_document_id.clone(),
-                self.messages.clone(),
-            );
+            self.cache
+                .insert(self.current_document_id.clone(), self.messages.clone());
         }
         self.current_document_id = id.to_string();
-        let loaded = self
-            .cache
-            .remove(id)
-            .unwrap_or_else(|| store.load(id));
-        self.messages = loaded.into_iter().rev().take(MAX_MESSAGES_IN_MEMORY).rev().collect();
+        let loaded = self.cache.remove(id).unwrap_or_else(|| store.load(id));
+        self.messages = loaded
+            .into_iter()
+            .rev()
+            .take(MAX_MESSAGES_IN_MEMORY)
+            .rev()
+            .collect();
     }
 
     pub fn append(&mut self, message: AIMessage, store: &ChatHistoryStore) {

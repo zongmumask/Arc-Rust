@@ -37,7 +37,8 @@ impl PdfWindow {
         }
         self.close_annotation_panel(cx);
         let actor = self.actor.clone();
-        self.reader.update(cx, |reader, cx| reader.clear_selection(cx));
+        self.reader
+            .update(cx, |reader, cx| reader.clear_selection(cx));
         cx.spawn(async move |this, cx| {
             let status = actor.undo().await.ok().and_then(Result::ok);
             let snapshot = actor.edit_snapshot().await.ok().and_then(Result::ok);
@@ -47,7 +48,9 @@ impl PdfWindow {
                     window.can_undo = status.can_undo;
                     window.can_redo = status.can_redo;
                     if status.applied {
-                        window.reader.update(cx, |reader, cx| reader.reload_annotations(cx));
+                        window
+                            .reader
+                            .update(cx, |reader, cx| reader.reload_annotations(cx));
                     }
                 }
                 if let Some(snapshot) = snapshot {
@@ -68,7 +71,8 @@ impl PdfWindow {
         }
         self.close_annotation_panel(cx);
         let actor = self.actor.clone();
-        self.reader.update(cx, |reader, cx| reader.clear_selection(cx));
+        self.reader
+            .update(cx, |reader, cx| reader.clear_selection(cx));
         cx.spawn(async move |this, cx| {
             let status = actor.redo().await.ok().and_then(Result::ok);
             let snapshot = actor.edit_snapshot().await.ok().and_then(Result::ok);
@@ -78,7 +82,9 @@ impl PdfWindow {
                     window.can_undo = status.can_undo;
                     window.can_redo = status.can_redo;
                     if status.applied {
-                        window.reader.update(cx, |reader, cx| reader.reload_annotations(cx));
+                        window
+                            .reader
+                            .update(cx, |reader, cx| reader.reload_annotations(cx));
                     }
                 }
                 if let Some(snapshot) = snapshot {

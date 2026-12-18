@@ -231,12 +231,18 @@ pub fn resize_overlay<V: ChromeHost>(cx: &mut Context<V>) -> AnyElement {
                 let width = split.width_for_pointer(event.position.x, other_width, viewport);
                 this.chrome_set_width(edge, width, cx);
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                this.chrome_end_drag(cx);
-            }))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                this.chrome_end_drag(cx);
-            })),
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.chrome_end_drag(cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.chrome_end_drag(cx);
+                }),
+            ),
     )
     .with_priority(4)
     .into_any_element()

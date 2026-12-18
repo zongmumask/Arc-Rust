@@ -384,7 +384,12 @@ mod tests {
 
     #[test]
     fn ligature_span_emits_semantic_text_once() {
-        let mut ligature = GlyphInfo::simple(0xFB01, 'ﬁ', Vec2::new(0.0, 0.0), Rect::new(0.0, 0.0, 8.0, 12.0));
+        let mut ligature = GlyphInfo::simple(
+            0xFB01,
+            'ﬁ',
+            Vec2::new(0.0, 0.0),
+            Rect::new(0.0, 0.0, 8.0, 12.0),
+        );
         ligature.semantic_text = "fi".into();
         ligature.semantic_span_id = Some(1);
         let mut run = run("A");
@@ -398,11 +403,30 @@ mod tests {
     #[test]
     fn structural_breaks_are_preserved_and_soft_breaks_hidden() {
         let mut run = run("ab");
-        let mut soft = GlyphInfo::simple(b' ' as u32, ' ', Vec2::new(12.0, 0.0), Rect::new(12.0, 0.0, 3.0, 12.0));
+        let mut soft = GlyphInfo::simple(
+            b' ' as u32,
+            ' ',
+            Vec2::new(12.0, 0.0),
+            Rect::new(12.0, 0.0, 3.0, 12.0),
+        );
         soft.is_soft_line_break = true;
-        let mut hard = GlyphInfo::simple(b'\n' as u32, '\n', Vec2::new(15.0, 0.0), Rect::new(15.0, 0.0, 0.0, 12.0));
+        let mut hard = GlyphInfo::simple(
+            b'\n' as u32,
+            '\n',
+            Vec2::new(15.0, 0.0),
+            Rect::new(15.0, 0.0, 0.0, 12.0),
+        );
         hard.is_hard_line_break = true;
-        run.glyphs.extend([soft, hard, GlyphInfo::simple(b'c' as u32, 'c', Vec2::new(15.0, -14.0), Rect::new(15.0, -14.0, 6.0, 12.0))]);
+        run.glyphs.extend([
+            soft,
+            hard,
+            GlyphInfo::simple(
+                b'c' as u32,
+                'c',
+                Vec2::new(15.0, -14.0),
+                Rect::new(15.0, -14.0, 6.0, 12.0),
+            ),
+        ]);
         let model = TextModel::from_runs(PageId(0), vec![run]);
         assert_eq!(model.semantic_string(), "ab\nc");
     }

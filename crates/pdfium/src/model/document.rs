@@ -141,7 +141,6 @@ impl Document {
     pub fn outline(&self) -> Vec<crate::OutlineNode> {
         crate::bookmark::outline_snapshot(&self.bookmarks())
     }
-
 }
 
 impl Drop for Document {
