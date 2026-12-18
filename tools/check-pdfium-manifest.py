@@ -75,14 +75,15 @@ def as_sha256(value: object, label: str) -> str:
     return value
 
 
-def check_target(config: dict, target: str) -> list[str]:
+def check_target(config: dict, target: str, root: Path | None = None) -> list[str]:
     """Verify one target. Returns human-readable success lines."""
     targets = config.get("targets", {})
     if target not in targets:
         raise CheckError(f"unknown target '{target}' (see scripts/build-pdfium --list-targets)")
 
     artifact_cfg = config.get("artifacts", {})
-    root = ROOT / artifact_cfg.get("root", "artifacts/pdfium")
+    root = root if root is not None else ROOT / artifact_cfg.get("root", "artifacts/pdfium")
+    root = root.resolve()
     artifact_dir = root / target
     manifest_path = artifact_dir / artifact_cfg.get("manifest", "manifest.json")
     if not manifest_path.is_file():
@@ -255,16 +256,22 @@ def main() -> int:
         action="append",
         help="artifact target to verify (repeatable); default: every configured target",
     )
+    parser.add_argument(
+        "--root",
+        help="artifact root (default: artifacts.root from pdfium-revision.toml); "
+             "use prebuilt/pdfium for Git-tracked libraries",
+    )
     args = parser.parse_args()
 
     try:
         config = load_revision_manifest()
+        root = (ROOT / args.root).resolve() if args.root else None
         targets = args.target or list(config.get("targets", {}))
         if not targets:
             raise CheckError("no targets configured in pdfium-revision.toml")
         for target in targets:
             print(f"CHECK {target}")
-            for line in check_target(config, target):
+            for line in check_target(config, target, root):
                 print(line)
             print(f"PASS  {target}")
     except CheckError as exc:
