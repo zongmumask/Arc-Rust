@@ -1,0 +1,17 @@
+[package]
+name = "arc-pdf-fill-sign"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Fill and sign form fields"
+
+[dependencies]
+arc-pdf-comment = { path = "../comment" }
+arc-pdf-model = { path = "../model" }
+arc-pdfium = { path = "../pdfium" }
+arc-pdfium-sys = { path = "../../ffi/pdfium-sys" }
+arc-pdfium-ext = { path = "../../ffi/pdfium-ext" }
+
+[lints]
+workspace = true

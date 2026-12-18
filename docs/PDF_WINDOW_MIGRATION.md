@@ -18,22 +18,22 @@
 
 ## 2. Rust 模块布局
 
-- `crates/arc-pdf-ui/src/pdf.rs`：窗口级三栏骨架与可拖拽分隔条（sidebar/inspector 先留白）。
-- `crates/arc-pdf-view/src/`：明确的 GPUI 视图类型：
+- `crates/shell/src/pdf.rs`：窗口级三栏骨架与可拖拽分隔条（sidebar/inspector 先留白）。
+- `crates/canvas/src/`：明确的 GPUI 视图类型：
   - `pdf_view.rs`：`PdfView`（对应 Swift `PDFView + DocumentView`），滚动容器、页面几何、viewport、可见页生命周期。
   - `page_view.rs`：`PageView`（对应 Swift `PageView`），单页 preview、tiles、guards 与绘制状态。
   - `tool_state.rs`：P3 Tool/Session 纯状态机（六个 Swift work mode、单一活动 session、
     `switch_tool` 顺序与 ESC 语义）。
   - `annotation_layer.rs`：批注稳定身份、subtype+生命周期表示选择与幂等 layer key。
-- `crates/arc-pdf-runtime/src/`：阅读管线，按职责拆分：
+- `crates/worker/src/`：阅读管线，按职责拆分：
   - `actor.rs` + `actor/{guard,message,types,worker}.rs`：专用线程 PDFium actor、请求消息、可见性守卫。
   - `actor/{edit,session}.rs`：send-safe 编辑快照与四阶段提交会话；
     `controller` 仅消费快照，裸 PDFium 句柄留在 worker。
-  - 旧 `controller.rs` 过渡层已移除；窗口挂载 `PdfView`，`PageView` 为独立 entity，GPUI 视图职责集中在 `arc-pdf-view`。
+  - 旧 `controller.rs` 过渡层已移除；窗口挂载 `PdfView`，`PageView` 为独立 entity，GPUI 视图职责集中在 `arc-pdf-canvas`。
   - `cache.rs`：文档级 WebP preview cache 与 FIFO-by-timestamp 淘汰。
   - `geometry.rs`：页面 frame、严格可见/扩展预取集合、preview scale（2×，1600px 上限）。
-- `crates/arc-pdf-engine/src/page.rs` / `document.rs`：`render_region` 在真正 PDFium 调用前重复检查 guard。
-- `crates/arc-pdf-engine/src/{save,session,undo,editor,commands}.rs`：P2 原子保存、
+- `crates/pdfium/src/page.rs` / `document.rs`：`render_region` 在真正 PDFium 调用前重复检查 guard。
+- `crates/pdfium/src/{save,session,undo,editor,commands}.rs`：P2 原子保存、
   幂等会话提交、命令式 Undo 与唯一写盘入口（见 `docs/P2_ACCEPTANCE.md`）。
 
 ## 3. 运行语义
@@ -66,4 +66,4 @@ Swift `PDFSidebarPanelController` / `PDFNavigationPanelState` 的子面板按 `P
   `NavigationEvent::SelectAnnotation` 携带稳定身份，批注编辑仍未迁移。
 - `Search`：逐页文本搜索（`TextPage::find`），显示页码与命中片段；点击跳转到命中 rect；输入采用键盘事件追加/退格，未做中文输入法/组合编辑。
 
-Rust 对应：`crates/arc-pdf-view/src/navigation/{mod,panel}.rs`。`PdfWindow` 左栏展开时挂载 `NavigationPanelState` entity，并在文档打开后同步页数与当前页。
+Rust 对应：`crates/canvas/src/navigation/{mod,panel}.rs`。`PdfWindow` 左栏展开时挂载 `NavigationPanelState` entity，并在文档打开后同步页数与当前页。

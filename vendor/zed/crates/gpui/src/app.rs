@@ -355,12 +355,18 @@ impl Application {
     }
 
     /// Register a handler to be invoked when the platform instructs the application
-    /// to open one or more URLs.
-    pub fn on_open_urls<F>(&self, callback: F) -> &Self
+    /// to open one or more URLs. The callback receives the live `App`, matching
+    /// `on_reopen`, so applications can open windows directly from the event.
+    pub fn on_open_urls<F>(&self, mut callback: F) -> &Self
     where
-        F: 'static + FnMut(Vec<String>),
+        F: 'static + FnMut(Vec<String>, &mut App),
     {
-        self.0.borrow().platform.on_open_urls(Box::new(callback));
+        let this = Rc::downgrade(&self.0);
+        self.0.borrow().platform.on_open_urls(Box::new(move |urls| {
+            if let Some(app) = this.upgrade() {
+                callback(urls, &mut app.borrow_mut());
+            }
+        }));
         self
     }
 

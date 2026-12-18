@@ -1,0 +1,12 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Architecture and layering checks for the Arc PDF workspace"
+
+[dependencies]
+
+[lints]
+workspace = true

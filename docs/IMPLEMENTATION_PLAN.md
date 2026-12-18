@@ -45,12 +45,12 @@
 1. Rust workspace 与工具链。
 2. PDFium 构建系统：先只完整支持 macOS arm64/x86_64，但配置与目录结构预留 Windows/Linux。
 3. PDFium public C API binding；扩展机制按 A/B/C 分层预留。
-4. `arc-pdf-core`：文档模型、页几何、generation、viewport。
-5. `arc-pdf-engine`：PDFium 封装、文档/文本/批注与可逆编辑（进程级串行域）。
+4. `arc-pdf-model`：文档模型、页几何、generation、viewport。
+5. `arc-pdfium`：PDFium 封装、文档/文本/批注与可逆编辑（进程级串行域）。
 6. `arc-pdf-render`：preview + tile + 缓存 + 调度（无 GPUI）。
-7. `arc-pdf-ui`：GPUI `LibraryWindow` 与 `PdfWindow` 等价窗口；`ui::platform` 与 `ui::i18n` 作为内部模块。
-8. `arc-pdf-runtime`：单写入者 PDFium actor、render gate 与 worker。
-9. `arc-pdf-view`：GPUI 视图层。
+7. `arc-pdf-shell`：GPUI `LibraryWindow` 与 `PdfWindow` 等价窗口；`ui::platform` 与 `ui::i18n` 作为内部模块。
+8. `arc-pdf-worker`：单写入者 PDFium actor、render gate 与 worker。
+9. `arc-pdf-canvas`：GPUI 视图层。
 10. 工程体系：文档、规范、CI/CD、测试、回归、fuzz、benchmark、release。
 
 **【非目标】** 首版不做：
@@ -114,10 +114,10 @@ Cargo.toml
 rust-toolchain.toml
 Cargo.lock
 crates/
-  arc-pdf-core/
-  arc-pdf-engine/
+  arc-pdf-model/
+  arc-pdfium/
   arc-pdf-render/
-  arc-pdf-ui/
+  arc-pdf-shell/
 ffi/
   arc-pdfium-sys/
   arc-pdfium-ext/
@@ -141,7 +141,7 @@ docs/
 .github/workflows/
 ```
 
-**【验收】** `cargo metadata --locked` 成功；workspace 成员清晰；`arc-pdf-core` 不依赖 GPUI/PDFium（可用 `cargo tree -p arc-pdf-core` 检查）。
+**【验收】** `cargo metadata --locked` 成功；workspace 成员清晰；`arc-pdf-model` 不依赖 GPUI/PDFium（可用 `cargo tree -p arc-pdf-model` 检查）。
 
 ### 1.3 版本与工具链 pin
 
@@ -163,27 +163,27 @@ docs/
 **【实施】** 依赖方向严格单向：
 
 ```text
-arc-pdf-core     无 GPUI / 无 PDFium / 无平台 API
+arc-pdf-model     无 GPUI / 无 PDFium / 无平台 API
     ↑
-arc-pdf-engine   依赖 arc-pdf-core + arc-pdfium-sys；PDFium 封装 + 进程级串行域
+arc-pdfium   依赖 arc-pdf-model + arc-pdfium-sys；PDFium 封装 + 进程级串行域
     ↑
-arc-pdf-runtime  依赖 engine + core；单写入者 PDFium actor、gate、worker
+arc-pdf-worker  依赖 engine + core；单写入者 PDFium actor、gate、worker
     ↑
-arc-pdf-render   依赖 arc-pdf-core；调度、缓存、preview/tile；无 GPUI
+arc-pdf-render   依赖 arc-pdf-model；调度、缓存、preview/tile；无 GPUI
     ↑
-arc-pdf-view     依赖 core + render + runtime；GPUI 视图、选择、批注层
+arc-pdf-canvas     依赖 core + render + runtime；GPUI 视图、选择、批注层
     ↑
-arc-pdf-ui       依赖 GPUI + view + runtime；窗口、面板、Element
+arc-pdf-shell       依赖 GPUI + view + runtime；窗口、面板、Element
     ↑
 arc-pdf-app      根二进制；启动、菜单、窗口管理
 
-平台适配与国际化位于 arc-pdf-ui 的 ui::platform / ui::i18n 模块
+平台适配与国际化位于 arc-pdf-shell 的 ui::platform / ui::i18n 模块
 ```
 
 **【验收】**
 
-- `cargo test -p arc-pdf-core -p arc-pdf-render` 可在无窗口环境执行。
-- `arc-pdf-ui` 之外不允许出现 PDFium C 类型。
+- `cargo test -p arc-pdf-model -p arc-pdf-render` 可在无窗口环境执行。
+- `arc-pdf-shell` 之外不允许出现 PDFium C 类型。
 - `arc-pdf-render` 之外不允许直接创建 GPUI `RenderImage`。
 
 ### 2.2 Rust / GPUI 职责
@@ -192,10 +192,10 @@ arc-pdf-app      根二进制；启动、菜单、窗口管理
 
 | 模块 | 负责 | 不负责 |
 |---|---|---|
-| `arc-pdf-core` | DocumentId/PageId、PageGeometry、generation、viewport、命令/事件语义 | 渲染、线程、GPUI、PDFium |
-| `arc-pdf-engine` | PDFium init、句柄、渲染请求、bitmap buffer、FIFO close | UI、缓存策略、滚动 |
+| `arc-pdf-model` | DocumentId/PageId、PageGeometry、generation、viewport、命令/事件语义 | 渲染、线程、GPUI、PDFium |
+| `arc-pdfium` | PDFium init、句柄、渲染请求、bitmap buffer、FIFO close | UI、缓存策略、滚动 |
 | `arc-pdf-render` | visible/prefetch 集合、tile key、scale bucket、调度、去重、取消、缓存 | GPUI 绘制、PDFium 句柄 |
-| `arc-pdf-ui` | GPUI Window/Entity/Element、paint_image、输入事件；`ui::platform` 平台适配 | PDFium 调用、复杂缓存策略 |
+| `arc-pdf-shell` | GPUI Window/Entity/Element、paint_image、输入事件；`ui::platform` 平台适配 | PDFium 调用、复杂缓存策略 |
 
 **【验收】** `cargo clippy --workspace --all-targets -- -D warnings` 通过；模块边界由 code review checklist 检查。
 
@@ -292,8 +292,8 @@ arc-pdf-app      根二进制；启动、菜单、窗口管理
 
 **【实施】**
 
-- `ffi/arc-pdfium-sys`：bindgen public headers；C 类型只在 sys crate 内部。
-- `ffi/arc-pdfium-ext`：按 A/B/C 分层：
+- `ffi/pdfium-sys`：bindgen public headers；C 类型只在 sys crate 内部。
+- `ffi/pdfium-ext`：按 A/B/C 分层：
   - A：public-only C shim，稳定 ABI。
   - B：内部 helper 依赖，声明 `required_pdfium_sha` 或兼容区间。
   - C：内部 ABI/私有成员依赖，绑定单一 SHA，需要显式启用 feature。
@@ -361,7 +361,7 @@ python3 tools/check-golden.py
 
 ### 6.1 单元测试
 
-**【实施】** 在 `arc-pdf-core`/`arc-pdf-render` 覆盖：
+**【实施】** 在 `arc-pdf-model`/`arc-pdf-render` 覆盖：
 
 - page rect ∩ extendedVisibleRect / visibleRect。
 - 128pt tile 网格切分、边界格、`ceil` pixel size。
@@ -370,7 +370,7 @@ python3 tools/check-golden.py
 - cache key 稳定性（generation/theme/flags/role）。
 - cancel/duplicate/stale result 状态机。
 
-**【验收】** `cargo test -p arc-pdf-core -p arc-pdf-render` 无窗口可跑。
+**【验收】** `cargo test -p arc-pdf-model -p arc-pdf-render` 无窗口可跑。
 
 ### 6.2 渲染回归
 
@@ -460,7 +460,7 @@ python3 tools/check-golden.py
 | 项 | 内容 |
 |---|---|
 | 目标 | Rust 能打开 PDF 并渲染单页 PNG |
-| 范围 | PDFium 构建脚本、revision manifest、`arc-pdfium-sys`、`arc-pdf-engine`、CLI |
+| 范围 | PDFium 构建脚本、revision manifest、`arc-pdfium-sys`、`arc-pdfium`、CLI |
 | 实施 | `FPDF_InitLibraryWithConfig`；`FPDF_LoadDocument`；`FPDF_GetPageSizeByIndex`；`FPDF_LoadPage`；`FPDF_RenderPageBitmapWithMatrix` |
 | 交付 | `arc-pdf-cli render --pdf fixtures/simple.pdf --page 0 --out /tmp/page.png` |
 | 验证 | 与 Swift 基线做像素比较；manifest 校验 |
@@ -472,7 +472,7 @@ python3 tools/check-golden.py
 | 项 | 内容 |
 |---|---|
 | 目标 | 渲染策略完全独立于 GPUI 可测试 |
-| 范围 | `arc-pdf-core`、`arc-pdf-render`、调度/缓存/取消/generation |
+| 范围 | `arc-pdf-model`、`arc-pdf-render`、调度/缓存/取消/generation |
 | 实施 | 128pt tile、scale bucket、visible/prefetch 集合、优先级、in-flight、LRU/TTL |
 | 交付 | 调度器单元测试 + fuzz + CLI 批量渲染 |
 | 验证 | fuzz 不变量；cache bytes 不越界；无重复/过期结果 |
@@ -484,7 +484,7 @@ python3 tools/check-golden.py
 | 项 | 内容 |
 |---|---|
 | 目标 | 建立用户要求的窗口流程 |
-| 范围 | `arc-pdf-ui`（含 `ui::platform`）、窗口状态机、文件打开 |
+| 范围 | `arc-pdf-shell`（含 `ui::platform`）、窗口状态机、文件打开 |
 | 实施 | GPUI `LibraryWindow`：显示 PDF 列表/打开按钮；`PDFWindow`：承载 PDF 视图；AppDelegate 等价状态机 |
 | 交付 | 从 Library 打开 fixture PDF 后显示 PDFWindow，即使渲染暂为占位 |
 | 验证 | harness 场景 1–3、6；窗口关闭后回到 Library |
@@ -570,7 +570,7 @@ python3 tools/check-golden.py
 **【预留】** Windows/Linux 不改业务代码即可接入：
 
 - `scripts/build-pdfium --target windows-x86_64` / `linux-x86_64`。
-- `arc-pdf-ui::platform` 的 `FileDialog` / `MemoryPressure` / `SystemFonts` trait 实现。
+- `arc-pdf-shell::platform` 的 `FileDialog` / `MemoryPressure` / `SystemFonts` trait 实现。
 - CI job 先保证 `cargo check --target <triple>` 和 PDFium manifest 构建通过。
 - UI 发布延后到 Phase 7 之后。
 

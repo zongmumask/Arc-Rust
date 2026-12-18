@@ -177,14 +177,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
 
 [[package]]
-name = "arc-pdf-abi"
-version = "0.1.0"
-dependencies = [
- "arc-pdf-core",
- "arc-pdf-engine",
-]
-
-[[package]]
 name = "arc-pdf-ai"
 version = "0.1.0"
 dependencies = [
@@ -201,24 +193,127 @@ dependencies = [
 name = "arc-pdf-app"
 version = "0.1.0"
 dependencies = [
- "arc-pdf-ui",
+ "arc-pdf-engine",
+ "arc-pdf-shell",
  "embed-resource",
  "gpui",
  "gpui_platform",
  "log",
+ "url",
+]
+
+[[package]]
+name = "arc-pdf-cabi"
+version = "0.1.0"
+dependencies = [
+ "arc-pdf-model",
+ "arc-pdfium",
+]
+
+[[package]]
+name = "arc-pdf-canvas"
+version = "0.1.0"
+dependencies = [
+ "arc-pdf-engine",
+ "arc-pdf-model",
+ "arc-pdf-render",
+ "arc-pdf-worker",
+ "arc-pdfium",
+ "gpui",
+ "image",
+ "log",
+ "resvg",
 ]
 
 [[package]]
 name = "arc-pdf-cli"
 version = "0.1.0"
 dependencies = [
- "arc-pdf-core",
- "arc-pdf-engine",
+ "arc-pdf-model",
+ "arc-pdfium",
  "image",
 ]
 
 [[package]]
-name = "arc-pdf-core"
+name = "arc-pdf-comment"
+version = "0.1.0"
+dependencies = [
+ "arc-pdf-model",
+ "arc-pdfium",
+ "arc-pdfium-ext",
+ "arc-pdfium-sys",
+ "log",
+]
+
+[[package]]
+name = "arc-pdf-edit"
+version = "0.1.0"
+dependencies = [
+ "arc-pdf-model",
+ "arc-pdfium",
+ "arc-pdfium-ext",
+ "arc-pdfium-sys",
+ "core-text",
+ "image",
+ "log",
+]
+
+[[package]]
+name = "arc-pdf-engine"
+version = "0.1.0"
+dependencies = [
+ "arc-pdf-comment",
+ "arc-pdf-edit",
+ "arc-pdf-export",
+ "arc-pdf-fill-sign",
+ "arc-pdf-layer",
+ "arc-pdf-ocr",
+ "arc-pdf-organize",
+ "arc-pdf-outline",
+ "arc-pdf-prepare-form",
+ "arc-pdf-search",
+ "arc-pdfium",
+]
+
+[[package]]
+name = "arc-pdf-export"
+version = "0.1.0"
+dependencies = [
+ "arc-pdf-organize",
+]
+
+[[package]]
+name = "arc-pdf-fill-sign"
+version = "0.1.0"
+dependencies = [
+ "arc-pdf-comment",
+ "arc-pdf-model",
+ "arc-pdfium",
+ "arc-pdfium-ext",
+ "arc-pdfium-sys",
+]
+
+[[package]]
+name = "arc-pdf-layer"
+version = "0.1.0"
+dependencies = [
+ "arc-pdfium",
+]
+
+[[package]]
+name = "arc-pdf-library"
+version = "0.1.0"
+dependencies = [
+ "arc-pdf-model",
+ "arc-pdf-worker",
+ "gpui",
+ "image",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "arc-pdf-model"
 version = "0.1.0"
 dependencies = [
  "serde",
@@ -226,51 +321,81 @@ dependencies = [
 ]
 
 [[package]]
-name = "arc-pdf-engine"
+name = "arc-pdf-navigation"
 version = "0.1.0"
 dependencies = [
- "arc-pdf-core",
+ "arc-pdf-canvas",
+ "arc-pdf-model",
+ "arc-pdf-render",
+ "arc-pdf-search",
+ "arc-pdf-worker",
+ "arc-pdfium",
+ "gpui",
+ "log",
+]
+
+[[package]]
+name = "arc-pdf-ocr"
+version = "0.1.0"
+dependencies = [
+ "arc-pdf-model",
+]
+
+[[package]]
+name = "arc-pdf-organize"
+version = "0.1.0"
+dependencies = [
+ "arc-pdf-model",
+ "arc-pdfium",
  "arc-pdfium-ext",
  "arc-pdfium-sys",
- "core-text",
- "image",
- "log",
- "tempfile",
- "thiserror 2.0.21",
+]
+
+[[package]]
+name = "arc-pdf-outline"
+version = "0.1.0"
+dependencies = [
+ "arc-pdf-model",
+ "arc-pdfium",
+ "arc-pdfium-ext",
+ "arc-pdfium-sys",
+]
+
+[[package]]
+name = "arc-pdf-prepare-form"
+version = "0.1.0"
+dependencies = [
+ "arc-pdfium",
 ]
 
 [[package]]
 name = "arc-pdf-render"
 version = "0.1.0"
 dependencies = [
- "arc-pdf-core",
+ "arc-pdf-model",
  "image",
 ]
 
 [[package]]
-name = "arc-pdf-runtime"
+name = "arc-pdf-search"
 version = "0.1.0"
 dependencies = [
- "arc-pdf-core",
- "arc-pdf-engine",
- "arc-pdf-render",
- "futures",
- "gpui",
- "image",
- "log",
- "tempfile",
- "thiserror 2.0.21",
+ "arc-pdf-model",
+ "arc-pdfium",
 ]
 
 [[package]]
-name = "arc-pdf-ui"
+name = "arc-pdf-shell"
 version = "0.1.0"
 dependencies = [
  "arc-pdf-ai",
- "arc-pdf-core",
+ "arc-pdf-canvas",
  "arc-pdf-engine",
- "arc-pdf-runtime",
- "arc-pdf-view",
+ "arc-pdf-library",
+ "arc-pdf-model",
+ "arc-pdf-navigation",
+ "arc-pdf-worker",
+ "arc-pdfium",
  "base64 0.22.1",
  "futures",
  "gpui",
@@ -286,17 +411,40 @@ dependencies = [
 ]
 
 [[package]]
-name = "arc-pdf-view"
+name = "arc-pdf-worker"
 version = "0.1.0"
 dependencies = [
- "arc-pdf-core",
- "arc-pdf-engine",
+ "arc-pdf-comment",
+ "arc-pdf-edit",
+ "arc-pdf-fill-sign",
+ "arc-pdf-model",
+ "arc-pdf-organize",
+ "arc-pdf-outline",
  "arc-pdf-render",
- "arc-pdf-runtime",
+ "arc-pdf-search",
+ "arc-pdfium",
+ "futures",
  "gpui",
  "image",
  "log",
- "resvg",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "arc-pdfium"
+version = "0.1.0"
+dependencies = [
+ "arc-pdf-comment",
+ "arc-pdf-edit",
+ "arc-pdf-model",
+ "arc-pdfium-ext",
+ "arc-pdfium-sys",
+ "core-text",
+ "image",
+ "log",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -7093,6 +7241,10 @@ name = "xmlwriter"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
+
+[[package]]
+name = "xtask"
+version = "0.1.0"
 
 [[package]]
 name = "y4m"

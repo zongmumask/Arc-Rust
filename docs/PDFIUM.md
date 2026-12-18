@@ -7,7 +7,7 @@ the same high-level strategy as ArcPDFium, without CocoaPods or XCFramework
 coupling.
 
 - The PDFium core is built infrequently per target.
-- Arc extensions are compiled in Rust-side crates (`ffi/arc-pdfium-ext`, later).
+- Arc extensions are compiled in Rust-side crates (`ffi/pdfium-ext`, later).
 - Public-style C ABI is preferred for extensions.
 - B/C-layer extensions are bound to a specific `pdfium.revision` through the manifest.
 

@@ -95,7 +95,7 @@ multiply_path_tiles_pipeline_state
 
 ## 应用层修改点
 
-`crates/arc-pdf-view/src/pdf_view.rs`：
+`crates/canvas/src/pdf_view.rs`：
 
 - `.ink` 不再因为 highlighter 被切到 AP 位图
 - pen ink 与 highlighter ink 都保持 vector geometry
@@ -116,7 +116,7 @@ window.with_blend_mode(BlendMode::Multiply, |window| {
   - y origin 使用 page 单位：`scroll_origin.y / zoom`
   - paint 时再补 `bounds.origin - scroll_origin`
 
-左侧批注列表 `crates/arc-pdf-view/src/navigation/annotations.rs` 中 ink 缩略图原本已用 `with_blend_mode`，现在因为 GPUI patch 生效，也会变成真正的矢量 multiply。
+左侧批注列表 `crates/canvas/src/navigation/annotations.rs` 中 ink 缩略图原本已用 `with_blend_mode`，现在因为 GPUI patch 生效，也会变成真正的矢量 multiply。
 
 ## 验证
 
@@ -124,13 +124,13 @@ window.with_blend_mode(BlendMode::Multiply, |window| {
 
 ```bash
 cargo check -p arc-pdf-app
-cargo test -p arc-pdf-view
+cargo test -p arc-pdf-canvas
 ```
 
 说明：
 
 - `cargo check -p arc-pdf-app` 通过
-- `cargo test -p arc-pdf-view` 通过
+- `cargo test -p arc-pdf-canvas` 通过
 - `cargo test -p gpui` 在当前 vendored 环境下无法完整运行，原因是缺少 dev-dependencies 和若干示例资源文件（如 `proptest`、`postage`、字体资源），与本次补丁无关
 
 ## 升级 / 同步检查清单
@@ -188,4 +188,4 @@ grep -R "multiply_path_tiles" vendor/zed/crates/gpui_apple/src
 - 黄色 highlighter ink 以矢量 multiply 显示且文字可见
 - 左侧批注列表缩略图显示正确
 - `cargo check -p arc-pdf-app` 通过
-- `cargo test -p arc-pdf-view` 通过
+- `cargo test -p arc-pdf-canvas` 通过

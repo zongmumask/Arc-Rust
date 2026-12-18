@@ -557,13 +557,13 @@ arc-pdf/
 ├─ rust-toolchain.toml
 ├─ Cargo.lock
 ├─ crates/
-│  ├─ arc-pdf-core/                 # 无 GPUI、无 PDFium：文档模型、几何、generation、命令
+│  ├─ arc-pdf-model/                 # 无 GPUI、无 PDFium：文档模型、几何、generation、命令
 │  │  └─ src/{model,geometry,document,events,commands}.rs
-│  ├─ arc-pdf-engine/               # PDFium actor：句柄、渲染请求、bitmap buffer
+│  ├─ arc-pdfium/               # PDFium actor：句柄、渲染请求、bitmap buffer
 │  │  └─ src/{actor,handles,render,bitmap,error}.rs
 │  ├─ arc-pdf-render/               # 无 GPUI 的调度与缓存策略：preview/tile/key/LRU
 │  │  └─ src/{scheduler,keys,preview,tiles,cache,viewport,telemetry}.rs
-│  ├─ arc-pdf-ui/                   # GPUI Workspace/PdfView/PageElement/overlays
+│  ├─ arc-pdf-shell/                   # GPUI Workspace/PdfView/PageElement/overlays
 │  │  └─ src/{app,pdf_view,page_element,overlays,input,theme}.rs
 │  └─ arc-pdf-platform/             # 文件访问、系统 dialog、内存压力、平台适配 trait
 │     └─ src/{fs,file_dialog,memory_pressure,mac,win,linux}.rs
@@ -582,19 +582,19 @@ arc-pdf/
 依赖方向严格单向：
 
 ```text
-arc-pdf-core  ← arc-pdf-engine  ← arc-pdf-render  ← arc-pdf-ui
+arc-pdf-model  ← arc-pdfium  ← arc-pdf-render  ← arc-pdf-shell
        ↑                 ↑                 ↑
 arc-pdf-platform（trait 定义；实现按 target gate 注入）
 ```
 
-**【建议】** `arc-pdf-render` 不依赖 GPUI：它输出带元数据的 `Raster`。`arc-pdf-ui` 才把 `Raster` 转成 GPUI `RenderImage` 并 `paint_image`。这样渲染策略可以在无窗口 CI 中完整测试。
+**【建议】** `arc-pdf-render` 不依赖 GPUI：它输出带元数据的 `Raster`。`arc-pdf-shell` 才把 `Raster` 转成 GPUI `RenderImage` 并 `paint_image`。这样渲染策略可以在无窗口 CI 中完整测试。
 
 ### 5.3 关键数据结构与接口示例
 
 **【建议】** 以下接口示意用于说明边界，不是最终 API。
 
 ```rust
-// arc-pdf-core：值与标识，无句柄
+// arc-pdf-model：值与标识，无句柄
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DocumentId(u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -658,7 +658,7 @@ pub struct RenderRequest {
 ```
 
 ```rust
-// arc-pdf-engine：actor 私有句柄，不暴露到 UI
+// arc-pdfium：actor 私有句柄，不暴露到 UI
 pub struct PdfiumDocumentActor {
     doc_handle: FpdfDocumentHandle,   // 私有 opaque handle 新类型，!Send 由 actor 线程约束
     pages: HashMap<PageId, PageHandle>,
@@ -704,7 +704,7 @@ pub enum EngineEvent {
 **【建议】**
 
 1. `arc-pdfium-sys` 只 bindgen PDFium **public** 头：`fpdfview.h`、`fpdf_annot.h`、`fpdf_formfill.h`、`fpdf_text.h` 等，版本由 `pdfium-revision.toml` 固定。C 类型只出现在 sys crate 内部。
-2. `arc-pdf-engine` 启动一个**进程级专用 OS 线程**，持有全部 PDFium 全局状态与 document/page/form handles。UI 通过 channel 发送 `EngineCommand`；引擎通过 channel/GPUI foreground hook 回传 `EngineEvent`。
+2. `arc-pdfium` 启动一个**进程级专用 OS 线程**，持有全部 PDFium 全局状态与 document/page/form handles。UI 通过 channel 发送 `EngineCommand`；引擎通过 channel/GPUI foreground hook 回传 `EngineEvent`。
 3. 不开多个 PDFium 线程，也不把 PDFium 工作丢进 GPUI 的通用 `background_executor`；后者只用于非 PDFium 的解码/压缩/IO。
 4. `PdfiumRuntime` 用 `OnceLock`-式守卫集中 `FPDF_InitLibraryWithConfig`；进程退出时显式 shutdown/drain，替代现有“每 Document init 一次、无 DestroyLibrary”的状态。
 5. 句柄生命周期由 actor 消息管理：`Close { doc }` 按 FIFO 排在所有 `Render` 之后；不存在 Swift `deinit` 式隐式顺序假设。
@@ -791,7 +791,7 @@ struct DevicePixel { x: u32, y: u32 }   // 含 window.scale_factor()
   - `prepaint` 计算 preview/tile 的绘制矩形、clip、hitbox，写入共享 LayoutCache；
   - `paint` 只读 cache，调用 `window.paint_image(...)` 画 preview 与 tiles；
   - 文本选区、链接、批注 hit-test 复用同一份几何。
-- `Raster → RenderImage` 的转换只在 `arc-pdf-ui` 发生；`window.drop_image` 后回收 buffer 到缓存 spare（参照 `src/board/render_vello.rs:215-243`）。
+- `Raster → RenderImage` 的转换只在 `arc-pdf-shell` 发生；`window.drop_image` 后回收 buffer 到缓存 spare（参照 `src/board/render_vello.rs:215-243`）。
 - 异步结果通过 `cx.update`/`cx.spawn` 回 foreground 更新 entity；**不在 paint 期间修改实体状态**，用 `cx.defer`/`on_next_frame`（参照 quiet-md 的 `cx.defer` 用法）。
 - 不移植 `CATiledLayer`：没有 `levelsOfDetail`、`levelsOfDetailBias`、系统 tileSize；所有网格、桶、优先级由 `arc-pdf-render` 明确控制。
 - 平台层用 trait：`FileSource`、`FileDialog`、`MemoryPressure`、`SystemFonts`；macOS 的 security-scoped bookmark、Windows 的 WebView/注册表、Linux 的 fontconfig 都留在 `arc-pdf-platform`。
@@ -881,7 +881,7 @@ Actions 全部用 commit SHA pin；docs-only PR 可跳过昂贵构建（参照 `
 
 **【建议】**
 
-1. **单元测试**（`arc-pdf-core`/`arc-pdf-render`，无窗口）：
+1. **单元测试**（`arc-pdf-model`/`arc-pdf-render`，无窗口）：
    - `cropBoxOffset` 方向、rotation、128pt 网格切分、`ceil` 像素计算、scale bucket 量化、cache key 稳定性。
 2. **PDF 渲染 golden 回归**：
    - fixtures 覆盖：普通文本、嵌入字体、透明/alpha、cropBox ≠ mediaBox、旋转页、表单、批注、高 zoomtile、超大页、损坏页。
@@ -929,7 +929,7 @@ Actions 全部用 commit SHA pin；docs-only PR 可跳过昂贵构建（参照 `
 | 项 | 内容 |
 |---|---|
 | 目标 | 建立无 GPUI、无 PDFium 的 core 与最小 GPUI 窗口 |
-| 范围 | Cargo workspace、toolchain、check 脚本、CI 最小 job、`arc-pdf-core` 几何/文档模型 |
+| 范围 | Cargo workspace、toolchain、check 脚本、CI 最小 job、`arc-pdf-model` 几何/文档模型 |
 | 实施 | 定义 `PageGeometry`、`DocumentId/PageId`、`ContentGeneration`；写坐标/网格单元测试；GPUI hello window |
 | 交付 | 可 `cargo test --workspace --locked` 通过的骨架；CI 首条绿线 |
 | 验证 | `scripts/check.sh`；macOS/Windows/Linux 均能 build |
@@ -965,7 +965,7 @@ Actions 全部用 commit SHA pin；docs-only PR 可跳过昂贵构建（参照 `
 | 项 | 内容 |
 |---|---|
 | 目标 | 在 GPUI 中显示 preview + tile，并支持滚动/缩放/页导航 |
-| 范围 | `arc-pdf-ui`、`PageElement`、虚拟页列表、overlay 基础 |
+| 范围 | `arc-pdf-shell`、`PageElement`、虚拟页列表、overlay 基础 |
 | 实施 | `Raster→RenderImage` 桥；`request_layout/prepaint/paint`；key diff splice；文本/批注 hitbox |
 | 验证 | harness 脚本：滚动、pinch、页跳转、主题切换；`compare.py` 像素回归 |
 | 交付 | 可用的 PDF 阅读视图 |
@@ -1027,7 +1027,7 @@ Actions 全部用 commit SHA pin；docs-only PR 可跳过昂贵构建（参照 `
 总体验收标准【建议】：
 
 1. 事实层面：本文所有【事实】条目可在对应仓库 HEAD 复核。
-2. 架构层面：`arc-pdf-core/engine/render` 可在无 GPUI 环境独立测试。
+2. 架构层面：`arc-pdf-model/engine/render` 可在无 GPUI 环境独立测试。
 3. 行为层面：preview + tile + 缓存 + 失效语义在随机 viewport fuzz 下不变量成立。
 4. 资源层面：CPU/GPU 缓存有明确上限，长会话无泄漏增长。
 5. 构建层面：三平台 CI 可重复构建，PDFium revision/patch/产物可审计。

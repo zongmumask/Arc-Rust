@@ -1,7 +1,7 @@
 # Arc PDF C ABI 契约（P0）
 
-`arc-pdf-abi` 是跨平台迁移的 L2→宿主边界。它把引擎封装为纯 C 符号，导出
-`libarc_pdf_abi.{dylib,a}`；Rust 句柄（`Document`/`Page`，含 `NonNull`）不会跨
+`arc-pdf-cabi` 是跨平台迁移的 L2→宿主边界。它把引擎封装为纯 C 符号，导出
+`libarc_pdf_cabi.{dylib,a}`；Rust 句柄（`Document`/`Page`，含 `NonNull`）不会跨
 过 ABI。
 
 命名约定：`ARCPDF_*` 用于常量，`arcpdf_*` 用于函数，`ArcPdf*` 用于类型。
@@ -19,7 +19,7 @@
 4. **错误通过显式参数**：`error_out/error_len` 由调用者提供，写入 UTF-8 错误
    消息；成功时为首个字节为 NUL 的空字符串。
 5. **所有引擎调用在进程唯一串行域上**：ABI 层不创建第二条 PDFium 执行路径，
-   而是通过 `PdfiumRuntime` / `arc-pdf-engine` 复用全局可重入锁。
+   而是通过 `PdfiumRuntime` / `arc-pdfium` 复用全局可重入锁。
 6. **注入接缝**：`arcpdf_set_host_hooks` 一次性装配本地化解析、OCR 资源定位、
    字体资源定位三个宿主回调；未装配时使用回退值。回调只接受基本类型与
    UTF-8 快照，不回传句柄。
@@ -49,8 +49,8 @@
 ## 验证
 
 ```sh
-cargo test -p arc-pdf-abi --locked
-nm -gU target/debug/libarc_pdf_abi.dylib | grep arcpdf_
+cargo test -p arc-pdf-cabi --locked
+nm -gU target/debug/libarc_pdf_cabi.dylib | grep arcpdf_
 ```
 
 P0 门禁 `scripts/check.sh` 包含 ABI 烟测与全工作区 check/test/clippy；

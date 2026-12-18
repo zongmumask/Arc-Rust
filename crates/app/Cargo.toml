@@ -1,0 +1,21 @@
+[package]
+name = "arc-pdf-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "GPUI desktop application for the Arc PDF reader"
+
+[dependencies]
+arc-pdf-engine = { path = "../engine" }
+gpui = { path = "../../vendor/zed/crates/gpui" }
+gpui_platform = { path = "../../vendor/zed/crates/gpui_platform", features = ["font-kit", "wayland", "x11"] }
+arc-pdf-shell = { path = "../shell" }
+log.workspace = true
+url = "2"
+
+[target.'cfg(target_os = "windows")'.build-dependencies]
+embed-resource = "3"
+
+[lints]
+workspace = true

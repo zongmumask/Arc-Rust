@@ -1,0 +1,18 @@
+[package]
+name = "arc-pdf-library"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Library recents, starred files and thumbnail cache"
+
+[dependencies]
+arc-pdf-model = { path = "../model" }
+arc-pdf-worker = { path = "../worker" }
+gpui = { path = "../../vendor/zed/crates/gpui" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints]
+workspace = true
