@@ -181,10 +181,11 @@ jobs:
             libxkbcommon-dev libxkbcommon-x11-dev \
             libfontconfig1-dev libfreetype6-dev libwayland-dev \
             libx11-xcb-dev libvulkan-dev libssl-dev \
-            libc++abi-dev libunwind-dev libclang-rt-22-dev
+            libc++abi-dev libunwind-dev
           curl -fsSL https://apt.llvm.org/llvm.sh -o /tmp/llvm.sh
           chmod +x /tmp/llvm.sh
           sudo /tmp/llvm.sh 22
+          sudo apt-get install -y libclang-rt-22-dev
 
       - name: Verify prebuilt PDFium library
         shell: bash
