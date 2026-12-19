@@ -9,6 +9,7 @@ validates the vendored copy again.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -36,6 +37,41 @@ def relative(path: Path) -> str:
         return path.relative_to(ROOT).as_posix()
     except ValueError:
         return path.as_posix()
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def copy_internal_headers(source: Path, dest: Path) -> dict[str, str]:
+    """Copy internal headers, dropping case-insensitive duplicate paths.
+
+    A case-sensitive Linux checkout may contain both ``Foo.h`` and ``foo.h``.
+    A case-insensitive macOS/Windows checkout cannot represent both, so keep
+    the lowercase variant and return hashes for the files actually copied.
+    """
+    dest.mkdir(parents=True, exist_ok=True)
+    selected: dict[str, str] = {}
+    for path in sorted(source.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(source).as_posix()
+        key = rel.lower()
+        previous = selected.get(key)
+        if previous is not None:
+            if path.name == path.name.lower() and previous != rel:
+                (dest / previous).unlink(missing_ok=True)
+            else:
+                continue
+        selected[key] = rel
+        target = dest / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, target)
+    return {rel: sha256_file(dest / rel) for rel in sorted(selected.values())}
 
 
 def build_info(target: str, source_root: str, dest_root: str, manifest: dict) -> str:
@@ -113,13 +149,16 @@ def main() -> int:
     print(f"[vendor] copying {args.target} -> {relative(dest_dir)}", flush=True)
     shutil.copy2(source_dir / lib_filename, dest_dir / lib_filename)
     shutil.copytree(source_dir / headers_name, dest_dir / headers_name)
-    shutil.copytree(source_dir / "internal_headers", dest_dir / "internal_headers")
+    internal_hashes = copy_internal_headers(
+        source_dir / "internal_headers", dest_dir / "internal_headers"
+    )
 
     dest_rel = relative(dest_root)
     manifest["artifacts"]["lib"] = f"{dest_rel}/{args.target}/{lib_filename}"
     manifest["artifacts"]["headers_dir"] = f"{dest_rel}/{args.target}/{headers_name}"
     manifest["artifacts"]["internal_headers_dir"] = f"{dest_rel}/{args.target}/internal_headers"
     manifest["out_dir"] = f"{dest_rel}/{args.target}/out"
+    manifest["artifacts"]["internal_headers_sha256"] = internal_hashes
     manifest["vendored"] = {
         "source_root": args.source_root,
         "dest_root": args.dest_root,
