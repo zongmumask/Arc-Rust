@@ -1,31 +1,15 @@
 name: Release
 
 on:
-  # TEMPORARY: branch pushes trigger validation runs while packages are being
-  # verified one by one. Restore to tag-only before handing this back.
   push:
-    branches:
-      - release-validation
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.1.0). Defaults to v0.1.0 for validation runs.'
-        required: false
-        type: string
-        default: 'v0.1.0'
-      target:
-        description: 'Build one target, or all six'
+        description: 'Release tag (e.g. v0.1.0). Required for workflow_dispatch.'
         required: true
-        type: choice
-        default: 'all'
-        options:
-          - all
-          - macos_arm64
-          - macos_x86_64
-          - windows_x86_64
-          - windows_arm64
-          - linux_x86_64
-          - linux_arm64
+        type: string
       create_release:
         description: 'Create a draft GitHub Release with uploaded assets'
         required: true
@@ -53,7 +37,6 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
       release_notes: ${{ steps.meta.outputs.release_notes }}
       targets: ${{ steps.meta.outputs.targets }}
-      full_matrix: ${{ steps.meta.outputs.full_matrix }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -71,15 +54,13 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.tag }}
-          INPUT_TARGET: ${{ inputs.target }}
         shell: bash
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             tag="$INPUT_TAG"
           else
-            # TEMPORARY: branch pushes are validation runs, not real releases.
-            tag="v0.1.0"
+            tag="$REF_NAME"
           fi
           if [ -z "$tag" ]; then
             echo "Release tag is required" >&2
@@ -106,7 +87,6 @@ jobs:
 
           python3 - <<'PY' > targets.json
           import json
-          import os
 
           all_targets = [
               {"name": "macos_arm64",    "os": "macos-26",        "rust_target": "aarch64-apple-darwin",     "package_script": "scripts/package-macos.sh",    "archive_glob": "dist/release/*.zip*"},
@@ -116,25 +96,12 @@ jobs:
               {"name": "linux_x86_64",   "os": "ubuntu-22.04",    "rust_target": "x86_64-unknown-linux-gnu",  "package_script": "scripts/package-linux.sh",    "archive_glob": "dist/release/*.tar.gz*"},
               {"name": "linux_arm64",    "os": "ubuntu-22.04-arm","rust_target": "aarch64-unknown-linux-gnu", "package_script": "scripts/package-linux.sh",    "archive_glob": "dist/release/*.tar.gz*"},
           ]
-          requested = os.environ.get("INPUT_TARGET", "all").strip()
-          names = {item["name"] for item in all_targets}
-          if requested == "all":
-              selected = all_targets
-          elif requested in names:
-              selected = [item for item in all_targets if item["name"] == requested]
-          else:
-              raise SystemExit(f"unknown target: {requested}")
-          print(json.dumps(selected, separators=(",", ":")))
+          print(json.dumps(all_targets, separators=(",", ":")))
           PY
 
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "targets=$(cat targets.json)" >> "$GITHUB_OUTPUT"
-          if [ "${INPUT_TARGET:-all}" = "all" ]; then
-            echo "full_matrix=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "full_matrix=false" >> "$GITHUB_OUTPUT"
-          fi
           echo "Resolved tag=$tag version=$version"
           echo "Selected targets: $(cat targets.json)"
 
@@ -222,7 +189,7 @@ jobs:
   release:
     name: Create draft GitHub release
     needs: [prepare, build]
-    if: needs.prepare.outputs.full_matrix == 'true' && (github.event_name == 'push' || inputs.create_release)
+    if: github.event_name == 'push' || inputs.create_release
     runs-on: ubuntu-22.04
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
