@@ -224,7 +224,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: prebuilt-${{ matrix.target.name }}
-          path: prebuilt/pdfium
+          path: prebuilt/pdfium/${{ matrix.target.name }}
           if-no-files-found: error
           retention-days: 7
 
