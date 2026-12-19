@@ -80,6 +80,7 @@ fn main() {
     // exported internal mirror, then the public C headers.
     let mut build = cc::Build::new();
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let msvc = target_env == "msvc";
     if msvc {
         // PDFium's internal headers require Clang: byteorder.h has an explicit
@@ -115,6 +116,15 @@ fn main() {
     for entry in std::fs::read_dir(&cpp_dir).expect("read extension cpp dir") {
         let path = entry.expect("dir entry").path();
         if path.extension().is_some_and(|ext| ext == "cpp") {
+            // Linux PDFium archives already define CPDF_PageContentGenerator,
+            // and rust-lld reports the extension's copy as duplicate symbols.
+            // No extension API references this class; skip it there.
+            if target_os == "linux"
+                && path.file_name().and_then(|n| n.to_str())
+                    == Some("cpdf_pagecontentgenerator.cpp")
+            {
+                continue;
+            }
             build.file(path);
         }
     }
