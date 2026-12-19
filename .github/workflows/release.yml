@@ -180,7 +180,8 @@ jobs:
             build-essential pkg-config cmake libclang-dev \
             libxkbcommon-dev libxkbcommon-x11-dev \
             libfontconfig1-dev libfreetype6-dev libwayland-dev \
-            libx11-xcb-dev libvulkan-dev libssl-dev
+            libx11-xcb-dev libvulkan-dev libssl-dev \
+            libc++abi-dev libunwind-dev
           curl -fsSL https://apt.llvm.org/llvm.sh -o /tmp/llvm.sh
           chmod +x /tmp/llvm.sh
           sudo /tmp/llvm.sh 22
