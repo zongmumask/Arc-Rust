@@ -228,6 +228,29 @@ to_chars_result to_chars(char* first, char* last, double value, chars_format fmt
         println!("cargo:rustc-link-lib=dl");
         println!("cargo:rustc-link-lib=rt");
         println!("cargo:rustc-link-lib=m");
+        if rust_target.contains("aarch64") {
+            // PDFium's libyuv objects use SME compiler-rt helpers that GCC
+            // does not provide. Link the Clang builtins explicitly.
+            let builtins = "libclang_rt.builtins-aarch64.a";
+            if let Ok(output) = std::process::Command::new("clang++-22")
+                .arg(format!("-print-file-name={builtins}"))
+                .output()
+            {
+                let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+                if path.is_file() {
+                    if let Some(parent) = path.parent() {
+                        println!("cargo:rustc-link-search=native={}", parent.display());
+                    }
+                    println!(
+                        "cargo:rustc-link-lib=static={}",
+                        builtins
+                            .strip_prefix("lib")
+                            .and_then(|name| name.strip_suffix(".a"))
+                            .unwrap_or(builtins)
+                    );
+                }
+            }
+        }
     }
 
     // ArcPDFKit consumes the whole public PDFium C surface through the
