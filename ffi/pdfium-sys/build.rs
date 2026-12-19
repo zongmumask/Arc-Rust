@@ -1,21 +1,5 @@
 use std::env;
-use std::path::{Path, PathBuf};
-
-fn collect_cpp_files(dir: &Path, files: &mut Vec<PathBuf>) {
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                collect_cpp_files(&path, files);
-            } else if path
-                .extension()
-                .is_some_and(|ext| ext == "cpp" || ext == "cc")
-            {
-                files.push(path);
-            }
-        }
-    }
-}
+use std::path::PathBuf;
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
@@ -107,7 +91,28 @@ fn main() {
             std::fs::create_dir_all(&generated).expect("create generated libc++ include dir");
             std::fs::write(
                 generated.join("__config_site"),
-                "#ifndef _LIBCPP_CONFIG_SITE\n#define _LIBCPP_CONFIG_SITE\n#define _LIBCPP_ABI_NAMESPACE __Cr\n#define _LIBCPP_ABI_VERSION 2\n#define _LIBCPP_NO_ABI_TAG\n#define _LIBCPP_DISABLE_VISIBILITY_ANNOTATIONS\n#define _LIBCPP_HAS_NO_VENDOR_AVAILABILITY_ANNOTATIONS\n#define _LIBCPP_ASSERTION_SEMANTIC_DEFAULT _LIBCPP_ASSERTION_SEMANTIC_OBSERVE\n#define _LIBCPP_HARDENING_MODE_DEFAULT _LIBCPP_HARDENING_MODE_NONE\n#define _LIBCPP_VERBOSE_ABORT(...) ::std::__libcpp_verbose_abort(__VA_ARGS__)\n#endif\n",
+                r#"#ifndef _LIBCPP_CONFIG_SITE
+#define _LIBCPP_CONFIG_SITE
+#define _LIBCPP_ABI_NAMESPACE __Cr
+#define _LIBCPP_ABI_NAMESPACE_LEN 3
+#define _LIBCPP_ABI_VERSION 2
+#define _LIBCPP_NO_ABI_TAG
+#define _LIBCPP_DISABLE_VISIBILITY_ANNOTATIONS
+#define _LIBCPP_HAS_VENDOR_AVAILABILITY_ANNOTATIONS 0
+#define _LIBCPP_ABI_FORCE_ITANIUM 1
+#define _LIBCPP_HAS_THREADS 1
+#define _LIBCPP_HAS_MONOTONIC_CLOCK 1
+#define _LIBCPP_HAS_THREAD_API_PTHREAD 1
+#define _LIBCPP_HAS_FILESYSTEM 1
+#define _LIBCPP_HAS_RANDOM_DEVICE 1
+#define _LIBCPP_HAS_LOCALIZATION 1
+#define _LIBCPP_HAS_UNICODE 1
+#define _LIBCPP_HAS_WIDE_CHARACTERS 1
+#define _LIBCPP_ASSERTION_SEMANTIC_DEFAULT _LIBCPP_ASSERTION_SEMANTIC_OBSERVE
+#define _LIBCPP_HARDENING_MODE_DEFAULT _LIBCPP_HARDENING_MODE_NONE
+#define _LIBCPP_VERBOSE_ABORT(...) ::std::__libcpp_verbose_abort(__VA_ARGS__)
+#endif
+"#,
             )
             .expect("write __config_site");
             std::fs::write(
@@ -115,8 +120,88 @@ fn main() {
                 "#ifndef _LIBCPP___ASSERTION_HANDLER\n#define _LIBCPP___ASSERTION_HANDLER\n#include <__config>\n#include <__verbose_abort>\n#define _LIBCPP_ASSERTION_HANDLER(message) _LIBCPP_VERBOSE_ABORT(\"%s\", message)\n#endif\n",
             )
             .expect("write __assertion_handler");
-            let mut files = Vec::new();
-            collect_cpp_files(&libcxx_root.join("src"), &mut files);
+
+            let shim = generated.join("to_chars_shim.cpp");
+            std::fs::write(
+                &shim,
+                r#"#include <charconv>
+#include <cstddef>
+#include <cstdio>
+#include <system_error>
+
+namespace std {
+namespace __Cr {
+
+to_chars_result to_chars(char* first, char* last, double value, chars_format fmt, int precision) {
+  if (first == nullptr || last == nullptr || first >= last) {
+    return {last, errc::value_too_large};
+  }
+
+  const std::size_t size = static_cast<std::size_t>(last - first);
+  const int fmt_value = static_cast<int>(fmt);
+  char conversion = 'e';
+  if ((fmt_value & 0x4) != 0) {
+    conversion = 'a';
+  } else if ((fmt_value & 0x3) == 0x3) {
+    conversion = 'g';
+  } else if ((fmt_value & 0x2) != 0) {
+    conversion = 'f';
+  }
+
+  int written;
+  if (precision >= 0) {
+    switch (conversion) {
+      case 'a': written = ::snprintf(first, size, "%.*a", precision, value); break;
+      case 'f': written = ::snprintf(first, size, "%.*f", precision, value); break;
+      case 'g': written = ::snprintf(first, size, "%.*g", precision, value); break;
+      default: written = ::snprintf(first, size, "%.*e", precision, value); break;
+    }
+  } else {
+    switch (conversion) {
+      case 'a': written = ::snprintf(first, size, "%a", value); break;
+      case 'f': written = ::snprintf(first, size, "%f", value); break;
+      case 'g': written = ::snprintf(first, size, "%g", value); break;
+      default: written = ::snprintf(first, size, "%e", value); break;
+    }
+  }
+
+  if (written < 0) {
+    return {last, errc::invalid_argument};
+  }
+  if (static_cast<std::size_t>(written) >= size) {
+    return {last, errc::value_too_large};
+  }
+  return {first + written, errc()};
+}
+
+} // namespace __Cr
+} // namespace std
+"#,
+            )
+            .expect("write to_chars shim");
+
+            let src = libcxx_root.join("src");
+            let sources = [
+                "call_once.cpp",
+                "chrono.cpp",
+                "condition_variable.cpp",
+                "condition_variable_destructor.cpp",
+                "exception.cpp",
+                "fstream.cpp",
+                "hash.cpp",
+                "ios.cpp",
+                "ios.instantiations.cpp",
+                "iostream.cpp",
+                "locale.cpp",
+                "mutex.cpp",
+                "mutex_destructor.cpp",
+                "ostream.cpp",
+                "stdexcept.cpp",
+                "string.cpp",
+                "system_error.cpp",
+                "thread.cpp",
+                "verbose_abort.cpp",
+            ];
             let mut libcxx = cc::Build::new();
             libcxx
                 .cpp(true)
@@ -125,12 +210,14 @@ fn main() {
                 .flag("-nostdinc++")
                 .flag(format!("-I{}", generated.display()))
                 .flag(format!("-I{}", include.display()))
-                .include(libcxx_root.join("src"))
+                .include(&src)
+                .include(src.join("include"))
                 .define("_LIBCPP_BUILDING_LIBRARY", None)
                 .warnings(false);
-            for file in files {
-                libcxx.file(file);
+            for source in sources {
+                libcxx.file(src.join(source));
             }
+            libcxx.file(shim);
             libcxx.compile("c++");
         }
         println!("cargo:rustc-link-lib=c++abi");
