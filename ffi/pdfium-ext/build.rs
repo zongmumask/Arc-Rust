@@ -87,7 +87,7 @@ fn main() {
         // Linux PDFium artifacts are built with a custom libc++ ABI.
         // clang++ -stdlib=libc++ keeps the extension's std:: types identical.
         if env::var_os("CXX").is_none() {
-            build.compiler("clang++");
+            build.compiler("clang++-18");
         }
         build.flag_if_supported("-stdlib=libc++");
     }
