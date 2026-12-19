@@ -82,6 +82,15 @@ fn main() {
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let msvc = target_env == "msvc";
+    let linux = target_os == "linux";
+    if linux {
+        // Linux PDFium artifacts are built with a custom libc++ ABI.
+        // clang++ -stdlib=libc++ keeps the extension's std:: types identical.
+        if env::var_os("CXX").is_none() {
+            build.compiler("clang++");
+        }
+        build.flag_if_supported("-stdlib=libc++");
+    }
     if msvc {
         // PDFium's internal headers require Clang: byteorder.h has an explicit
         // #error for cl.exe, and several headers use Clang/GNU inline asm.

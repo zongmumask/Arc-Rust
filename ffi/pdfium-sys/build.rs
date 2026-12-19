@@ -81,8 +81,9 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=Foundation");
         println!("cargo:rustc-link-lib=framework=AppKit");
     } else {
-        // Linux: libstdc++ plus PDFium's system dependencies.
-        println!("cargo:rustc-link-lib=stdc++");
+        // Linux PDFium artifacts use a custom libc++ ABI.
+        println!("cargo:rustc-link-lib=c++");
+        println!("cargo:rustc-link-lib=c++abi");
         println!("cargo:rustc-link-lib=pthread");
         println!("cargo:rustc-link-lib=dl");
         println!("cargo:rustc-link-lib=rt");
