@@ -245,6 +245,7 @@ jobs:
           cd dist/release-assets
           ls -la
           for f in *.sha256; do
+            sed -i 's/\r$//' "$f"
             sha256sum -c "$f"
           done
           expected=(

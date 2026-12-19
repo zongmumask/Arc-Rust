@@ -40,5 +40,6 @@ if (Test-Path $checksum) { Remove-Item -Force $checksum }
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
 
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-"$hash  $(Split-Path $zip -Leaf)" | Set-Content -Encoding ASCII $checksum
+$leaf = Split-Path $zip -Leaf
+[System.IO.File]::WriteAllText($checksum, "$hash  $leaf`n", [System.Text.Encoding]::ASCII)
 Write-Output "Packaged: $zip"
