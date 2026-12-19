@@ -87,10 +87,23 @@ fn main() {
         // Linux PDFium artifacts ship Chromium's custom libc++ headers and
         // static runtime. Use them so std:: types have the same ABI namespace.
         let libcxx_include = artifact_dir.join("libcxx/include");
+        let generated = PathBuf::from(env::var("OUT_DIR").unwrap()).join("libcxx-include");
+        std::fs::create_dir_all(&generated).expect("create generated libc++ include dir");
+        std::fs::write(
+            generated.join("__config_site"),
+            "#ifndef _LIBCPP_CONFIG_SITE\n#define _LIBCPP_CONFIG_SITE\n#define _LIBCPP_ABI_NAMESPACE __Cr\n#define _LIBCPP_ABI_VERSION 2\n#define _LIBCPP_NO_ABI_TAG\n#define _LIBCPP_HARDENING_MODE_DEFAULT _LIBCPP_HARDENING_MODE_NONE\n#define _LIBCPP_VERBOSE_ABORT(...) ::std::__libcpp_verbose_abort(__VA_ARGS__)\n#endif\n",
+        )
+        .expect("write __config_site");
+        std::fs::write(
+            generated.join("__assertion_handler"),
+            "#ifndef _LIBCPP___ASSERTION_HANDLER\n#define _LIBCPP___ASSERTION_HANDLER\n#include <__config>\n#include <__verbose_abort>\n#define _LIBCPP_ASSERTION_HANDLER(message) _LIBCPP_VERBOSE_ABORT(\"%s\", message)\n#endif\n",
+        )
+        .expect("write __assertion_handler");
         if env::var_os("CXX").is_none() {
             build.compiler("clang++-18");
         }
         build.flag("-nostdinc++");
+        build.flag(format!("-I{}", generated.display()));
         build.flag(format!("-I{}", libcxx_include.display()));
         println!("cargo:rerun-if-changed={}", libcxx_include.display());
     }

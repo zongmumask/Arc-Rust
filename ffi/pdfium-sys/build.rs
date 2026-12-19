@@ -103,6 +103,18 @@ fn main() {
         let libcxx_root = artifact_dir.join("libcxx");
         if libcxx_root.join("src").is_dir() {
             let include = libcxx_root.join("include");
+            let generated = PathBuf::from(env::var("OUT_DIR").unwrap()).join("libcxx-include");
+            std::fs::create_dir_all(&generated).expect("create generated libc++ include dir");
+            std::fs::write(
+                generated.join("__config_site"),
+                "#ifndef _LIBCPP_CONFIG_SITE\n#define _LIBCPP_CONFIG_SITE\n#define _LIBCPP_ABI_NAMESPACE __Cr\n#define _LIBCPP_ABI_VERSION 2\n#define _LIBCPP_NO_ABI_TAG\n#define _LIBCPP_HARDENING_MODE_DEFAULT _LIBCPP_HARDENING_MODE_NONE\n#define _LIBCPP_VERBOSE_ABORT(...) ::std::__libcpp_verbose_abort(__VA_ARGS__)\n#endif\n",
+            )
+            .expect("write __config_site");
+            std::fs::write(
+                generated.join("__assertion_handler"),
+                "#ifndef _LIBCPP___ASSERTION_HANDLER\n#define _LIBCPP___ASSERTION_HANDLER\n#include <__config>\n#include <__verbose_abort>\n#define _LIBCPP_ASSERTION_HANDLER(message) _LIBCPP_VERBOSE_ABORT(\"%s\", message)\n#endif\n",
+            )
+            .expect("write __assertion_handler");
             let mut files = Vec::new();
             collect_cpp_files(&libcxx_root.join("src"), &mut files);
             let mut libcxx = cc::Build::new();
@@ -111,6 +123,7 @@ fn main() {
                 .std("c++23")
                 .compiler("clang++-18")
                 .flag("-nostdinc++")
+                .flag(format!("-I{}", generated.display()))
                 .flag(format!("-I{}", include.display()))
                 .include(libcxx_root.join("src"))
                 .define("_LIBCPP_BUILDING_LIBRARY", None)
