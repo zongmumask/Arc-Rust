@@ -78,6 +78,17 @@ fn main() {
     // Header order matters: extension headers take precedence, then the
     // exported internal mirror, then the public C headers.
     let mut build = cc::Build::new();
+    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    let msvc = target_env == "msvc";
+    if msvc {
+        // PDFium's internal headers require Clang: byteorder.h has an explicit
+        // #error for cl.exe, and several headers use Clang/GNU inline asm.
+        build.prefer_clang_cl_over_msvc(true);
+        // windows.h min/max macros break std::min/std::max in those headers.
+        build.define("NOMINMAX", None);
+        build.define("_CRT_SECURE_NO_WARNINGS", None);
+        println!("cargo:rerun-if-env-changed=CC_PREFER_CLANG_CL_OVER_MSVC");
+    }
     build
         .cpp(true)
         .std("c++20")
