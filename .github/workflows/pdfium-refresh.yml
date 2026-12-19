@@ -184,6 +184,12 @@ jobs:
           python3 build/linux/sysroot_scripts/install-sysroot.py --arch="$arch"
           ./build/install-build-deps.sh --no-prompt
 
+      - name: Inspect libc++ runtime
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          find /usr /opt -type f \( -name 'libc++*' -o -name 'libunwind*' \) 2>/dev/null | head -50 || true
+
       - name: Install Windows SDK
         if: runner.os == 'Windows'
         shell: bash
