@@ -36,6 +36,7 @@ fn main() {
     let internal_dir = artifact_dir.join("internal_headers");
     let public_dir = artifact_dir.join("include");
     let manifest_path = artifact_dir.join("manifest.json");
+    let win32_compat = include_dir.join("win32_compat.h");
 
     println!("cargo:rerun-if-env-changed=ARCPDF_PDFIUM_TARGET");
     println!("cargo:rerun-if-env-changed=ARCPDF_PDFIUM_ARTIFACT_DIR");
@@ -90,6 +91,10 @@ fn main() {
         // windows.h min/max macros break std::min/std::max in those headers.
         build.define("NOMINMAX", None);
         build.define("_CRT_SECURE_NO_WARNINGS", None);
+        // windows.h also defines GetCharWidth as a GDI macro, which would
+        // rename PDFium methods before their declarations are parsed.
+        build.flag(format!("/FI{}", win32_compat.display()));
+        println!("cargo:rerun-if-changed={}", win32_compat.display());
         println!("cargo:rerun-if-env-changed=CC_PREFER_CLANG_CL_OVER_MSVC");
     }
     build
