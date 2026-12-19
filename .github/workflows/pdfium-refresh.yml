@@ -216,6 +216,10 @@ jobs:
             --root artifacts/pdfium \
             --target "$ARCPDF_PDFIUM_TARGET"
 
+      - name: Reset prebuilt tree
+        shell: bash
+        run: rm -rf prebuilt/pdfium
+
       - name: Vendor prebuilt library into Git-tracked tree
         shell: bash
         run: python3 scripts/vendor-pdfium --target "$ARCPDF_PDFIUM_TARGET"
@@ -224,7 +228,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: prebuilt-${{ matrix.target.name }}
-          path: prebuilt/pdfium/${{ matrix.target.name }}
+          path: prebuilt/pdfium
           if-no-files-found: error
           retention-days: 7
 
