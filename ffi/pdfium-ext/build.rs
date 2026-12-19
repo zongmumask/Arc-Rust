@@ -88,11 +88,14 @@ fn main() {
         // Prebuilt PDFium libraries are compiled with /MT; clang-cl defaults
         // to /MD, which MSVC's linker rejects as a RuntimeLibrary mismatch.
         build.static_crt(true);
-        // windows.h min/max macros break std::min/std::max in those headers.
+        // Match the Windows PDFium artifacts: UNICODE selects the W-suffixed
+        // GDI aliases used by the mirrored headers, and NOMINMAX protects
+        // std::min/std::max.
+        build.define("UNICODE", None);
+        build.define("_UNICODE", None);
         build.define("NOMINMAX", None);
         build.define("_CRT_SECURE_NO_WARNINGS", None);
-        // windows.h also defines GetCharWidth as a GDI macro, which would
-        // rename PDFium methods before their declarations are parsed.
+        // Force the same macros before windows.h is first included by a source.
         build.flag(format!("/FI{}", win32_compat.display()));
         println!("cargo:rerun-if-changed={}", win32_compat.display());
         println!("cargo:rerun-if-env-changed=CC_PREFER_CLANG_CL_OVER_MSVC");

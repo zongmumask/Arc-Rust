@@ -1,11 +1,17 @@
 #pragma once
 
-// PDFium's public header includes <windows.h>, whose GDI macros rewrite
-// C++ method names such as CPDF_TextObject::GetCharWidth into GetCharWidthA.
-// Force-include this header before any source on MSVC targets so windows.h is
-// already processed and the conflicting macros are gone when PDFium headers
-// are parsed. The extension code does not call the Win32 GDI APIs.
+// Windows PDFium artifacts are built with UNICODE, so Win32 GDI aliases such
+// as GetCharWidth resolve to GetCharWidthW in both the static library and the
+// mirrored headers. Force-include this header before any source on MSVC
+// targets so windows.h is processed with the same macros; otherwise the
+// extension would declare GetCharWidthA/GetCharWidth and fail to link.
 #ifdef _WIN32
+#ifndef UNICODE
+#define UNICODE
+#endif
+#ifndef _UNICODE
+#define _UNICODE
+#endif
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -14,41 +20,4 @@
 #endif
 
 #include <windows.h>
-
-#ifdef GetCharWidth
-#undef GetCharWidth
-#endif
-#ifdef GetCharWidthA
-#undef GetCharWidthA
-#endif
-#ifdef GetCharWidthW
-#undef GetCharWidthW
-#endif
-#ifdef DrawText
-#undef DrawText
-#endif
-#ifdef DrawTextA
-#undef DrawTextA
-#endif
-#ifdef DrawTextW
-#undef DrawTextW
-#endif
-#ifdef CreateFont
-#undef CreateFont
-#endif
-#ifdef CreateFontA
-#undef CreateFontA
-#endif
-#ifdef CreateFontW
-#undef CreateFontW
-#endif
-#ifdef GetObject
-#undef GetObject
-#endif
-#ifdef GetObjectA
-#undef GetObjectA
-#endif
-#ifdef GetObjectW
-#undef GetObjectW
-#endif
 #endif  // _WIN32
