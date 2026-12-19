@@ -1,3 +1,8 @@
 # PDFium static libraries are large binaries; keep them in Git LFS.
 prebuilt/pdfium/**/*.a filter=lfs diff=lfs merge=lfs -text
 prebuilt/pdfium/**/*.lib filter=lfs diff=lfs merge=lfs -text
+
+# Artifact manifests hash these text files byte-for-byte. Force LF on every
+# platform so Windows checkouts do not fail after Git applies CRLF conversion.
+pdfium/pdfium-revision.toml text eol=lf
+prebuilt/pdfium/**/*.h text eol=lf
