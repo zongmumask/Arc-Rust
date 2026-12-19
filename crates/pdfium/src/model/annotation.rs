@@ -306,7 +306,7 @@ impl<'page> Annotation<'page> {
     }
 
     /// RGBA components (0..255) for a given annotation color type.
-    pub fn color(&self, color_type: u32) -> Option<(u32, u32, u32, u32)> {
+    pub fn color(&self, color_type: sys::FPDFANNOT_COLORTYPE) -> Option<(u32, u32, u32, u32)> {
         let mut r = 0;
         let mut g = 0;
         let mut b = 0;

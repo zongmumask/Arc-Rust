@@ -143,7 +143,7 @@ impl<'doc> Page<'doc> {
                 0,
                 width as std::os::raw::c_int,
                 height as std::os::raw::c_int,
-                background,
+                background as sys::FPDF_DWORD,
             );
         });
         let matrix = sys::FS_MATRIX {
