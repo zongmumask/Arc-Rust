@@ -419,7 +419,7 @@ def collect_libcxx(manifest: dict, target: str, source_dir: Path, out_dir: Path,
         "libunwind.a", "libunwind.so", "libunwind.so.*",
     )
     found: dict[str, Path] = {}
-    for base in (out_dir, source_dir):
+    for base in (out_dir, source_dir.parent):
         for path in base.rglob("*"):
             if not path.is_file() or path.name in found:
                 continue

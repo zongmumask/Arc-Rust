@@ -301,7 +301,6 @@ jobs:
           echo "$changed"
 
       - name: Commit and push refresh branch
-        if: needs.prepare.outputs.full_matrix == 'true'
         env:
           BRANCH: chore/pdfium-${{ needs.prepare.outputs.revision }}
         shell: bash
@@ -318,7 +317,6 @@ jobs:
           git push --force origin HEAD:"$BRANCH"
 
       - name: Create pull request if missing
-        if: needs.prepare.outputs.full_matrix == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BRANCH: chore/pdfium-${{ needs.prepare.outputs.revision }}
