@@ -101,8 +101,7 @@ fn main() {
         // sources. Build the runtime with the same ABI namespace so the
         // extension and PDFium agree on every std:: type.
         let libcxx_root = artifact_dir.join("libcxx");
-        let libcxxabi_root = artifact_dir.join("libcxxabi");
-        if libcxx_root.join("src").is_dir() && libcxxabi_root.join("src").is_dir() {
+        if libcxx_root.join("src").is_dir() {
             let include = libcxx_root.join("include");
             let mut files = Vec::new();
             collect_cpp_files(&libcxx_root.join("src"), &mut files);
@@ -120,25 +119,8 @@ fn main() {
                 libcxx.file(file);
             }
             libcxx.compile("c++");
-
-            let mut abi_files = Vec::new();
-            collect_cpp_files(&libcxxabi_root.join("src"), &mut abi_files);
-            let mut libcxxabi = cc::Build::new();
-            libcxxabi
-                .cpp(true)
-                .std("c++23")
-                .compiler("clang++-18")
-                .flag("-nostdinc++")
-                .flag(format!("-I{}", include.display()))
-                .include(libcxxabi_root.join("src/include"))
-                .include(libcxxabi_root.join("src"))
-                .define("LIBCXX_BUILDING_LIBCXXABI", None)
-                .warnings(false);
-            for file in abi_files {
-                libcxxabi.file(file);
-            }
-            libcxxabi.compile("c++abi");
         }
+        println!("cargo:rustc-link-lib=c++abi");
         println!("cargo:rustc-link-lib=unwind");
         println!("cargo:rustc-link-lib=pthread");
         println!("cargo:rustc-link-lib=dl");
