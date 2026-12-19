@@ -2,6 +2,9 @@
 prebuilt/pdfium/**/*.a filter=lfs diff=lfs merge=lfs -text
 prebuilt/pdfium/**/*.lib filter=lfs diff=lfs merge=lfs -text
 
-# Artifact manifests hash these text files byte-for-byte. Force LF on every
-# platform so Windows checkouts do not fail after Git applies CRLF conversion.
+# Artifact manifests hash these files byte-for-byte. Do not let Git rewrite
+# line endings on Windows checkouts, or the recorded hashes stop matching.
+prebuilt/pdfium/** -text
+
+# This source revision file is also hashed, but it is authored with LF.
 pdfium/pdfium-revision.toml text eol=lf
