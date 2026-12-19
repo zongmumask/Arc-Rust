@@ -1,15 +1,31 @@
 name: Release
 
 on:
+  # TEMPORARY: branch pushes trigger validation runs while packages are being
+  # verified one by one. Restore to tag-only before handing this back.
   push:
-    tags:
-      - 'v*'
+    branches:
+      - release-validation
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.1.0). Required for workflow_dispatch.'
-        required: true
+        description: 'Release tag (e.g. v0.1.0). Defaults to v0.1.0 for validation runs.'
+        required: false
         type: string
+        default: 'v0.1.0'
+      target:
+        description: 'Build one target, or all six'
+        required: true
+        type: choice
+        default: 'all'
+        options:
+          - all
+          - macos_arm64
+          - macos_x86_64
+          - windows_x86_64
+          - windows_arm64
+          - linux_x86_64
+          - linux_arm64
       create_release:
         description: 'Create a draft GitHub Release with uploaded assets'
         required: true
@@ -26,6 +42,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   PYTHONIOENCODING: utf-8
+  ARCPDF_PDFIUM_ARTIFACT_DIR: prebuilt/pdfium
 
 jobs:
   prepare:
@@ -35,19 +52,38 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
       release_notes: ${{ steps.meta.outputs.release_notes }}
+      targets: ${{ steps.meta.outputs.targets }}
+      full_matrix: ${{ steps.meta.outputs.full_matrix }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          lfs: true
 
-      - name: Resolve version and tag
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Resolve version, tag and targets
         id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_TARGET: ${{ inputs.target }}
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            tag="${{ inputs.tag }}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            tag="$INPUT_TAG"
           else
-            tag="${GITHUB_REF_NAME}"
+            # TEMPORARY: branch pushes are validation runs, not real releases.
+            tag="v0.1.0"
+          fi
+          if [ -z "$tag" ]; then
+            echo "Release tag is required" >&2
+            exit 1
           fi
           [[ "$tag" =~ ^v[0-9]+(\.[0-9]+)*([-.][0-9A-Za-z.]+)?$ ]] || {
             echo "Invalid tag: $tag" >&2
@@ -56,49 +92,73 @@ jobs:
           version="${tag#v}"
           cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           if [ "$version" != "$cargo_version" ]; then
-            echo "::warning::Tag version $version differs from workspace Cargo.toml version $cargo_version"
+            echo "Tag version $version differs from workspace Cargo.toml version $cargo_version" >&2
+            exit 1
           fi
+
           notes_file="docs/releases/${tag}.md"
           if [ -f "$notes_file" ]; then
             echo "release_notes=$notes_file" >> "$GITHUB_OUTPUT"
           else
+            echo "::warning::Release notes $notes_file not found; using generated notes"
             echo "release_notes=" >> "$GITHUB_OUTPUT"
           fi
+
+          python3 - <<'PY' > targets.json
+          import json
+          import os
+
+          all_targets = [
+              {"name": "macos_arm64",    "os": "macos-26",        "rust_target": "aarch64-apple-darwin",     "package_script": "scripts/package-macos.sh",    "archive_glob": "dist/release/*.zip*"},
+              {"name": "macos_x86_64",   "os": "macos-15-intel",  "rust_target": "x86_64-apple-darwin",      "package_script": "scripts/package-macos.sh",    "archive_glob": "dist/release/*.zip*"},
+              {"name": "windows_x86_64", "os": "windows-2022",    "rust_target": "x86_64-pc-windows-msvc",   "package_script": "scripts/package-windows.ps1", "archive_glob": "dist/release/*.zip*"},
+              {"name": "windows_arm64",  "os": "windows-11-arm",  "rust_target": "aarch64-pc-windows-msvc",  "package_script": "scripts/package-windows.ps1", "archive_glob": "dist/release/*.zip*"},
+              {"name": "linux_x86_64",   "os": "ubuntu-22.04",    "rust_target": "x86_64-unknown-linux-gnu",  "package_script": "scripts/package-linux.sh",    "archive_glob": "dist/release/*.tar.gz*"},
+              {"name": "linux_arm64",    "os": "ubuntu-22.04-arm","rust_target": "aarch64-unknown-linux-gnu", "package_script": "scripts/package-linux.sh",    "archive_glob": "dist/release/*.tar.gz*"},
+          ]
+          requested = os.environ.get("INPUT_TARGET", "all").strip()
+          names = {item["name"] for item in all_targets}
+          if requested == "all":
+              selected = all_targets
+          elif requested in names:
+              selected = [item for item in all_targets if item["name"] == requested]
+          else:
+              raise SystemExit(f"unknown target: {requested}")
+          print(json.dumps(selected, separators=(",", ":")))
+          PY
+
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "targets=$(cat targets.json)" >> "$GITHUB_OUTPUT"
+          if [ "${INPUT_TARGET:-all}" = "all" ]; then
+            echo "full_matrix=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "full_matrix=false" >> "$GITHUB_OUTPUT"
+          fi
           echo "Resolved tag=$tag version=$version"
+          echo "Selected targets: $(cat targets.json)"
+
+      - name: Verify all prebuilt PDFium libraries
+        run: python3 tools/check-pdfium-manifests.py --root prebuilt/pdfium --expect-same-revision
 
   build:
-    name: Build package (${{ matrix.target }})
+    name: Package (${{ matrix.target.name }})
     needs: prepare
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.target.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: macos-15
-            target: macos_arm64
-            rust_target: aarch64-apple-darwin
-            package_script: scripts/package-macos.sh
-            archive_glob: dist/release/*
-          - os: windows-2022
-            target: windows_x86_64
-            rust_target: x86_64-pc-windows-msvc
-            package_script: scripts/package-windows.ps1
-            archive_glob: dist/release/*
-          - os: ubuntu-22.04
-            target: linux_x86_64
-            rust_target: x86_64-unknown-linux-gnu
-            package_script: scripts/package-linux.sh
-            archive_glob: dist/release/*
+        target: ${{ fromJSON(needs.prepare.outputs.targets) }}
     env:
-      ARCPDF_PDFIUM_TARGET: ${{ matrix.target }}
-      RUST_TARGET: ${{ matrix.rust_target }}
+      ARCPDF_PDFIUM_TARGET: ${{ matrix.target.name }}
+      RUST_TARGET: ${{ matrix.target.rust_target }}
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          lfs: true
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -109,13 +169,7 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: '1.100.0'
-          targets: ${{ matrix.rust_target }}
-
-      - name: Install macOS build tools
-        if: runner.os == 'macOS'
-        run: |
-          brew install ninja python@3.12
-          echo "$(brew --prefix python@3.12)/libexec/bin" >> "$GITHUB_PATH"
+          targets: ${{ matrix.target.rust_target }}
 
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
@@ -123,56 +177,18 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            build-essential gn ninja-build pkg-config cmake \
-            libclang-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            build-essential pkg-config cmake libclang-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev \
             libfontconfig1-dev libfreetype6-dev libwayland-dev \
             libx11-xcb-dev libvulkan-dev libssl-dev
 
-      - name: Restore PDFium source cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            build/depot_tools
-            build/pdfium
-          key: ${{ runner.os }}-pdfium-source-${{ hashFiles('pdfium/pdfium-revision.toml', 'scripts/build-pdfium') }}
-
-      - name: Sync pinned PDFium source
+      - name: Verify prebuilt PDFium library
         shell: bash
-        run: python3 scripts/build-pdfium --target ${{ matrix.target }} sync
-
-      - name: Add depot_tools to PATH
-        shell: bash
-        run: echo "$PWD/build/depot_tools" >> "$GITHUB_PATH"
-
-      - name: Install Linux PDFium sysroot
-        if: runner.os == 'Linux'
-        shell: bash
-        working-directory: build/pdfium
-        run: |
-          case '${{ matrix.target }}' in
-            linux_x86_64) arch=amd64 ;;
-            linux_arm64) arch=arm64 ;;
-          esac
-          python3 build/linux/sysroot_scripts/install-sysroot.py --arch="$arch"
-          ./build/install-build-deps.sh --no-prompt
-
-      - name: Build PDFium target
-        shell: bash
-        run: |
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            GN_PATH="$(cygpath -w "$PWD/build/depot_tools/gn.bat")"
-            python3 scripts/build-pdfium --gn "$GN_PATH" --target ${{ matrix.target }}
-          else
-            python3 scripts/build-pdfium --target ${{ matrix.target }}
-          fi
-
-      - name: Verify PDFium artifact manifest
-        shell: bash
-        run: python3 tools/check-pdfium-manifest.py --target ${{ matrix.target }}
+        run: python3 tools/check-pdfium-manifest.py --root prebuilt/pdfium --target "${ARCPDF_PDFIUM_TARGET}"
 
       - name: Build release binary
         shell: bash
-        run: cargo build --release -p arc-pdf-app --locked --target ${{ matrix.rust_target }}
+        run: cargo build --release -p arc-pdf-app --locked --target "${RUST_TARGET}"
 
       - name: Package release (macOS/Linux)
         if: runner.os != 'Windows'
@@ -180,7 +196,7 @@ jobs:
         env:
           MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
           MACOS_NOTARY_PROFILE: ${{ secrets.MACOS_NOTARY_PROFILE }}
-        run: bash ${{ matrix.package_script }}
+        run: bash "${{ matrix.target.package_script }}"
 
       - name: Package release (Windows)
         if: runner.os == 'Windows'
@@ -188,21 +204,25 @@ jobs:
         env:
           WINDOWS_CERT_THUMBPRINT: ${{ secrets.WINDOWS_CERT_THUMBPRINT }}
           WINDOWS_TIMESTAMP_URL: ${{ secrets.WINDOWS_TIMESTAMP_URL }}
-        run: ./scripts/package-windows.ps1
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File "${{ matrix.target.package_script }}"
 
       - name: Upload package artifact
         uses: actions/upload-artifact@v4
         with:
-          name: arc-pdf-${{ needs.prepare.outputs.version }}-${{ matrix.target }}
-          path: ${{ matrix.archive_glob }}
+          name: arc-pdf-${{ needs.prepare.outputs.version }}-${{ matrix.target.name }}
+          path: ${{ matrix.target.archive_glob }}
           if-no-files-found: error
           retention-days: 14
 
   release:
     name: Create draft GitHub release
     needs: [prepare, build]
-    if: github.event_name == 'push' || inputs.create_release
+    if: needs.prepare.outputs.full_matrix == 'true' && (github.event_name == 'push' || inputs.create_release)
     runs-on: ubuntu-22.04
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      NOTES_FILE: ${{ needs.prepare.outputs.release_notes }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -213,14 +233,31 @@ jobs:
           path: dist/release-assets
           merge-multiple: true
 
-      - name: List release assets
-        run: ls -la dist/release-assets
+      - name: Verify checksums and expected assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist/release-assets
+          ls -la
+          for f in *.sha256; do
+            sha256sum -c "$f"
+          done
+          expected=(
+            "arc-pdf-${VERSION}-macos_arm64.zip"
+            "arc-pdf-${VERSION}-macos_x86_64.zip"
+            "arc-pdf-${VERSION}-windows_x86_64.zip"
+            "arc-pdf-${VERSION}-windows_arm64.zip"
+            "arc-pdf-${VERSION}-linux_x86_64.tar.gz"
+            "arc-pdf-${VERSION}-linux_arm64.tar.gz"
+          )
+          for f in "${expected[@]}"; do
+            [ -f "$f" ] || { echo "Missing package: $f" >&2; exit 1; }
+            [ -f "$f.sha256" ] || { echo "Missing checksum: $f.sha256" >&2; exit 1; }
+          done
 
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-          NOTES_FILE: ${{ needs.prepare.outputs.release_notes }}
         shell: bash
         run: |
           set -euo pipefail

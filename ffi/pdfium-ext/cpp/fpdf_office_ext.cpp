@@ -158,8 +158,9 @@ bool FetchImageMedia(FPDF_PAGEOBJECT image, int quarter_turns, FPDF_BOOL flip_h,
       if (img) {
         RetainPtr<const CPDF_Stream> stream = img->GetStream();
         if (stream) {
-          DataVector<uint8_t> raw = stream->ReadAllRawData();
-          if (!raw.empty()) {
+          RetainPtr<CFX_ReadOnlySpanStream> raw_stream = stream->SnapshotData();
+          if (raw_stream && !raw_stream->span().empty()) {
+            pdfium::span<const uint8_t> raw = raw_stream->span();
             media->assign(raw.begin(), raw.end());
             *is_jpeg = true;
             unsigned int uw = 0, uh = 0;

@@ -262,8 +262,7 @@ FPDFImageObj_GetRenderedBitmapWithTransparency(FPDF_DOCUMENT document,
 
   // Perform the actual rendering
   // The renderer will automatically apply the SMask (soft mask) if present
-  bool should_continue =
-      renderer.Start(image, image_render_matrix, /*bStdCS=*/false);
+  bool should_continue = renderer.Start(image, image_render_matrix);
   while (should_continue) {
     should_continue = renderer.Continue(/*pPause=*/nullptr);
   }

@@ -6,6 +6,7 @@ fn main() {
     let repo_root = manifest_dir.parent().unwrap().parent().unwrap();
 
     println!("cargo:rerun-if-env-changed=ARCPDF_PDFIUM_TARGET");
+    println!("cargo:rerun-if-env-changed=ARCPDF_PDFIUM_ARTIFACT_DIR");
     println!(
         "cargo:rerun-if-changed={}",
         repo_root.join("pdfium/pdfium-revision.toml").display()
@@ -13,7 +14,15 @@ fn main() {
 
     let target = env::var("ARCPDF_PDFIUM_TARGET").unwrap_or_else(|_| "macos_arm64".to_string());
     let rust_target = env::var("TARGET").unwrap_or_default();
-    let artifact_dir = repo_root.join("artifacts/pdfium").join(&target);
+    let artifact_root =
+        env::var("ARCPDF_PDFIUM_ARTIFACT_DIR").unwrap_or_else(|_| "prebuilt/pdfium".to_string());
+    let artifact_root = PathBuf::from(artifact_root);
+    let artifact_root = if artifact_root.is_absolute() {
+        artifact_root
+    } else {
+        repo_root.join(artifact_root)
+    };
+    let artifact_dir = artifact_root.join(&target);
     let include_dir = artifact_dir.join("include");
     // The artifact manifest records the per-target library name; Windows
     // static PDFium builds emit pdfium.lib, other platforms libpdfium.a.
@@ -50,8 +59,9 @@ fn main() {
 
     if !lib_path.exists() || !include_dir.exists() || !manifest_path.exists() {
         panic!(
-            "PDFium artifacts for {} are missing. Run: scripts/build-pdfium --target {} (Phase 1-B)",
-            target, target
+            "PDFium artifacts for {} are missing at {}. Run pdfium-refresh.yml or set ARCPDF_PDFIUM_ARTIFACT_DIR",
+            target,
+            artifact_dir.display()
         );
     }
 

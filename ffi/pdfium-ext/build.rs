@@ -24,12 +24,21 @@ fn main() {
     let cpp_dir = manifest_dir.join("cpp");
     let include_dir = manifest_dir.join("include");
     let target = env::var("ARCPDF_PDFIUM_TARGET").unwrap_or_else(|_| "macos_arm64".into());
-    let artifact_dir = root.join("artifacts/pdfium").join(&target);
+    let artifact_root =
+        env::var("ARCPDF_PDFIUM_ARTIFACT_DIR").unwrap_or_else(|_| "prebuilt/pdfium".into());
+    let artifact_root = PathBuf::from(artifact_root);
+    let artifact_root = if artifact_root.is_absolute() {
+        artifact_root
+    } else {
+        root.join(artifact_root)
+    };
+    let artifact_dir = artifact_root.join(&target);
     let internal_dir = artifact_dir.join("internal_headers");
     let public_dir = artifact_dir.join("include");
     let manifest_path = artifact_dir.join("manifest.json");
 
     println!("cargo:rerun-if-env-changed=ARCPDF_PDFIUM_TARGET");
+    println!("cargo:rerun-if-env-changed=ARCPDF_PDFIUM_ARTIFACT_DIR");
     for path in [&cpp_dir, &include_dir, &manifest_path] {
         println!("cargo:rerun-if-changed={}", path.display());
     }
@@ -37,7 +46,7 @@ fn main() {
     for dir in [&internal_dir, &public_dir] {
         if !dir.exists() {
             panic!(
-                "PDFium header mirror {} is missing. Run scripts/build-pdfium --target {} first",
+                "PDFium header mirror {} is missing for {}. Run pdfium-refresh.yml or set ARCPDF_PDFIUM_ARTIFACT_DIR",
                 dir.display(),
                 target
             );
