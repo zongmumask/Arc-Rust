@@ -382,6 +382,46 @@ def collect_internal_headers(source_dir: Path, internal_dir: Path, public_header
     return sorted(copied)
 
 
+def collect_libcxx(manifest: dict, target: str, source_dir: Path, out_dir: Path,
+                   artifact_dir: Path) -> None:
+    """Export Chromium's custom libc++ headers and static runtime for Linux."""
+    if target_os_of(target, manifest) != "linux":
+        return
+    dest = artifact_dir / "libcxx"
+    include_dest = dest / "include"
+    lib_dest = dest / "lib"
+
+    include_candidates = [
+        source_dir / "third_party/libc++/src/include",
+        source_dir.parent / "buildtools/third_party/libc++/src/include",
+        source_dir.parent / "buildtools/third_party/libc++/include",
+    ]
+    include_src = next((p for p in include_candidates if (p / "__config").is_file()), None)
+    if include_src is None:
+        raise SystemExit("custom libc++ headers not found for Linux artifact")
+    if include_dest.exists():
+        shutil.rmtree(include_dest)
+    shutil.copytree(include_src, include_dest)
+    for config_site in [
+        source_dir.parent / "buildtools/third_party/libc++/__config_site",
+        source_dir / "third_party/libc++/src/__config_site",
+        include_src / "__config_site",
+    ]:
+        if config_site.is_file():
+            shutil.copy2(config_site, include_dest / "__config_site")
+            break
+
+    lib_dest.mkdir(parents=True, exist_ok=True)
+    for name in ("libc++.a", "libc++abi.a"):
+        matches = sorted(p for p in out_dir.rglob(name) if p.is_file())
+        if not matches:
+            raise SystemExit(f"custom libc++ library not found in build output: {name}")
+        shutil.copy2(matches[0], lib_dest / name)
+    unwind = sorted(p for p in out_dir.rglob("libunwind.a") if p.is_file())
+    if unwind:
+        shutil.copy2(unwind[0], lib_dest / "libunwind.a")
+
+
 def verify_internal_header_mirror(internal_dir: Path, recorded: list[str]) -> None:
     """Reject a mirror whose file set drifted from the build manifest."""
     actual = sorted(
@@ -641,6 +681,8 @@ def main() -> int:
         path: sha256_file(internal_dir / path) for path in copied_internal
     }
     ok(f"internal header mirror exported: {len(copied_internal)} headers")
+    collect_libcxx(manifest, target, source_dir, out_dir, artifact_dir)
+    ok("custom libc++ exported" if target_os_of(target, manifest) == "linux" else "custom libc++ not needed")
 
     write_manifest(plan, manifest, final_lib, headers_dir, applied_patches, out_dir,
                    artifact_dir / manifest.get("artifacts", {}).get("manifest", "manifest.json"),

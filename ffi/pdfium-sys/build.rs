@@ -81,12 +81,14 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=Foundation");
         println!("cargo:rustc-link-lib=framework=AppKit");
     } else {
-        // Linux PDFium artifacts use a custom libc++ ABI. Link LLVM 18's
-        // static libc++ so the release binary has no runtime libc++ dependency.
-        println!("cargo:rustc-link-search=native=/usr/lib/llvm-18/lib");
+        // Linux PDFium artifacts ship Chromium's custom libc++ runtime.
+        let libcxx_lib = artifact_dir.join("libcxx/lib");
+        println!("cargo:rustc-link-search=native={}", libcxx_lib.display());
         println!("cargo:rustc-link-lib=static=c++");
         println!("cargo:rustc-link-lib=static=c++abi");
-        println!("cargo:rustc-link-lib=static=unwind");
+        if libcxx_lib.join("libunwind.a").is_file() {
+            println!("cargo:rustc-link-lib=static=unwind");
+        }
         println!("cargo:rustc-link-lib=pthread");
         println!("cargo:rustc-link-lib=dl");
         println!("cargo:rustc-link-lib=rt");

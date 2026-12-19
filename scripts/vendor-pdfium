@@ -152,6 +152,8 @@ def main() -> int:
     internal_hashes = copy_internal_headers(
         source_dir / "internal_headers", dest_dir / "internal_headers"
     )
+    if (source_dir / "libcxx").is_dir():
+        shutil.copytree(source_dir / "libcxx", dest_dir / "libcxx")
 
     dest_rel = relative(dest_root)
     manifest["artifacts"]["lib"] = f"{dest_rel}/{args.target}/{lib_filename}"

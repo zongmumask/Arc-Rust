@@ -184,8 +184,6 @@ jobs:
           curl -fsSL https://apt.llvm.org/llvm.sh -o /tmp/llvm.sh
           chmod +x /tmp/llvm.sh
           sudo /tmp/llvm.sh 18
-          sudo apt-get install -y \
-            libunwind-18-dev libc++-18-dev libc++abi-18-dev
 
       - name: Verify prebuilt PDFium library
         shell: bash
