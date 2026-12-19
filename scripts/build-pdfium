@@ -412,14 +412,15 @@ def collect_libcxx(manifest: dict, target: str, source_dir: Path, out_dir: Path,
             break
 
     lib_dest.mkdir(parents=True, exist_ok=True)
-    for name in ("libc++.a", "libc++abi.a"):
-        matches = sorted(p for p in out_dir.rglob(name) if p.is_file())
-        if not matches:
-            raise SystemExit(f"custom libc++ library not found in build output: {name}")
-        shutil.copy2(matches[0], lib_dest / name)
-    unwind = sorted(p for p in out_dir.rglob("libunwind.a") if p.is_file())
-    if unwind:
-        shutil.copy2(unwind[0], lib_dest / "libunwind.a")
+    candidates = sorted(
+        path for path in out_dir.rglob("*")
+        if path.is_file() and ("libc++" in path.name or "libunwind" in path.name)
+    )
+    for path in candidates:
+        print(f"libc++ candidate: {path}")
+        shutil.copy2(path, lib_dest / path.name)
+    if not candidates:
+        raise SystemExit("custom libc++ runtime not found in build output")
 
 
 def verify_internal_header_mirror(internal_dir: Path, recorded: list[str]) -> None:
