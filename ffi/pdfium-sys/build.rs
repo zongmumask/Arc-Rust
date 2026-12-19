@@ -121,7 +121,7 @@ fn main() {
             libcxx
                 .cpp(true)
                 .std("c++23")
-                .compiler("clang++-18")
+                .compiler("clang++-22")
                 .flag("-nostdinc++")
                 .flag(format!("-I{}", generated.display()))
                 .flag(format!("-I{}", include.display()))

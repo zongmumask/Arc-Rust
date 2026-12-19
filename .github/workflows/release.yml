@@ -183,7 +183,7 @@ jobs:
             libx11-xcb-dev libvulkan-dev libssl-dev
           curl -fsSL https://apt.llvm.org/llvm.sh -o /tmp/llvm.sh
           chmod +x /tmp/llvm.sh
-          sudo /tmp/llvm.sh 18
+          sudo /tmp/llvm.sh 22
 
       - name: Verify prebuilt PDFium library
         shell: bash

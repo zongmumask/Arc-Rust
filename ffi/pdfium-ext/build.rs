@@ -100,7 +100,7 @@ fn main() {
         )
         .expect("write __assertion_handler");
         if env::var_os("CXX").is_none() {
-            build.compiler("clang++-18");
+            build.compiler("clang++-22");
         }
         build.flag("-nostdinc++");
         build.flag(format!("-I{}", generated.display()));
