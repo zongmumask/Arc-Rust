@@ -12,6 +12,7 @@ $binSrc = Join-Path "target/$env:RUST_TARGET/release" $binName
 if (-not (Test-Path $binSrc)) { throw "Missing release binary: $binSrc" }
 
 $outDir = 'dist/release'
+if (Test-Path $outDir) { Remove-Item -Recurse -Force $outDir }
 $pkgName = "arc-pdf-$($env:RELEASE_VERSION)-$($env:ARCPDF_PDFIUM_TARGET)"
 $stage = Join-Path $outDir $pkgName
 $zip = Join-Path $outDir "$pkgName.zip"

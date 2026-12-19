@@ -7,6 +7,9 @@
 # Generated PDFium libs, headers, manifests and test fixtures
 /artifacts/
 
+# Generated release packages
+/dist/release/
+
 # Editor / OS cruft
 .DS_Store
 *~
