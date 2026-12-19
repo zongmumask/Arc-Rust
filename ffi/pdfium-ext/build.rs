@@ -84,6 +84,9 @@ fn main() {
         // PDFium's internal headers require Clang: byteorder.h has an explicit
         // #error for cl.exe, and several headers use Clang/GNU inline asm.
         build.prefer_clang_cl_over_msvc(true);
+        // Prebuilt PDFium libraries are compiled with /MT; clang-cl defaults
+        // to /MD, which MSVC's linker rejects as a RuntimeLibrary mismatch.
+        build.static_crt(true);
         // windows.h min/max macros break std::min/std::max in those headers.
         build.define("NOMINMAX", None);
         build.define("_CRT_SECURE_NO_WARNINGS", None);
