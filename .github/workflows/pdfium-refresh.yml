@@ -259,9 +259,14 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Reset prebuilt tree before merging artifacts
+      - name: Reset selected prebuilt targets before merging artifacts
         shell: bash
-        run: rm -rf prebuilt/pdfium
+        run: |
+          set -euo pipefail
+          read -r -a selected <<< "$TARGET_NAMES"
+          for target in "${selected[@]}"; do
+            rm -rf "prebuilt/pdfium/$target"
+          done
 
       - uses: actions/download-artifact@v4
         with:

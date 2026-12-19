@@ -10,6 +10,7 @@ description = "Raw FFI bindings to the PDFium C API"
 
 [build-dependencies]
 bindgen = "0.72"
+cc = "1"
 serde_json = "1"
 
 [lints]

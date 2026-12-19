@@ -412,6 +412,26 @@ def collect_libcxx(manifest: dict, target: str, source_dir: Path, out_dir: Path,
             shutil.copy2(config_site, include_dest / "__config_site")
             break
 
+    source_candidates = [
+        source_dir / "third_party/libc++/src/src",
+        source_dir.parent / "buildtools/third_party/libc++/src/src",
+    ]
+    abi_candidates = [
+        source_dir / "third_party/libc++abi/src",
+        source_dir.parent / "buildtools/third_party/libc++abi/src",
+    ]
+    for candidates, subdir in ((source_candidates, "libcxx/src"), (abi_candidates, "libcxxabi/src")):
+        src = next((p for p in candidates if (p / "CMakeLists.txt").is_file() or any(p.glob("*.cpp"))), None)
+        if src is None:
+            src = next((p for p in candidates if p.is_dir()), None)
+        if src is None:
+            print(f"warning: {subdir} sources not found")
+            continue
+        target = artifact_dir / subdir
+        if target.exists():
+            shutil.rmtree(target)
+        shutil.copytree(src, target)
+
     lib_dest.mkdir(parents=True, exist_ok=True)
     patterns = (
         "libc++.a", "libc++.so", "libc++.so.*",

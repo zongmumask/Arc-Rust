@@ -1,5 +1,21 @@
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+fn collect_cpp_files(dir: &Path, files: &mut Vec<PathBuf>) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect_cpp_files(&path, files);
+            } else if path
+                .extension()
+                .is_some_and(|ext| ext == "cpp" || ext == "cc")
+            {
+                files.push(path);
+            }
+        }
+    }
+}
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
@@ -81,14 +97,49 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=Foundation");
         println!("cargo:rustc-link-lib=framework=AppKit");
     } else {
-        // Linux PDFium artifacts ship Chromium's custom libc++ runtime.
-        let libcxx_lib = artifact_dir.join("libcxx/lib");
-        println!("cargo:rustc-link-search=native={}", libcxx_lib.display());
-        println!("cargo:rustc-link-lib=static=c++");
-        println!("cargo:rustc-link-lib=static=c++abi");
-        if libcxx_lib.join("libunwind.a").is_file() {
-            println!("cargo:rustc-link-lib=static=unwind");
+        // Linux PDFium artifacts ship Chromium's custom libc++ headers and
+        // sources. Build the runtime with the same ABI namespace so the
+        // extension and PDFium agree on every std:: type.
+        let libcxx_root = artifact_dir.join("libcxx");
+        let libcxxabi_root = artifact_dir.join("libcxxabi");
+        if libcxx_root.join("src").is_dir() && libcxxabi_root.join("src").is_dir() {
+            let include = libcxx_root.join("include");
+            let mut files = Vec::new();
+            collect_cpp_files(&libcxx_root.join("src"), &mut files);
+            let mut libcxx = cc::Build::new();
+            libcxx
+                .cpp(true)
+                .std("c++23")
+                .compiler("clang++-18")
+                .flag("-nostdinc++")
+                .flag(format!("-I{}", include.display()))
+                .include(libcxx_root.join("src"))
+                .define("_LIBCPP_BUILDING_LIBRARY", None)
+                .warnings(false);
+            for file in files {
+                libcxx.file(file);
+            }
+            libcxx.compile("c++");
+
+            let mut abi_files = Vec::new();
+            collect_cpp_files(&libcxxabi_root.join("src"), &mut abi_files);
+            let mut libcxxabi = cc::Build::new();
+            libcxxabi
+                .cpp(true)
+                .std("c++23")
+                .compiler("clang++-18")
+                .flag("-nostdinc++")
+                .flag(format!("-I{}", include.display()))
+                .include(libcxxabi_root.join("src/include"))
+                .include(libcxxabi_root.join("src"))
+                .define("LIBCXX_BUILDING_LIBCXXABI", None)
+                .warnings(false);
+            for file in abi_files {
+                libcxxabi.file(file);
+            }
+            libcxxabi.compile("c++abi");
         }
+        println!("cargo:rustc-link-lib=unwind");
         println!("cargo:rustc-link-lib=pthread");
         println!("cargo:rustc-link-lib=dl");
         println!("cargo:rustc-link-lib=rt");
