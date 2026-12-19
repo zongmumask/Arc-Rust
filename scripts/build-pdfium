@@ -13,6 +13,7 @@ build, artifact collection and manifest generation for implemented targets.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import hashlib
 import json
 import os
@@ -412,15 +413,23 @@ def collect_libcxx(manifest: dict, target: str, source_dir: Path, out_dir: Path,
             break
 
     lib_dest.mkdir(parents=True, exist_ok=True)
-    candidates = sorted(
-        path for path in out_dir.rglob("*")
-        if path.is_file() and ("libc++" in path.name or "libunwind" in path.name)
+    patterns = (
+        "libc++.a", "libc++.so", "libc++.so.*",
+        "libc++abi.a", "libc++abi.so", "libc++abi.so.*",
+        "libunwind.a", "libunwind.so", "libunwind.so.*",
     )
-    for path in candidates:
+    found: dict[str, Path] = {}
+    for base in (out_dir, source_dir):
+        for path in base.rglob("*"):
+            if not path.is_file() or path.name in found:
+                continue
+            if any(fnmatch.fnmatch(path.name, pattern) for pattern in patterns):
+                found[path.name] = path
+    for name, path in sorted(found.items()):
         print(f"libc++ candidate: {path}")
-        shutil.copy2(path, lib_dest / path.name)
-    if not candidates:
-        raise SystemExit("custom libc++ runtime not found in build output")
+        shutil.copy2(path, lib_dest / name)
+    if not found:
+        raise SystemExit("custom libc++ runtime not found in build tree")
 
 
 def verify_internal_header_mirror(internal_dir: Path, recorded: list[str]) -> None:
