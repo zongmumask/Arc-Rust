@@ -789,7 +789,7 @@ impl WgpuRendererCore {
             blend: Some(wgpu::BlendState {
                 color: wgpu::BlendComponent {
                     // Fragment shader emits premultiplied source RGB.
-                    src_factor: wgpu::BlendFactor::DstColor,
+                    src_factor: wgpu::BlendFactor::Dst,
                     dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
                     operation: wgpu::BlendOperation::Add,
                 },
