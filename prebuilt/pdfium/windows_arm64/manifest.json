@@ -762,6 +762,6 @@
   "vendored": {
     "dest_root": "prebuilt/pdfium",
     "source_root": "artifacts/pdfium",
-    "vendored_at": "2026-12-18T18:31:43+00:00"
+    "vendored_at": "2026-12-19T04:41:08+00:00"
   }
 }
