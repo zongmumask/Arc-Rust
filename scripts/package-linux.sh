@@ -112,7 +112,7 @@ chmod +x "$TOOL"
 ARCH="$APPIMAGE_ARCH" "$TOOL" --appimage-extract-and-run "$APPDIR" "$OUT_DIR/$APPIMAGE_FILE"
 
 # .rpm
-RPM_TOP="$BUILD_DIR/rpmbuild"
+RPM_TOP="$(pwd)/$BUILD_DIR/rpmbuild"
 mkdir -p "$RPM_TOP/BUILD" "$RPM_TOP/BUILDROOT" "$RPM_TOP/RPMS" "$RPM_TOP/SOURCES" "$RPM_TOP/SPECS" "$RPM_TOP/SRPMS"
 cp "$BIN_SRC" "$RPM_TOP/SOURCES/$BIN_NAME"
 cp "$DESKTOP_FILE" "$RPM_TOP/SOURCES/arc-pdf.desktop"
