@@ -84,8 +84,9 @@ impl OutlinePanel {
         );
 
         if rows.is_empty() {
+            // Center the empty state in the area below the search field.
             return div()
-                .h(px(140.))
+                .h(height)
                 .flex()
                 .items_center()
                 .justify_center()

@@ -742,6 +742,16 @@ impl PdfWindow {
             let Some(this) = weak.upgrade() else {
                 return true;
             };
+            // macOS `PDFView.deinit` saves the reading position on close.
+            // Do this on every close path, including after a save-triggered
+            // close (which re-enters this callback).
+            {
+                let (path, page_index, y_offset) = this.read_with(app, |this, _| {
+                    let (page, offset) = this.reader.read(app).reading_position();
+                    (this.path.clone(), page, offset)
+                });
+                arc_pdf_library::update_reading_position(&path, page_index, y_offset);
+            }
             if this.read(app).close_after_save {
                 // Save completion already requested this close.
                 return true;
@@ -1009,6 +1019,9 @@ impl PdfWindow {
                 EditTool::Link => ToolKind::Link,
             };
             // Swift `endActiveSession()` before changing creation mode.
+            // Clear the window-level text session too, otherwise the guard in
+            // begin_text_edit_with_model would skip every later paragraph click.
+            this.end_text_session(cx);
             this.selected_image = None;
             this.selected_vector = None;
             this.image_drag = None;
@@ -1168,11 +1181,23 @@ impl PdfWindow {
         let navigation_weak = navigation.downgrade();
         let actor_for_open = actor.clone();
         let open_path = path.clone();
+        let restore_path = open_path.clone();
         let reader_weak = reader.downgrade();
         cx.spawn(async move |_, cx| {
             if let Ok(Ok(info)) = actor_for_open.open(open_path).await {
                 if let Some(reader) = reader_weak.upgrade() {
                     cx.update_entity(&reader, |view, cx| view.set_document(info.page_sizes, cx));
+                    // macOS `PDFViewController.restoreInitialReadingPosition`:
+                    // restore the last page + page-relative offset, or start
+                    // at the first page for a new document.
+                    if let Some((page_index, y_offset)) =
+                        arc_pdf_library::reading_position(&restore_path)
+                    {
+                        cx.update_entity(&reader, |view, cx| {
+                            view.restore_reading_position(page_index, y_offset, cx);
+                        });
+                        arc_pdf_library::touch_last_opened_at(&restore_path);
+                    }
                     if let Some(nav) = navigation_weak.upgrade() {
                         cx.update_entity(&nav, |nav, cx| {
                             nav.observe_pdf_view(&reader, cx);
@@ -1634,6 +1659,10 @@ impl PdfWindow {
         self.reader.update(cx, |reader, cx| {
             reader.begin_text_edit_frame(&paragraph, caret, cx);
         });
+        // macOS TextEditSession.startEditing() calls showFormatPanelOnStart()
+        // synchronously. Reveal the inspector here instead of waiting for the
+        // async actor session (whose early-return guard can otherwise skip it).
+        self.show_inspector_panel(InspectorPanel::Text, cx);
         self.begin_text_edit(cx);
     }
 
@@ -3359,6 +3388,17 @@ impl PdfWindow {
     /// macOS `showPanel(type:context:)` + `showInspectorPanel()`: opening a
     /// different type rebuilds the panel; the same type simply refreshes it.
     fn show_inspector_panel(&mut self, panel: InspectorPanel, cx: &mut Context<Self>) {
+        // TEMP DEBUG
+        {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true)
+                .open("/Users/Daniel/Projects/Arc-Rust/.codebuddy/textpanel-debug.log") {
+                let _ = writeln!(f, "[show] panel={:?} dimmed={} open={} session={} caret={}",
+                    panel, self.inspector_dimmed, self.inspector_open,
+                    self.text_session.is_some(), self.text_caret);
+                let _ = f.flush();
+            }
+        }
         self.inspector_panel = Some(panel);
         self.inspector_dimmed = false;
         self.set_inspector_open(true, cx);
@@ -3510,6 +3550,18 @@ impl PdfWindow {
         } else {
             label.to_string()
         };
+        // TEMP DEBUG
+        {
+            use std::io::Write;
+            if drag == PaneDrag::Inspector {
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true)
+                    .open("/Users/Daniel/Projects/Arc-Rust/.codebuddy/textpanel-debug.log") {
+                    let _ = writeln!(f, "[pane] inspector width={:.1} open={} panel={:?} dimmed={}",
+                        width.as_f32(), open, self.inspector_panel, self.inspector_dimmed);
+                    let _ = f.flush();
+                }
+            }
+        }
         let pane = div()
             .h_full()
             .w(width)
@@ -3526,7 +3578,10 @@ impl PdfWindow {
                 },
             )
             .child(
-                if let (PaneDrag::Inspector, Some(panel)) = (drag, self.inspector_panel) {
+                if drag == PaneDrag::Inspector {
+                    // TEMP DEBUG: bypass render_inspector_panel entirely
+                    div().h(px(400.)).w(px(260.)).bg(rgb(0x00FF00)).into_any_element()
+                } else if let (PaneDrag::Inspector, Some(panel)) = (drag, self.inspector_panel) {
                     self.render_inspector_panel(panel, self.inspector_dimmed, dark, cx)
                 } else {
                     div()
@@ -4530,7 +4585,7 @@ impl Render for PdfWindow {
             } else {
                 0.
             },
-            f32::from(inspector_width),
+            0.0, // TEMP DEBUG: disable right glass to test if it covers content
             window,
             glass_dark,
         );

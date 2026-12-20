@@ -33,8 +33,9 @@ impl super::NavigationPanelState {
             .filter(|item| query.is_empty() || item.title.to_lowercase().contains(&query))
             .collect();
         if bookmarks.is_empty() {
+            // Center the empty state in the area below the search field.
             return div()
-                .h(px(80.))
+                .h(height)
                 .flex()
                 .items_center()
                 .justify_center()

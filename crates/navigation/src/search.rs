@@ -92,8 +92,9 @@ impl super::NavigationPanelState {
             })
             .collect::<Vec<_>>();
         let results = if rows.is_empty() {
+            // Center the empty state in the area below the search field.
             div()
-                .h(px(100.))
+                .h(height)
                 .flex()
                 .items_center()
                 .justify_center()

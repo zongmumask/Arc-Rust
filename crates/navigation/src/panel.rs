@@ -11,7 +11,7 @@ use arc_pdf_canvas::{
 };
 use arc_pdf_worker::PdfiumActor;
 use gpui::{
-    canvas, div, px, svg, AnyElement, App, Bounds, Context, ElementInputHandler, Entity,
+    canvas, div, px, svg, AnyElement, App, AppContext, Bounds, Context, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Pixels, Render, RenderImage, ScrollHandle, StatefulInteractiveElement, Styled,
     Subscription, UTF16Selection, Window,
@@ -32,7 +32,7 @@ const NAV_SEARCH_SVG: &[u8] = include_bytes!("../../../assets/svg/nav_search.svg
 /// it reads as a distinct tab rather than bleeding into the track edges.
 const NAV_TAB_CONTAINER_H: f32 = 38.0;
 const NAV_TAB_INSET_X: f32 = 4.0;
-const NAV_TAB_INSET_Y: f32 = 5.0;
+const NAV_TAB_INSET_Y: f32 = 3.0;
 
 /// Theme tokens mirrored from Arc-macOS FPDFLightTheme / FPDFDarkTheme.
 pub(crate) struct NavColors {
@@ -155,6 +155,9 @@ pub struct NavigationPanelState {
     pub(crate) actor: PdfiumActor,
     pub(crate) thumbnails: Vec<super::thumbnail::Thumbnail>,
     pub(crate) scroll_handle: ScrollHandle,
+    /// One-shot request: scroll the thumbnail list to the selection only when
+    /// the current page actually changes, never on ordinary scroll renders.
+    pub(crate) pending_thumbnail_scroll: bool,
     pub(crate) annotation_scroll_handle: ScrollHandle,
     pub(crate) focus: FocusHandle,
     pub(crate) page_subscription: Option<Subscription>,
@@ -187,8 +190,15 @@ pub struct NavigationPanelState {
     pub(crate) search_focus: FocusHandle,
     /// Caret position in the active field, in UTF-16 units (native IME space).
     search_caret_utf16: usize,
+    /// Whether the caret is currently painted; toggled by the blink timer.
+    search_caret_visible: bool,
+    /// Cancels the previous blink loop when the field is refocused or edited.
+    search_caret_blink_token: u64,
     /// Composing text from the IME; not committed to the query until accepted.
     search_marked: Option<String>,
+    /// Paint-time field bounds + real text layout, shared with the canvas
+    /// paint closure for pointer hit-testing (gpui-kit `last_bounds`/`last_layout`).
+    search_capture: arc_pdf_canvas::SearchCapture,
     /// Incremented per query change so stale debounced searches are discarded.
     pub(crate) search_generation: u64,
 }
@@ -216,6 +226,7 @@ impl NavigationPanelState {
             actor,
             thumbnails: Vec::new(),
             scroll_handle: ScrollHandle::new(),
+            pending_thumbnail_scroll: false,
             annotation_scroll_handle: ScrollHandle::new(),
             focus: cx.focus_handle(),
             page_subscription: None,
@@ -244,9 +255,42 @@ impl NavigationPanelState {
             outline_loaded: false,
             search_focus: cx.focus_handle(),
             search_caret_utf16: 0,
+            search_caret_visible: true,
+            search_caret_blink_token: 0,
             search_marked: None,
+            search_capture: arc_pdf_canvas::new_search_capture(),
             search_generation: 0,
         }
+    }
+
+    /// Restart the 500ms caret blink loop (mirrors the PDF text editor).
+    /// Each call bumps the token so any previous loop stops flipping state.
+    fn start_search_caret_blink(&mut self, cx: &mut Context<Self>) {
+        let token = self.search_caret_blink_token.wrapping_add(1);
+        self.search_caret_blink_token = token;
+        self.search_caret_visible = true;
+        cx.notify();
+        let this = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(500))
+                .await;
+            let Some(this) = this.upgrade() else { break };
+            cx.update_entity(&this, |view: &mut Self, cx| {
+                if view.search_caret_blink_token != token {
+                    return;
+                }
+                view.search_caret_visible = !view.search_caret_visible;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Stop the blink loop and hide the caret when the field loses focus.
+    fn stop_search_caret_blink(&mut self) {
+        self.search_caret_blink_token = self.search_caret_blink_token.wrapping_add(1);
+        self.search_caret_visible = false;
     }
 
     /// Query bound to the sidebar search field currently on screen.
@@ -351,6 +395,8 @@ impl NavigationPanelState {
 
     /// Text input arrives through the IME handler, not `on_key_down`.
     fn after_search_edit(&mut self, cx: &mut Context<Self>) {
+        // Typing shows the caret immediately and restarts the blink interval.
+        self.start_search_caret_blink(cx);
         if self.selected == NavigationPanel::Search {
             self.run_search(cx);
         } else {
@@ -379,6 +425,7 @@ impl NavigationPanelState {
             pdf_view,
             |this, _, event: &VisiblePageChanged, cx| {
                 this.current_page = event.0;
+                this.pending_thumbnail_scroll = true;
                 this.ensure_visible_thumbnail(event.0, cx);
                 cx.notify();
             },
@@ -416,6 +463,7 @@ impl NavigationPanelState {
             },
         ));
         self.ensure_visible_thumbnail(self.current_page, cx);
+        self.pending_thumbnail_scroll = true;
         self.annotations.clear();
         self.annotations_loaded = false;
         self.annotation_expanded.clear();
@@ -452,6 +500,7 @@ impl NavigationPanelState {
         self.pdf_view = Some(pdf_view.clone());
         self.page_count = pdf_view.read(cx).page_count();
         self.current_page = to.min(self.page_count.saturating_sub(1));
+        self.pending_thumbnail_scroll = true;
         if from != to && from < self.thumbnails.len() && to < self.thumbnails.len() {
             let mut thumbnail = self.thumbnails.remove(from);
             // The old guard still carries the source page id; drop it so any
@@ -524,6 +573,15 @@ impl NavigationPanelState {
                 // Pin the scroll viewport's height so GPUI computes a positive
                 // max_offset from the overflowing rows (same fix as PdfView).
                 let list_height = (viewport_height.as_f32() - 58.0).max(80.0);
+                let pending = std::mem::take(&mut self.pending_thumbnail_scroll);
+                if pending {
+                    // The list container has 10pt top/bottom padding; the rows
+                    // only occupy the inner box, so pass the real visible
+                    // height for edge pinning (otherwise the page-number label
+                    // at the row bottom gets clipped at the viewport edge).
+                    let visible_height = (list_height - 20.0).max(1.0);
+                    self.ensure_selected_thumbnail_visible(width, visible_height, cx);
+                }
                 self.request_thumbnails_in_view(width, list_height, cx);
                 let rows = (0..self.page_count)
                     .map(|i| self.render_thumbnail_row(i, width, cx, colors))
@@ -631,17 +689,16 @@ impl NavigationPanelState {
             NavSearchKind::Annotations => self.annotation_query.as_str(),
         };
         let focused = self.search_focus.is_focused(window);
-        let field = arc_pdf_canvas::search_field_with_caret(
+        let capture = self.search_capture.clone();
+        let field = arc_pdf_canvas::editable_search_field(
             id,
-            placeholder,
+            placeholder.into(),
             query,
-            focused.then_some(self.search_caret_utf16),
-            if focused {
-                self.search_marked.as_deref()
-            } else {
-                None
-            },
+            self.search_caret_utf16,
+            self.search_caret_visible,
+            focused,
             colors.dark,
+            capture,
         )
         .mx(px(10.))
         .mt(px(10.))
@@ -649,9 +706,23 @@ impl NavigationPanelState {
         // GPUI only dispatches keyboard events from the focused node; without
         // this handle the field can be painted but never receives typing.
         .track_focus(&self.search_focus)
-        .on_click(cx.listener(move |this, _, window, cx| {
+        .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
             window.focus(&this.search_focus.clone(), cx);
-            cx.notify();
+            let click_x = event.position().x;
+            let capture = this.search_capture.clone();
+            let query = match kind {
+                NavSearchKind::Outline => this.outline_query.as_str(),
+                NavSearchKind::Bookmark => this.bookmark_query.as_str(),
+                NavSearchKind::Search => this.search_query.as_str(),
+                NavSearchKind::Annotations => this.annotation_query.as_str(),
+            }
+            .to_string();
+            let captured = capture.borrow().clone();
+            if let Some(index) = caret_index_for_click(&query, captured.as_ref(), click_x) {
+                this.search_caret_utf16 = index;
+                this.search_marked = None;
+            }
+            this.start_search_caret_blink(cx);
         }))
         .on_key_down(
             cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
@@ -662,17 +733,28 @@ impl NavigationPanelState {
                 match key {
                     "backspace" if !modified => changed = this.delete_search_codepoint(true),
                     "delete" if !modified => changed = this.delete_search_codepoint(false),
-                    "left" if !modified => this.move_search_caret(-1),
-                    "right" if !modified => this.move_search_caret(1),
-                    "home" if !modified => this.search_caret_utf16 = 0,
+                    "left" if !modified => {
+                        this.move_search_caret(-1);
+                        this.search_caret_visible = true;
+                    }
+                    "right" if !modified => {
+                        this.move_search_caret(1);
+                        this.search_caret_visible = true;
+                    }
+                    "home" if !modified => {
+                        this.search_caret_utf16 = 0;
+                        this.search_caret_visible = true;
+                    }
                     "end" if !modified => {
                         this.search_caret_utf16 = utf16_len(this.active_search_query());
+                        this.search_caret_visible = true;
                     }
                     "enter" => {
                         if kind == NavSearchKind::Search {
                             this.run_search_now(cx);
                         }
                         window.blur(cx);
+                        this.stop_search_caret_blink();
                     }
                     "escape" => changed = this.clear_search_query(),
                     _ => consumed = false,
@@ -696,6 +778,9 @@ impl NavigationPanelState {
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, cx| {
+                        // The self-painted text view already captured its
+                        // layout/bounds into `capture`; here we only register
+                        // the native text-input handler on the field bounds.
                         window.handle_input(
                             &focus,
                             ElementInputHandler::new(bounds, entity.clone()),
@@ -712,6 +797,20 @@ impl NavigationPanelState {
 
 fn utf16_len(value: Option<&str>) -> usize {
     value.map(|text| text.encode_utf16().count()).unwrap_or(0)
+}
+
+/// Map a click to a UTF-16 caret offset using the layout captured during
+/// paint (same font/size as rendering) — gpui-kit `resolve_mouse_position`.
+fn caret_index_for_click(
+    query: &str,
+    captured: Option<&(Bounds<Pixels>, gpui::ShapedLine)>,
+    click_x: Pixels,
+) -> Option<usize> {
+    let (bounds, layout) = captured?;
+    // The captured bounds are the self-painted text view's own bounds, so the
+    // pointer x is already relative to the first glyph (no icon/padding offset).
+    let pointer_x = click_x - bounds.origin.x;
+    Some(arc_pdf_canvas::search_caret_index_for_x(query, layout, 0.0, pointer_x))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -835,11 +934,16 @@ impl EntityInputHandler for NavigationPanelState {
 
     fn character_index_for_point(
         &mut self,
-        _point: gpui::Point<Pixels>,
-        _window: &mut Window,
+        point: gpui::Point<Pixels>,
+        window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        None
+        if !self.search_focus.is_focused(window) {
+            return None;
+        }
+        let query = self.active_search_query()?.to_string();
+        let captured = self.search_capture.borrow().clone();
+        caret_index_for_click(&query, captured.as_ref(), point.x)
     }
 
     fn accepts_text_input(&self, window: &mut Window, _cx: &mut Context<Self>) -> bool {

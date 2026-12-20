@@ -64,6 +64,18 @@ impl super::NavigationPanelState {
                     .into_any_element(),
             );
         }
+        if rows.is_empty() {
+            return div()
+                .w_full()
+                .h(height)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(15.))
+                .text_color(colors.muted)
+                .child("No layers yet")
+                .into_any_element();
+        }
         div()
             .id("layer-list")
             .w_full()

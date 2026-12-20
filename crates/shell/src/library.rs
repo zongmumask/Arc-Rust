@@ -8,6 +8,7 @@ use gpui::*;
 use gpui::{InteractiveElement, StatefulInteractiveElement};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -129,6 +130,11 @@ pub struct LibraryWindow {
     sort: SortOption,
     sort_menu_open: bool,
     search: String,
+    search_focus: FocusHandle,
+    search_caret_utf16: usize,
+    search_caret_visible: bool,
+    search_caret_blink_token: u64,
+    search_capture: arc_pdf_canvas::SearchCapture,
     sidebar_open: bool,
     sidebar_width: Pixels,
     entries: Vec<RecentEntry>,
@@ -152,6 +158,11 @@ impl LibraryWindow {
             sort: SortOption::ModifiedDate,
             sort_menu_open: false,
             search: String::new(),
+            search_focus: cx.focus_handle(),
+            search_caret_utf16: 0,
+            search_caret_visible: true,
+            search_caret_blink_token: 0,
+            search_capture: arc_pdf_canvas::new_search_capture(),
             sidebar_open: true,
             sidebar_width: SIDEBAR_WIDTH,
             entries: arc_pdf_library::load(),
@@ -160,6 +171,37 @@ impl LibraryWindow {
             sidebar_drag: false,
             chrome: Default::default(),
         }
+    }
+
+    /// Restart the 500ms caret blink loop for the toolbar search field.
+    fn start_search_caret_blink(&mut self, cx: &mut Context<Self>) {
+        let token = self.search_caret_blink_token.wrapping_add(1);
+        self.search_caret_blink_token = token;
+        self.search_caret_visible = true;
+        cx.notify();
+        let this = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(500))
+                .await;
+            if let Some(this) = this.upgrade() {
+                cx.update_entity(&this, |view: &mut Self, cx| {
+                    if view.search_caret_blink_token != token {
+                        return;
+                    }
+                    view.search_caret_visible = !view.search_caret_visible;
+                    cx.notify();
+                });
+            } else {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    fn stop_search_caret_blink(&mut self) {
+        self.search_caret_blink_token = self.search_caret_blink_token.wrapping_add(1);
+        self.search_caret_visible = false;
     }
 
     /// Add a document to the library, matching RecentDocumentsStore's
@@ -442,7 +484,7 @@ impl LibraryWindow {
             )
     }
 
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dark = self.is_dark();
         let fg = if dark { rgb(0xE7E7E7) } else { rgb(0x1D1D1F) };
         let border = if dark { rgb(0x3B3B3D) } else { rgb(0xD6D6D8) };
@@ -573,16 +615,143 @@ impl LibraryWindow {
                 "Switch View",
                 None,
             ))
+            .child(self.render_search_box(window, cx))
+    }
+
+    /// Editable toolbar search field with click-to-position caret and blink.
+    fn render_search_box(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let dark = self.is_dark();
+        let focused = self.search_focus.is_focused(window);
+        let capture = self.search_capture.clone();
+        let field = arc_pdf_canvas::editable_search_field(
+            "library-search",
+            tr("Search Documents").into_owned().into(),
+            &self.search,
+            self.search_caret_utf16,
+            self.search_caret_visible,
+            focused,
+            dark,
+            capture,
+        )
+        .w(px(180.))
+        .no_drag()
+        .cursor_text()
+        .track_focus(&self.search_focus)
+        .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+            window.focus(&this.search_focus.clone(), cx);
+            let click_x = event.position().x;
+            let capture = this.search_capture.clone();
+            let captured = capture.borrow().clone();
+            if let Some(index) =
+                library_caret_index_for_click(&this.search, captured.as_ref(), click_x)
+            {
+                this.search_caret_utf16 = index;
+            }
+            this.start_search_caret_blink(cx);
+        }))
+        .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+            let key = event.keystroke.key.as_str();
+            let modified = event.keystroke.modifiers.modified();
+            let mut consumed = true;
+            match key {
+                "backspace" if !modified => {
+                    this.delete_search_codepoint(true);
+                    this.start_search_caret_blink(cx);
+                }
+                "delete" if !modified => {
+                    this.delete_search_codepoint(false);
+                    this.start_search_caret_blink(cx);
+                }
+
+                "left" if !modified => {
+                    this.move_search_caret(-1);
+                    this.search_caret_visible = true;
+                }
+                "right" if !modified => {
+                    this.move_search_caret(1);
+                    this.search_caret_visible = true;
+                }
+                "home" if !modified => {
+                    this.search_caret_utf16 = 0;
+                    this.search_caret_visible = true;
+                }
+                "end" if !modified => {
+                    this.search_caret_utf16 = this.search.encode_utf16().count();
+                    this.search_caret_visible = true;
+                }
+                "enter" | "escape" => {
+                    window.blur(cx);
+                    this.stop_search_caret_blink();
+                    cx.notify();
+                }
+                _ => consumed = false,
+            }
+            if consumed {
+                cx.stop_propagation();
+            }
+        }));
+
+        let focus = self.search_focus.clone();
+        let entity = cx.entity();
+        field
             .child(
-                arc_pdf_canvas::search_field(
-                    "library-search",
-                    tr("Search Documents").into_owned(),
-                    &self.search,
-                    dark,
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        // The self-painted text view captured its layout;
+                        // only register the native text-input handler here.
+                        window.handle_input(
+                            &focus,
+                            ElementInputHandler::new(bounds, entity.clone()),
+                            cx,
+                        );
+                    },
                 )
-                .w(px(180.))
-                .no_drag(),
+                .absolute()
+                .inset(px(0.)),
             )
+            .into_any_element()
+    }
+
+    fn delete_search_codepoint(&mut self, backward: bool) {
+        let units: Vec<u16> = self.search.encode_utf16().collect();
+        if units.is_empty() {
+            return;
+        }
+        let at = self.search_caret_utf16.min(units.len());
+        let range = if backward {
+            let start = at.saturating_sub(1);
+            let start = if start > 0 && (0xDC00..=0xDFFF).contains(&units[start]) {
+                start.saturating_sub(1)
+            } else {
+                start
+            };
+            start..at
+        } else {
+            let end = (at + 1).min(units.len());
+            let end = if end < units.len() && (0xDC00..=0xDFFF).contains(&units[end]) {
+                (end + 1).min(units.len())
+            } else {
+                end
+            };
+            at..end
+        };
+        if range.start < range.end {
+            let mut next = String::from_utf16_lossy(&units[..range.start]);
+            next.push_str(&String::from_utf16_lossy(&units[range.end..]));
+            self.search = next;
+            self.search_caret_utf16 = range.start;
+        }
+    }
+
+    fn move_search_caret(&mut self, delta: i32) {
+        let units: Vec<u16> = self.search.encode_utf16().collect();
+        let at = self.search_caret_utf16 as i32;
+        let mut next = (at + delta).clamp(0, units.len() as i32) as usize;
+        if delta < 0 && next > 0 && (0xDC00..=0xDFFF).contains(&units[next]) {
+            next -= 1;
+        }
+        self.search_caret_utf16 = next;
     }
 
     fn render_card(
@@ -919,6 +1088,132 @@ impl LibraryWindow {
     }
 }
 
+/// Map a toolbar search click to a UTF-16 caret offset using the layout
+/// captured during paint (same font/size as rendering) — gpui-kit flow.
+fn library_caret_index_for_click(
+    value: &str,
+    captured: Option<&(Bounds<Pixels>, gpui::ShapedLine)>,
+    click_x: Pixels,
+) -> Option<usize> {
+    let (bounds, layout) = captured?;
+    // Captured bounds are the self-painted text view's own bounds.
+    let pointer_x = click_x - bounds.origin.x;
+    Some(arc_pdf_canvas::search_caret_index_for_x(value, layout, 0.0, pointer_x))
+}
+
+/// Routes printable keys and IME composition into the toolbar search field.
+impl EntityInputHandler for LibraryWindow {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted: &mut Option<Range<usize>>,
+        window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        if !self.search_focus.is_focused(window) {
+            return None;
+        }
+        let units: Vec<u16> = self.search.encode_utf16().collect();
+        let start = range.start.min(units.len());
+        let end = range.end.min(units.len()).max(start);
+        *adjusted = Some(start..end);
+        Some(String::from_utf16_lossy(&units[start..end]))
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled: bool,
+        window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        if !self.search_focus.is_focused(window) {
+            return None;
+        }
+        let at = self.search_caret_utf16;
+        Some(UTF16Selection {
+            range: at..at,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        None
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.search_focus.is_focused(window) {
+            return;
+        }
+        let units: Vec<u16> = self.search.encode_utf16().collect();
+        let at = self.search_caret_utf16.min(units.len());
+        let range = range.unwrap_or(at..at);
+        let start = range.start.min(units.len());
+        let end = range.end.min(units.len()).max(start);
+        let mut next = String::from_utf16_lossy(&units[..start]);
+        next.push_str(text);
+        next.push_str(&String::from_utf16_lossy(&units[end..]));
+        self.search = next;
+        self.search_caret_utf16 = start + text.encode_utf16().count();
+        self.start_search_caret_blink(cx);
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        _new_text: &str,
+        _new_selected: Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        if !self.search_focus.is_focused(window) {
+            return None;
+        }
+        Some(Bounds::new(
+            gpui::point(
+                element_bounds.origin.x + px(30.),
+                element_bounds.origin.y + px(6.),
+            ),
+            gpui::size(px(1.), px(20.)),
+        ))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        point: gpui::Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let captured = self.search_capture.borrow().clone();
+        library_caret_index_for_click(&self.search, captured.as_ref(), point.x)
+    }
+
+    fn accepts_text_input(&self, window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        self.search_focus.is_focused(window)
+    }
+}
+
 impl Focusable for LibraryWindow {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus.clone()
@@ -1004,7 +1299,7 @@ impl Render for LibraryWindow {
                     .h(TOOLBAR_HEIGHT)
                     .flex_none()
                     .pl(if self.sidebar_open { px(10.) } else { px(92.) })
-                    .child(self.render_toolbar(cx)),
+                    .child(self.render_toolbar(window, cx)),
             )
             .child(self.render_browser(window, cx));
 

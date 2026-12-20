@@ -176,6 +176,9 @@ pub struct PdfView {
     /// Actual width of the center pane, set by the window each frame so
     /// fit-width survives sidebar/inspector toggles.
     layout_width: Option<f32>,
+    /// Reading position to apply once fit-width zoom has been computed on the
+    /// first rendered frame (macOS `restoreInitialReadingPosition`).
+    pending_restore: Option<(usize, f32)>,
     scroll_handle: ScrollHandle,
     focus: FocusHandle,
     removal_task: Option<Task<()>>,
@@ -289,6 +292,7 @@ impl PdfView {
             zoom: 1.0,
             fit_width: true,
             layout_width: None,
+            pending_restore: None,
             scroll_handle: ScrollHandle::new(),
             focus: cx.focus_handle(),
             removal_task: None,
@@ -778,6 +782,13 @@ impl PdfView {
         cx.notify();
     }
 
+    /// Schedule a reading position to restore on the first frame where the
+    /// fit-width zoom is known (macOS `restoreInitialReadingPosition`).
+    pub fn restore_reading_position(&mut self, index: usize, offset: f32, cx: &mut Context<Self>) {
+        self.pending_restore = Some((index, offset));
+        cx.notify();
+    }
+
     pub fn go_to_search_hit(
         &mut self,
         index: usize,
@@ -864,6 +875,28 @@ impl PdfView {
 
     pub fn current_page(&self) -> usize {
         self.current_page
+    }
+
+    /// Current reading position: (page index, offset from that page's top in
+    /// PDF points). Mirrors macOS `PDFView.saveReadingPosition`, which stores
+    /// the first visible page plus the page-relative y offset. Uses the scroll
+    /// offset directly so it can be called without a `Window`.
+    pub fn reading_position(&self) -> (usize, f32) {
+        if self.frames.is_empty() {
+            return (0, 0.0);
+        }
+        let doc_top = -self.scroll_handle.offset().y.as_f32() / self.zoom;
+        let mut index = 0usize;
+        for (i, frame) in self.frames.iter().enumerate() {
+            if frame.rect.origin.y + frame.rect.size.height > doc_top {
+                index = i;
+                break;
+            }
+            index = i;
+        }
+        let frame = self.frames[index];
+        let y_offset = (doc_top - frame.rect.origin.y).clamp(0.0, frame.rect.size.height);
+        (index, y_offset)
     }
 
     pub fn set_document(&mut self, sizes: Vec<PdfSize>, cx: &mut Context<Self>) {
@@ -1366,7 +1399,28 @@ impl PdfView {
         }
         let target = width_pt / content_width;
         if (target - self.zoom).abs() > 0.0001 {
-            self.zoom = target.clamp(ZOOM_MIN, ZOOM_MAX);
+            let old_zoom = self.zoom;
+            let new_zoom = target.clamp(ZOOM_MIN, ZOOM_MAX);
+            // Keep the document point at the top of the viewport fixed while
+            // the center pane width changes (sidebar/AI panel toggle, window
+            // resize). The visible document Y is -offset.y / zoom, so scaling
+            // offset.y by the same factor keeps it unchanged. Without this,
+            // fit-width recomputes zoom but leaves the pixel offset intact and
+            // the page visibly jumps up/down.
+            let offset = self.scroll_handle.offset();
+            let scale = new_zoom / old_zoom;
+            // Fit-width keeps the content horizontally centered, so the
+            // document point under the viewport's top-left is -offset / zoom.
+            // Scale both axes by the same factor; otherwise repeated
+            // sidebar toggles accumulate a horizontal drift (page slides
+            // right) because the pixel offset stays while zoom changes.
+            let preserved_x = offset.x.as_f32() * scale;
+            let preserved_y = offset.y.as_f32() * scale;
+            self.zoom = new_zoom;
+            self.scroll_handle.set_offset(gpui::point(
+                px(preserved_x),
+                px(preserved_y),
+            ));
             cx.notify();
         }
     }
@@ -1555,7 +1609,12 @@ impl PdfView {
             .fold(0.0f32, f32::max)
             + self.horizontal_page_margin();
         let content_px = content_pt * self.zoom;
-        let viewport_px = self.scroll_handle.bounds().size.width.as_f32();
+        // Use the same width source as fit-width zoom. ScrollHandle::bounds()
+        // lags one frame behind during the sidebar animation, which would make
+        // the inset swell then collapse and shift the page horizontally.
+        let viewport_px = self
+            .layout_width
+            .unwrap_or_else(|| self.scroll_handle.bounds().size.width.as_f32());
         if viewport_px > content_px {
             (viewport_px - content_px) * 0.5
         } else {
@@ -2207,6 +2266,11 @@ impl PdfView {
         let fit_width_source = self.layout_width.unwrap_or(window_width);
         if fit_width_source > 0.0 {
             self.set_viewport_width(fit_width_source, cx);
+        }
+        // Apply a scheduled reading-position restore now that fit-width zoom
+        // reflects the real layout width (macOS restoreInitialReadingPosition).
+        if let Some((index, offset)) = self.pending_restore.take() {
+            self.go_to_page_with_offset(index, offset, cx);
         }
         if let Some(viewport) = self.current_viewport(window) {
             self.update_viewport(viewport, window, cx);
