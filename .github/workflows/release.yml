@@ -18,6 +18,9 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
+  artifact-metadata: write
 
 concurrency:
   group: release-${{ github.ref }}
@@ -89,12 +92,12 @@ jobs:
           import json
 
           all_targets = [
-              {"name": "macos_arm64",    "os": "macos-26",        "rust_target": "aarch64-apple-darwin",     "package_script": "scripts/package-macos.sh",    "archive_glob": "dist/release/*.zip*"},
-              {"name": "macos_x86_64",   "os": "macos-15-intel",  "rust_target": "x86_64-apple-darwin",      "package_script": "scripts/package-macos.sh",    "archive_glob": "dist/release/*.zip*"},
-              {"name": "windows_x86_64", "os": "windows-2022",    "rust_target": "x86_64-pc-windows-msvc",   "package_script": "scripts/package-windows.ps1", "archive_glob": "dist/release/*.zip*"},
-              {"name": "windows_arm64",  "os": "windows-11-arm",  "rust_target": "aarch64-pc-windows-msvc",  "package_script": "scripts/package-windows.ps1", "archive_glob": "dist/release/*.zip*"},
-              {"name": "linux_x86_64",   "os": "ubuntu-22.04",    "rust_target": "x86_64-unknown-linux-gnu",  "package_script": "scripts/package-linux.sh",    "archive_glob": "dist/release/*.tar.gz*"},
-              {"name": "linux_arm64",    "os": "ubuntu-22.04-arm","rust_target": "aarch64-unknown-linux-gnu", "package_script": "scripts/package-linux.sh",    "archive_glob": "dist/release/*.tar.gz*"},
+              {"name": "macos_arm64",    "os": "macos-26",        "rust_target": "aarch64-apple-darwin",     "package_script": "scripts/package-macos.sh",    "archive_glob": "dist/release/*"},
+              {"name": "macos_x86_64",   "os": "macos-15-intel",  "rust_target": "x86_64-apple-darwin",      "package_script": "scripts/package-macos.sh",    "archive_glob": "dist/release/*"},
+              {"name": "windows_x86_64", "os": "windows-2022",    "rust_target": "x86_64-pc-windows-msvc",   "package_script": "scripts/package-windows.ps1", "archive_glob": "dist/release/*"},
+              {"name": "windows_arm64",  "os": "windows-11-arm",  "rust_target": "aarch64-pc-windows-msvc",  "package_script": "scripts/package-windows.ps1", "archive_glob": "dist/release/*"},
+              {"name": "linux_x86_64",   "os": "ubuntu-22.04",    "rust_target": "x86_64-unknown-linux-gnu",  "package_script": "scripts/package-linux.sh",    "archive_glob": "dist/release/*"},
+              {"name": "linux_arm64",    "os": "ubuntu-22.04-arm","rust_target": "aarch64-unknown-linux-gnu", "package_script": "scripts/package-linux.sh",    "archive_glob": "dist/release/*"},
           ]
           print(json.dumps(all_targets, separators=(",", ":")))
           PY
@@ -148,7 +151,7 @@ jobs:
             libxkbcommon-dev libxkbcommon-x11-dev \
             libfontconfig1-dev libfreetype6-dev libwayland-dev \
             libx11-xcb-dev libvulkan-dev libssl-dev \
-            libc++abi-dev libunwind-dev
+            libc++abi-dev libunwind-dev rpm zstd
           curl -fsSL https://apt.llvm.org/llvm.sh -o /tmp/llvm.sh
           chmod +x /tmp/llvm.sh
           sudo /tmp/llvm.sh 22
@@ -216,17 +219,38 @@ jobs:
             sha256sum -c "$f"
           done
           expected=(
-            "arc-pdf-${VERSION}-macos_arm64.zip"
-            "arc-pdf-${VERSION}-macos_x86_64.zip"
-            "arc-pdf-${VERSION}-windows_x86_64.zip"
-            "arc-pdf-${VERSION}-windows_arm64.zip"
-            "arc-pdf-${VERSION}-linux_x86_64.tar.gz"
-            "arc-pdf-${VERSION}-linux_arm64.tar.gz"
+            "arc-pdf-${VERSION}-macos-arm64.dmg"
+            "arc-pdf-${VERSION}-macos-x86_64.dmg"
+            "arc-pdf-${VERSION}-windows-x86_64-portable.exe"
+            "arc-pdf-${VERSION}-windows-x86_64-setup.exe"
+            "arc-pdf-${VERSION}-windows-arm64-portable.exe"
+            "arc-pdf-${VERSION}-windows-arm64-setup.exe"
+            "arc-pdf-${VERSION}-linux-x86_64.deb"
+            "arc-pdf-${VERSION}-linux-x86_64.AppImage"
+            "arc-pdf-${VERSION}-linux-x86_64.rpm"
+            "arc-pdf-${VERSION}-linux-x86_64.pkg.tar.zst"
+            "arc-pdf-${VERSION}-linux-arm64.deb"
+            "arc-pdf-${VERSION}-linux-arm64.AppImage"
+            "arc-pdf-${VERSION}-linux-arm64.rpm"
+            "arc-pdf-${VERSION}-linux-arm64.pkg.tar.zst"
           )
           for f in "${expected[@]}"; do
             [ -f "$f" ] || { echo "Missing package: $f" >&2; exit 1; }
             [ -f "$f.sha256" ] || { echo "Missing checksum: $f.sha256" >&2; exit 1; }
           done
+          cat *.sha256 > subject-checksums.txt
+
+      - name: Generate release attestation
+        id: attest
+        uses: actions/attest@v4
+        with:
+          subject-checksums: dist/release-assets/subject-checksums.txt
+
+      - name: Prepare attestation asset
+        run: |
+          set -euo pipefail
+          cp "${{ steps.attest.outputs.bundle-path }}" dist/release-assets/release-attestation.json
+          rm -f dist/release-assets/subject-checksums.txt
 
       - name: Create draft release
         env:
@@ -235,7 +259,12 @@ jobs:
         run: |
           set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG exists; uploading assets with --clobber"
+            echo "Release $TAG exists; replacing generated assets"
+            assets_to_replace=$(gh release view "$TAG" --json assets --jq '.assets[].name' | grep -E '^(arc-pdf-|release-attestation\.json)' || true)
+            while IFS= read -r asset; do
+              [ -n "$asset" ] || continue
+              gh release delete-asset "$TAG" "$asset" --yes
+            done <<< "$assets_to_replace"
           else
             args=(release create "$TAG" --draft --title "$TAG")
             if [ -n "$NOTES_FILE" ] && [ -f "$NOTES_FILE" ]; then
