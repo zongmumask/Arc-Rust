@@ -58,8 +58,10 @@ Icon "__ICON__"
 __LICENSE__
 VIProductVersion "__FOUR_VERSION__"
 VIFileVersion "__FOUR_VERSION__"
-VIFileDescription "Arc PDF"
-VIFileProductName "Arc PDF"
+VIAddVersionKey "ProductName" "Arc PDF"
+VIAddVersionKey "FileDescription" "Arc PDF Installer"
+VIAddVersionKey "FileVersion" "__FOUR_VERSION__"
+VIAddVersionKey "ProductVersion" "__FOUR_VERSION__"
 
 Page directory
 Page instfiles
