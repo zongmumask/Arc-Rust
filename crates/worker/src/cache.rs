@@ -30,6 +30,11 @@ pub struct PreviewKey {
     pub document: DocumentId,
     pub page: PageId,
     pub bucket: ScaleBucket,
+    /// Exact raster scale (f32 bits). pdfcraft puts the render side into the
+    /// revision so a different zoom never reuses a resampled raster; the
+    /// coarse bucket alone would serve a blurry same-bucket image. `0` means
+    /// legacy callers that did not pin an exact scale.
+    pub scale_bits: u32,
     pub flags: RenderFlags,
     pub generation: ContentGeneration,
 }
@@ -46,6 +51,25 @@ impl PreviewKey {
             document,
             page,
             bucket,
+            scale_bits: 0,
+            flags,
+            generation,
+        }
+    }
+
+    /// Exact-scale key: the raster is rendered at `scale` and pinned to it.
+    pub fn exact(
+        document: DocumentId,
+        page: PageId,
+        scale: f32,
+        flags: RenderFlags,
+        generation: ContentGeneration,
+    ) -> Self {
+        Self {
+            document,
+            page,
+            bucket: ScaleBucket::from_scale(scale),
+            scale_bits: scale.to_bits(),
             flags,
             generation,
         }

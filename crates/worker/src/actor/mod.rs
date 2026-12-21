@@ -105,9 +105,12 @@ impl PdfiumActor {
         receiver
     }
 
-    pub fn links(&self) -> oneshot::Receiver<Result<Vec<arc_pdfium::LinkSnapshot>, ActorError>> {
+    pub fn links(
+        &self,
+        pages: Vec<PageId>,
+    ) -> oneshot::Receiver<Result<Vec<arc_pdfium::LinkSnapshot>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
-        let _ = self.sender.unbounded_send(Request::Links(reply));
+        let _ = self.sender.unbounded_send(Request::Links { pages, reply });
         receiver
     }
 

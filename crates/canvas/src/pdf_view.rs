@@ -9,6 +9,24 @@ mod edit;
 mod read_hover;
 mod selection;
 
+/// Memory diagnostic sink (works in release, where `log` is capped at Error).
+/// Records whole-page raster sizes and cache growth to explain resident memory.
+fn mem_log(msg: impl std::fmt::Display) {
+    use std::io::Write;
+    const PATH: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../.codebuddy/render-mem-debug.log"
+    );
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(PATH)
+    {
+        let _ = writeln!(f, "{}", msg);
+        let _ = f.flush();
+    }
+}
+
 pub use drawing::AnnotationEdited;
 pub use selection::{SelectionChanged, SelectionCommitted};
 
@@ -63,9 +81,8 @@ use arc_pdf_render::{
     Priority, RenderFlags, RenderKey, RenderRole, ScaleBucket, TileCoord, Viewport,
 };
 use arc_pdf_worker::{
-    page_frame, preview_scale, strictly_visible_pages, visible_pages, EditCommand, PageFrame,
-    PdfiumActor, PreviewCache, PreviewKey, RenderGuard, RenderScope, BOTTOM_INSET_PT,
-    PAGE_MARGIN_PT,
+    page_frame, strictly_visible_pages, visible_pages, whole_page_scale, EditCommand, PageFrame,
+    PdfiumActor, PreviewCache, PreviewKey, RenderGuard, RenderScope, BOTTOM_INSET_PT, PAGE_MARGIN_PT,
 };
 use gpui::{
     canvas, div, fill, hsla, point, px, size, App, AppContext, BlendMode, Bounds, BoxShadow,
@@ -88,6 +105,8 @@ const WHEEL_ZOOM_STEP: f32 = 0.25;
 /// margin stays small for fixed zoom levels; Fit Width scales the page so
 /// both sides keep this many PDF points of space.
 const FIT_WIDTH_MARGIN_PT: f32 = 12.0;
+/// pdfcraft `SIDE`: page fit width reserves 70 CSS px on each side.
+const FIT_WIDTH_SIDE_PX: f32 = 70.0;
 /// Slight overlap hides one-device-pixel seams between adjacent tile images.
 const TILE_SEAM_OVERLAP_PX: f32 = 1.0;
 const REMOVE_DELAY: Duration = Duration::from_millis(150);
@@ -241,9 +260,11 @@ pub struct PdfView {
     /// `AnnotationCanvasView.renderPreviewIfNeeded` instead of waiting for a
     /// navigation-panel selection.
     annotation_snapshots: Vec<arc_pdf_engine::AnnotationSnapshot>,
-    /// All clickable links (web links + /Link annotations) cached on the
-    /// engine actor. Drives read-mode hand cursor and click navigation.
+    /// Clickable links (web links + /Link annotations) for pages already
+    /// visited in the prefetch band. Drives read-mode hand cursor and click
+    /// navigation without loading every page's text layer on document open.
     link_snapshots: Vec<arc_pdf_engine::LinkSnapshot>,
+    linked_pages: HashSet<usize>,
     selection: SelectionState,
     /// Text hit-test result for the current hover position, drives I-beam.
     hover_text: bool,
@@ -337,6 +358,7 @@ impl PdfView {
             multiply_annotations: HashSet::new(),
             annotation_snapshots: Vec::new(),
             link_snapshots: Vec::new(),
+            linked_pages: HashSet::new(),
             selection: SelectionState::default(),
             hover_text: false,
             read_hover: None,
@@ -928,10 +950,13 @@ impl PdfView {
         self.pending_annotations.clear();
         self.pending_vector_annotations.clear();
         self.failed_annotation_layers.clear();
+        self.link_snapshots.clear();
+        self.linked_pages.clear();
         // The annotation scan now pre-checks /Annots with the macOS subtype
         // mask, so only pages that really display annotations reach
         // FPDF_LoadPage. This also populates visible annotation layers.
         self.load_annotations(cx);
+        self.load_links(cx);
         cx.notify();
     }
 
@@ -1019,7 +1044,6 @@ impl PdfView {
         let view = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
             let result = actor.annotations().await;
-            let links = actor.links().await;
             if let Some(view) = view.upgrade() {
                 cx.update_entity(&view, |view: &mut Self, cx| {
                     if view.content_generation != generation {
@@ -1029,8 +1053,50 @@ impl PdfView {
                         view.annotation_snapshots = items;
                         view.request_visible_annotation_layers(cx);
                     }
-                    if let Ok(Ok(items)) = links {
-                        view.link_snapshots = items;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Load clickable links only for pages entering the prefetch band.
+    /// Web-link detection calls `FPDFLink_LoadWebLinks`, which loads a page's
+    /// text layer; scanning the whole document on open reparsed every page and
+    /// was the source of the multi-gigabyte open-time memory spike.
+    fn load_links(&mut self, cx: &mut Context<Self>) {
+        let pages: Vec<usize> = visible_pages(&self.frames, &self.viewport)
+            .into_iter()
+            .filter(|index| !self.linked_pages.contains(index))
+            .collect();
+        if pages.is_empty() {
+            return;
+        }
+        for index in &pages {
+            self.linked_pages.insert(*index);
+        }
+        mem_log(format!(
+            "[links] request pages={:?} generation={:?}",
+            pages, self.content_generation
+        ));
+        let actor = self.actor.clone();
+        let generation = self.content_generation;
+        let view = cx.entity().downgrade();
+        let page_ids: Vec<PageId> = pages
+            .iter()
+            .map(|index| PageId(*index as u32))
+            .collect();
+        cx.spawn(async move |_, cx| {
+            let result = actor.links(page_ids).await;
+            if let Some(view) = view.upgrade() {
+                cx.update_entity(&view, |view: &mut Self, cx| {
+                    if view.content_generation != generation {
+                        return;
+                    }
+                    if let Ok(Ok(items)) = result {
+                        view.link_snapshots
+                            .retain(|link| !pages.contains(&(link.page.0 as usize)));
+                        view.link_snapshots.extend(items);
                     }
                     cx.notify();
                 });
@@ -1150,12 +1216,15 @@ impl PdfView {
         self.pending_vector_annotations.clear();
         self.failed_annotation_layers.clear();
         self.multiply_annotations.clear();
+        self.link_snapshots.clear();
+        self.linked_pages.clear();
         for page in self.pages.values() {
             page.update(cx, |page, _| page.invalidate_generation(generation));
         }
         // Reload with the mask-based scan so visible pages get their
         // annotation layers back after the generation invalidation above.
         self.load_annotations(cx);
+        self.load_links(cx);
         cx.notify();
     }
 
@@ -1203,6 +1272,9 @@ impl PdfView {
             return;
         }
         self.content_generation = generation;
+        self.link_snapshots.clear();
+        self.linked_pages.clear();
+        self.load_links(cx);
         // The dirty page's retained preview still depicts the object at its
         // old position (e.g. A after an A→B move). Reusing it would flash that
         // stale image, so drop it and re-render; re-key every other page.
@@ -1463,21 +1535,26 @@ impl PdfView {
         self.layout_width = if width > 0.0 { Some(width) } else { None };
     }
 
-    /// Fit the widest page to the viewport width (Swift `updateFitWidthMagnification`).
+    /// Fit the widest page to the viewport width. pdfcraft reserves `SIDE`
+    /// CSS pixels on each side before dividing by the page width:
+    /// `(viewport_w - 2 * SIDE) / page_w`. Reusing the old content-width
+    /// divisor made the initial zoom a few percent too high, which pushed an
+    /// A4 page past the 4096 texture threshold and into backdrop+tiles.
     pub fn set_viewport_width(&mut self, width_pt: f32, cx: &mut Context<Self>) {
         if !self.fit_width || width_pt <= 0.0 || self.frames.is_empty() {
             return;
         }
-        let content_width = self
+        let page_width_pt = self
             .frames
             .iter()
-            .map(|frame| frame.rect.origin.x + frame.rect.size.width)
-            .fold(0.0f32, f32::max)
-            + self.horizontal_page_margin();
-        if content_width <= 0.0 {
-            return;
-        }
-        let target = width_pt / content_width;
+            .map(|frame| frame.size_pt.width)
+            .fold(1.0f32, f32::max);
+        let available = (width_pt - 2.0 * FIT_WIDTH_SIDE_PX).max(1.0);
+        let target = available / page_width_pt;
+        mem_log(format!(
+            "[fit] viewport={:.1} available={:.1} page_w={:.1} zoom={:.4}",
+            width_pt, available, page_width_pt, target
+        ));
         if (target - self.zoom).abs() > 0.0001 {
             let old_zoom = self.zoom;
             let new_zoom = target.clamp(ZOOM_MIN, ZOOM_MAX);
@@ -1804,6 +1881,7 @@ impl PdfView {
         }
         let wanted: Vec<usize> = visible_pages(&self.frames, &viewport);
         let wanted_set: HashSet<usize> = wanted.iter().copied().collect();
+        self.load_links(cx);
         log::debug!(
             "[Render][Scroll] wanted pages={} current={} scrolling={} tile_requests={} pages={:?}",
             wanted.len(),
@@ -1823,14 +1901,33 @@ impl PdfView {
                     entity
                 }
             };
-            let scale = preview_scale(frame.size_pt);
-            let key = PreviewKey::new(
+            // pdfcraft-style: render the whole page at the exact device scale
+            // so the steady-state image is 1 texel per screen pixel — no
+            // resampling blur. Only pages too large for a single raster are
+            // capped; those use tiles on top of this backdrop.
+            let (scale, capped) =
+                whole_page_scale(frame.size_pt, self.zoom, window.scale_factor());
+            let key = PreviewKey::exact(
                 self.document_id,
                 PageId(index as u32),
-                ScaleBucket::from_scale(scale),
+                scale,
                 RenderFlags::default(),
                 self.content_generation,
             );
+            mem_log(format!(
+                "[scale] page={} zoom={:.3} device={:.2} scale={:.3} capped={} page_pt={:.0}x{:.0} raster_px={:.0}x{:.0} cache_entries={} cache_MB={:.1}",
+                index,
+                self.zoom,
+                window.scale_factor(),
+                scale,
+                capped,
+                frame.size_pt.width,
+                frame.size_pt.height,
+                scale * frame.size_pt.width,
+                scale * frame.size_pt.height,
+                self.preview_cache.len(),
+                self.preview_cache.used_bytes() as f64 / 1_048_576.0,
+            ));
             if let Some(bytes) = self.preview_cache.compressed(&key).map(|b| b.to_vec()) {
                 let page_entity = entity.downgrade();
                 let generation = key.generation;
@@ -1838,7 +1935,7 @@ impl PdfView {
                     RenderKey::preview(
                         self.document_id,
                         PageId(index as u32),
-                        ScaleBucket::from_scale(scale),
+                        key.bucket,
                         generation,
                         RenderFlags::default(),
                     ),
@@ -1848,7 +1945,7 @@ impl PdfView {
                 );
                 decode_guard.set_generation(generation);
                 let can_decode = entity.update(cx, |page, _| {
-                    page.begin_preview(decode_guard.clone(), generation)
+                    page.begin_preview(decode_guard.clone(), generation, key.scale_bits)
                 });
                 if can_decode {
                     cx.spawn(async move |_, cx| {
@@ -1865,7 +1962,7 @@ impl PdfView {
                         });
                         if let Some(page) = page_entity.upgrade() {
                             page.update(cx, |page, cx| {
-                                page.finish_preview(image, generation);
+                                page.finish_preview(image, generation, key.scale_bits);
                                 cx.notify();
                             });
                         }
@@ -1873,12 +1970,12 @@ impl PdfView {
                     .detach();
                 }
             }
-            if !entity.read(cx).has_preview() {
+            if !entity.read(cx).has_preview_at_scale(key.scale_bits) {
                 let in_visible = viewport.visible.intersects(frame.rect);
                 let role_key = RenderKey::preview(
                     self.document_id,
                     PageId(index as u32),
-                    ScaleBucket::from_scale(scale),
+                    key.bucket,
                     key.generation,
                     RenderFlags::default(),
                 );
@@ -1899,7 +1996,7 @@ impl PdfView {
                 guard.set_generation(key.generation);
                 guard.publish_viewport(&viewport, frame.rect, self.content_height());
                 if entity.update(cx, |page, _| {
-                    page.begin_preview(guard.clone(), key.generation)
+                    page.begin_preview(guard.clone(), key.generation, key.scale_bits)
                 }) {
                     log::debug!("[Render] submit preview page: {} scale: {}", index, scale);
                     let actor = self.actor.clone();
@@ -1923,6 +2020,13 @@ impl PdfView {
                             page_id.0,
                             raster.as_ref().map(|r| (r.width, r.height))
                         );
+                        mem_log(format!(
+                            "[raster] page={} scale={:.3} size={:?} rgba_MB={:.1}",
+                            key.page.0,
+                            scale,
+                            raster.as_ref().map(|r| (r.width, r.height)),
+                            raster.as_ref().map(|r| r.pixels.len() as f64 / 1_048_576.0).unwrap_or(0.0),
+                        ));
                         let image = raster.as_ref().map(crate::page_view::image_from_raster);
                         let compressed = cx
                             .background_executor()
@@ -1943,13 +2047,22 @@ impl PdfView {
                                 page.finish_preview(
                                     if valid { image } else { None },
                                     key.generation,
+                                    key.scale_bits,
                                 );
                                 cx.notify();
                             });
                         if valid {
                             if let (Some(bytes), Some(reader)) = (compressed, reader.upgrade()) {
                                 cx.update_entity(&reader, |view: &mut Self, cx| {
+                                    let webp_mb = bytes.len() as f64 / 1_048_576.0;
                                     view.preview_cache.insert_compressed(key, bytes);
+                                    mem_log(format!(
+                                        "[cache+ ] page={} webp_MB={:.2} total_entries={} total_MB={:.1}",
+                                        key.page.0,
+                                        webp_mb,
+                                        view.preview_cache.len(),
+                                        view.preview_cache.used_bytes() as f64 / 1_048_576.0,
+                                    ));
                                     cx.notify();
                                 });
                             }
@@ -1961,10 +2074,13 @@ impl PdfView {
             let local = self.local_viewport(&viewport, &frame);
             let zoom = self.zoom;
             let generation = self.content_generation;
-            if !self.scrolling {
+            // pdfcraft: ordinary pages are served by one exact-scale whole-page
+            // picture, capped to the GPU texture side. Detail tiles are held
+            // while the view is travelling and requested when it settles.
+            if !self.scrolling && capped {
                 let actor = self.actor.clone();
                 log::debug!(
-                    "[Render] request tiles page: {} local: {:?} zoom: {}",
+                    "[Render] request tiles page: {} local: {:?} zoom: {} (capped)",
                     index,
                     local,
                     zoom
@@ -1981,17 +2097,21 @@ impl PdfView {
                     );
                 });
             }
-            let fallback = entity
-                .read(cx)
-                .fallback_bucket(&local, tile_bucket, generation);
-            if let Some(bucket) = fallback {
-                log::debug!(
-                    "[Render][Zoom] page={} current_bucket={} incomplete; painting cached bucket={}",
-                    index,
-                    tile_bucket.0,
-                    bucket.0
-                );
-                self.fallback_buckets.insert(index, bucket);
+            if capped {
+                let fallback = entity
+                    .read(cx)
+                    .fallback_bucket(&local, tile_bucket, generation);
+                if let Some(bucket) = fallback {
+                    log::debug!(
+                        "[Render][Zoom] page={} current_bucket={} incomplete; painting cached bucket={}",
+                        index,
+                        tile_bucket.0,
+                        bucket.0
+                    );
+                    self.fallback_buckets.insert(index, bucket);
+                } else {
+                    self.fallback_buckets.remove(&index);
+                }
             } else {
                 self.fallback_buckets.remove(&index);
             }

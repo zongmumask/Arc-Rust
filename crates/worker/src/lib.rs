@@ -16,8 +16,8 @@ pub use actor::types::{SaveReport, UndoStatus};
 pub use actor::{DocumentInfo, PdfiumActor, RenderGuard, RenderScope};
 pub use cache::{DecodeResult, PreviewCache, PreviewKey};
 pub use geometry::{
-    page_frame, preview_scale, strictly_visible_pages, visible_pages, PageFrame, BOTTOM_INSET_PT,
-    PAGE_MARGIN_PT, TILE_SIZE_PT,
+    page_frame, preview_scale, strictly_visible_pages, visible_pages, whole_page_scale, PageFrame,
+    BOTTOM_INSET_PT, PAGE_MARGIN_PT, TILE_SIZE_PT,
 };
 pub use pdfium_gate::PdfiumGate;
 

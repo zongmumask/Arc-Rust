@@ -30,13 +30,23 @@ pub struct LinkSnapshot {
     pub target: LinkTarget,
 }
 
-/// Collect every link on every page: web links first (macOS `elementAt` checks
-/// them before annotations), then `/Link` annotations. Caller runs this on the
-/// PDFium serial actor; the returned snapshots are safe to send to the UI.
+/// Collect links on every page. Prefer `link_snapshots_for_pages` from the UI
+/// path: `FPDF_LoadPage` reparses a page object graph and web-link detection
+/// loads its text page, so scanning a whole document on open is expensive.
 pub fn link_snapshots(document: &Document) -> Vec<LinkSnapshot> {
+    let pages: Vec<PageId> = (0..document.page_count())
+        .map(|index| PageId(index as u32))
+        .collect();
+    link_snapshots_for_pages(document, &pages)
+}
+
+/// Collect links only on the requested pages: web links first (macOS
+/// `elementAt` checks them before annotations), then `/Link` annotations.
+/// Caller runs this on the PDFium serial actor; the returned snapshots are
+/// safe to send to the UI.
+pub fn link_snapshots_for_pages(document: &Document, pages: &[PageId]) -> Vec<LinkSnapshot> {
     let mut result = Vec::new();
-    for index in 0..document.page_count() {
-        let id = PageId(index as u32);
+    for &id in pages {
         let Ok(page) = document.page(id) else {
             continue;
         };

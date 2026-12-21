@@ -15,6 +15,22 @@ use gpui::{AppContext, Context, RenderImage, Window};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+fn render_log(msg: impl std::fmt::Display) {
+    use std::io::Write;
+    const PATH: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../.codebuddy/render-mem-debug.log"
+    );
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(PATH)
+    {
+        let _ = writeln!(f, "{}", msg);
+        let _ = f.flush();
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct RasterImage(pub Arc<RenderImage>);
 
@@ -66,10 +82,14 @@ pub struct PageView {
     size_pt: PdfSize,
     preview: Option<RasterImage>,
     preview_generation: Option<ContentGeneration>,
+    /// Exact scale (f32 bits) of the raster currently on screen. Used to tell
+    /// whether a zoom needs a fresh render; the old raster stays as stand-in.
+    preview_scale_bits: Option<u32>,
     preview_guard: Option<RenderGuard>,
     /// Generation of the currently in-flight preview, used to reject a stale
     /// task's completion from clearing a newer request's state.
     preview_in_flight_generation: Option<ContentGeneration>,
+    preview_in_flight_scale_bits: Option<u32>,
     tiles: HashMap<TileKey, TileImage>,
     tile_guards: HashMap<TileKey, RenderGuard>,
     tile_generations: HashMap<TileKey, ContentGeneration>,
@@ -91,8 +111,10 @@ impl PageView {
             size_pt,
             preview: None,
             preview_generation: None,
+            preview_scale_bits: None,
             preview_guard: None,
             preview_in_flight_generation: None,
+            preview_in_flight_scale_bits: None,
             tiles: HashMap::new(),
             tile_guards: HashMap::new(),
             tile_generations: HashMap::new(),
@@ -114,8 +136,12 @@ impl PageView {
         self.preview.as_ref()
     }
 
-    pub(crate) fn has_preview(&self) -> bool {
-        self.preview.is_some() || self.in_flight_preview
+    /// Whether the page already has (or is rendering) a raster at this exact
+    /// scale. Drives pdfcraft-style re-render: a different zoom requests a new
+    /// raster while the old one stays as stand-in.
+    pub(crate) fn has_preview_at_scale(&self, scale_bits: u32) -> bool {
+        (self.preview_scale_bits == Some(scale_bits) && self.preview.is_some())
+            || (self.in_flight_preview && self.preview_in_flight_scale_bits == Some(scale_bits))
     }
 
     pub fn tiles(&self) -> impl Iterator<Item = (&TileKey, &TileImage)> {
@@ -138,14 +164,31 @@ impl PageView {
     }
 
     /// Mark a preview request as in flight and install its visibility guard.
-    /// Returns false if the page already has pixels or a pending request.
-    pub fn begin_preview(&mut self, guard: RenderGuard, generation: ContentGeneration) -> bool {
-        if self.preview.is_some() || self.in_flight_preview {
+    /// Returns false if the page already has pixels or a pending request at
+    /// the same exact scale. A different scale (zoom changed) starts a new
+    /// request while the existing raster stays on screen as the stand-in,
+    /// mirroring pdfcraft's `TextureStore` behaviour: never blank the view.
+    pub fn begin_preview(
+        &mut self,
+        guard: RenderGuard,
+        generation: ContentGeneration,
+        scale_bits: u32,
+    ) -> bool {
+        if self.preview_scale_bits == Some(scale_bits) && self.preview.is_some() {
             return false;
+        }
+        if self.in_flight_preview && self.preview_in_flight_scale_bits == Some(scale_bits) {
+            return false;
+        }
+        // A zoom changed the requested raster. Cancel the previous request so
+        // its worker slot is released and its late completion is rejected.
+        if let Some(old) = self.preview_guard.take() {
+            old.set(false);
         }
         self.in_flight_preview = true;
         self.preview_guard = Some(guard);
         self.preview_in_flight_generation = Some(generation);
+        self.preview_in_flight_scale_bits = Some(scale_bits);
         true
     }
 
@@ -155,17 +198,25 @@ impl PageView {
         &mut self,
         image: Option<Arc<RenderImage>>,
         generation: ContentGeneration,
+        scale_bits: u32,
     ) {
-        if self.preview_in_flight_generation != Some(generation) {
+        // Zoom requests at the same generation are distinct revisions. A late
+        // completion from an older scale must not clear the newer request.
+        if self.preview_in_flight_generation != Some(generation)
+            || self.preview_in_flight_scale_bits != Some(scale_bits)
+        {
             return;
         }
         self.preview_guard = None;
         self.preview_in_flight_generation = None;
+        self.preview_in_flight_scale_bits = None;
         self.in_flight_preview = false;
         if let Some(image) = image {
             self.preview = Some(RasterImage(image));
             self.preview_generation = Some(generation);
+            self.preview_scale_bits = Some(scale_bits);
         }
+        // On failure the previous raster stays as the stand-in; never blank.
     }
 
     fn page_rect(&self) -> Rect {
@@ -310,11 +361,30 @@ impl PageView {
                 "[Render] submit tile page: {} col: {} row: {} rect: ({:.1}, {:.1}, {:.1}, {:.1}) scale: {}",
                 self.index, key.col, key.row, rect.origin.x, rect.origin.y, rect.size.width, rect.size.height, scale
             );
+            render_log(format!(
+                "[tile+ ] page={} col={} row={} bucket={} scale={:.3} rect=({:.1},{:.1},{:.1},{:.1})",
+                self.index,
+                key.col,
+                key.row,
+                key.bucket.0,
+                scale,
+                rect.origin.x,
+                rect.origin.y,
+                rect.size.width,
+                rect.size.height
+            ));
             let actor = actor.clone();
             let future = cx.spawn(async move |this, cx| {
                 let result = actor
                     .render_region(page_id, rect, scale, guard.clone())
                     .await;
+                let raster_mb = result
+                    .as_ref()
+                    .ok()
+                    .and_then(|inner| inner.as_ref().ok())
+                    .and_then(|raster| raster.as_ref())
+                    .map(|raster| raster.pixels.len() as f64 / 1_048_576.0)
+                    .unwrap_or(0.0);
                 let image = match result {
                     Ok(Ok(Some(raster))) if guard.can_render_in_region(generation) => {
                         Some(TileImage {
@@ -324,6 +394,15 @@ impl PageView {
                     }
                     _ => None,
                 };
+                render_log(format!(
+                    "[tile   ] page={} col={} row={} bucket={} rgba_MB={:.2} valid={}",
+                    page_id.0,
+                    key.col,
+                    key.row,
+                    key.bucket.0,
+                    raster_mb,
+                    image.is_some()
+                ));
                 if let Some(this) = this.upgrade() {
                     cx.update_entity(&this, |page: &mut Self, cx| {
                         page.tile_guards.remove(&key);
@@ -398,6 +477,7 @@ impl PageView {
         }
         self.preview_guard = None;
         self.preview_in_flight_generation = None;
+        self.preview_in_flight_scale_bits = None;
         self.in_flight_preview = false;
 
         let tiles = std::mem::take(&mut self.tiles);
@@ -417,8 +497,10 @@ impl PageView {
     pub fn rekey_generation_without_preview(&mut self, generation: ContentGeneration) {
         self.preview = None;
         self.preview_generation = None;
+        self.preview_scale_bits = None;
         self.preview_guard = None;
         self.preview_in_flight_generation = None;
+        self.preview_in_flight_scale_bits = None;
         self.in_flight_preview = false;
         let tiles = std::mem::take(&mut self.tiles);
         self.tiles = tiles
@@ -463,8 +545,10 @@ impl PageView {
         {
             self.preview = None;
             self.preview_generation = None;
+            self.preview_scale_bits = None;
             self.preview_guard = None;
             self.preview_in_flight_generation = None;
+            self.preview_in_flight_scale_bits = None;
             self.in_flight_preview = false;
         }
         let stale: Vec<TileKey> = self
@@ -505,8 +589,10 @@ mod tests {
             size_pt: PdfSize::new(100.0, 100.0),
             preview: None,
             preview_generation: Some(ContentGeneration(2)),
+            preview_scale_bits: None,
             preview_guard: Some(RenderGuard::with_generation(true, ContentGeneration(2))),
             preview_in_flight_generation: Some(ContentGeneration(2)),
+            preview_in_flight_scale_bits: None,
             tiles: HashMap::new(),
             tile_guards: HashMap::new(),
             tile_generations: HashMap::new(),
@@ -533,8 +619,10 @@ mod tests {
                 vec![0x11, 0x22, 0x33, 0xFF],
             ))),
             preview_generation: Some(ContentGeneration(1)),
+            preview_scale_bits: Some(2.0f32.to_bits()),
             preview_guard: None,
             preview_in_flight_generation: None,
+            preview_in_flight_scale_bits: None,
             tiles: HashMap::new(),
             tile_guards: HashMap::new(),
             tile_generations: HashMap::new(),
@@ -574,14 +662,51 @@ mod tests {
     }
 
     #[test]
+    fn stale_scale_completion_does_not_clear_newer_request() {
+        let mut view = PageView {
+            index: 0,
+            size_pt: PdfSize::new(100.0, 100.0),
+            preview: None,
+            preview_generation: None,
+            preview_scale_bits: None,
+            preview_guard: None,
+            preview_in_flight_generation: None,
+            preview_in_flight_scale_bits: None,
+            tiles: HashMap::new(),
+            tile_guards: HashMap::new(),
+            tile_generations: HashMap::new(),
+            last_bucket: None,
+            stale_buckets: Vec::new(),
+            in_flight_preview: false,
+        };
+        assert!(view.begin_preview(
+            RenderGuard::new(true),
+            ContentGeneration(1),
+            1.0f32.to_bits()
+        ));
+        assert!(view.begin_preview(
+            RenderGuard::new(true),
+            ContentGeneration(1),
+            2.0f32.to_bits()
+        ));
+        view.finish_preview(None, ContentGeneration(1), 1.0f32.to_bits());
+        assert!(view.in_flight_preview);
+        assert_eq!(view.preview_in_flight_scale_bits, Some(2.0f32.to_bits()));
+        view.finish_preview(None, ContentGeneration(1), 2.0f32.to_bits());
+        assert!(!view.in_flight_preview);
+    }
+
+    #[test]
     fn stale_preview_completion_does_not_clear_newer_request() {
         let mut view = PageView {
             index: 0,
             size_pt: PdfSize::new(100.0, 100.0),
             preview: None,
             preview_generation: None,
+            preview_scale_bits: None,
             preview_guard: Some(RenderGuard::with_generation(true, ContentGeneration(4))),
             preview_in_flight_generation: Some(ContentGeneration(4)),
+            preview_in_flight_scale_bits: Some(2.0f32.to_bits()),
             tiles: HashMap::new(),
             tile_guards: HashMap::new(),
             tile_generations: HashMap::new(),
@@ -589,13 +714,13 @@ mod tests {
             stale_buckets: Vec::new(),
             in_flight_preview: true,
         };
-        view.finish_preview(None, ContentGeneration(3));
+        view.finish_preview(None, ContentGeneration(3), 2.0f32.to_bits());
         assert!(view.in_flight_preview);
         assert_eq!(
             view.preview_in_flight_generation,
             Some(ContentGeneration(4))
         );
-        view.finish_preview(None, ContentGeneration(4));
+        view.finish_preview(None, ContentGeneration(4), 2.0f32.to_bits());
         assert!(!view.in_flight_preview);
         assert!(view.preview_in_flight_generation.is_none());
     }
