@@ -4,6 +4,7 @@ use crate::{serial, BitmapGuard};
 use crate::{Document, TextPage};
 use crate::{EngineError, Raster, Result};
 use arc_pdf_model::PageId;
+use arc_pdfium_ext as ext;
 use arc_pdfium_sys as sys;
 use std::ptr::NonNull;
 
@@ -225,6 +226,110 @@ impl<'doc> Page<'doc> {
                 })
                 .collect()
         })
+    }
+
+    /// Extract a page image object's rendered content as a BGRA raster with
+    /// transparent background (ported from Swift `extractedImage` via
+    /// `FPDFImageObj_GetRenderedBitmap`). Used by Edit-mode drag so the
+    /// floating image can follow the pointer without touching PDFium each
+    /// frame. Returns `None` when the object at `index` is not an image.
+    pub fn extract_image_bitmap(&self, object_index: usize) -> Result<Option<crate::Raster>> {
+        let object = crate::serial::with_pdfium(|| unsafe {
+            sys::FPDFPage_GetObject(self.handle.as_ptr(), object_index as std::os::raw::c_int)
+        });
+        if object.is_null() {
+            return Ok(None);
+        }
+        let object_type = crate::serial::with_pdfium(|| unsafe {
+            sys::FPDFPageObj_GetType(object)
+        });
+        if object_type != sys::FPDF_PAGEOBJ_IMAGE as i32 {
+            return Ok(None);
+        }
+        // Use the project's transparency-preserving extension, which renders
+        // at the image's *native pixel size* (GetPixelWidth/Height) rather than
+        // the PDF display size. This is what keeps the drag overlay as sharp
+        // as the page rendering — macOS uses the identical extension.
+        let bitmap = crate::serial::with_pdfium(|| unsafe {
+            ext::FPDFImageObj_GetRenderedBitmapWithTransparency(
+                self._doc.handle.as_ptr() as ext::FPDF_DOCUMENT,
+                self.handle.as_ptr() as ext::FPDF_PAGE,
+                object as ext::FPDF_PAGEOBJECT,
+            )
+        }) as sys::FPDF_BITMAP;
+        if bitmap.is_null() {
+            return Ok(None);
+        }
+        let _guard = crate::BitmapGuard(bitmap);
+        let width = crate::serial::with_pdfium(|| unsafe { sys::FPDFBitmap_GetWidth(bitmap) }).max(0)
+            as usize;
+        let height = crate::serial::with_pdfium(|| unsafe { sys::FPDFBitmap_GetHeight(bitmap) })
+            .max(0) as usize;
+        let stride = crate::serial::with_pdfium(|| unsafe { sys::FPDFBitmap_GetStride(bitmap) });
+        if width == 0 || height == 0 {
+            return Ok(None);
+        }
+        let size = stride as usize * height;
+        let mut pixels = vec![0u8; size];
+        let buffer = crate::serial::with_pdfium(|| unsafe { sys::FPDFBitmap_GetBuffer(bitmap) });
+        if buffer.is_null() {
+            return Ok(None);
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                buffer as *const u8,
+                pixels.as_mut_ptr(),
+                size,
+            )
+        };
+        // The extension writes BGRA, exactly what `image_from_raster` expects;
+        // no channel swap here.
+        Ok(Some(crate::Raster {
+            width,
+            height,
+            stride,
+            pixels,
+        }))
+    }
+
+    /// Detach an image object from the page without destroying it, returning
+    /// an opaque token (the object pointer) plus its original index. Mirrors
+    /// Swift `beginDetachForDrag`'s `FPDFPage_RemoveObject` step. The token is
+    /// valid until the document closes; pass it to `reattach_object`.
+    pub fn detach_object(&self, object_index: usize) -> Option<(usize, usize)> {
+        let object = crate::serial::with_pdfium(|| unsafe {
+            sys::FPDFPage_GetObject(self.handle.as_ptr(), object_index as std::os::raw::c_int)
+        });
+        if object.is_null() {
+            return None;
+        }
+        let ok = crate::serial::with_pdfium(|| unsafe {
+            sys::FPDFPage_RemoveObject(self.handle.as_ptr(), object)
+        });
+        if ok == 0 {
+            return None;
+        }
+        crate::serial::with_pdfium(|| unsafe {
+            sys::FPDFPage_GenerateContent(self.handle.as_ptr())
+        });
+        Some((object as usize, object_index))
+    }
+
+    /// Reattach a previously detached object at its original index, then
+    /// regenerate the content stream. Mirrors Swift `applyVisualStateToObject`'s
+    /// insert + reorder + `FPDFPage_GenerateContent` step.
+    pub fn reattach_object(&self, token: usize, index: usize) -> Result<()> {
+        let object = token as sys::FPDF_PAGEOBJECT;
+        let ok = crate::serial::with_pdfium(|| unsafe {
+            sys::FPDFPage_InsertObjectAtIndex(self.handle.as_ptr(), object, index)
+        });
+        if ok == 0 {
+            return Err(crate::EngineError::new("FPDFPage_InsertObjectAtIndex failed"));
+        }
+        crate::serial::with_pdfium(|| unsafe {
+            sys::FPDFPage_GenerateContent(self.handle.as_ptr())
+        });
+        Ok(())
     }
 
     /// Borrowed views of all page objects.

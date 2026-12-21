@@ -45,6 +45,28 @@ impl PdfWindow {
         self.image_width = rect.size.width;
         self.image_height = rect.size.height;
         self.show_inspector_panel(InspectorPanel::Image, cx);
+
+        // Extract the image's transparent rendered bitmap up front (Swift
+        // `ensureImageLoaded`). It becomes the floating overlay once the drag
+        // detaches the real object from the page.
+        self.image_drag_bitmap = None;
+        let actor = self.actor.clone();
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let extracted = actor
+                .extract_image(page, index)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten();
+            if let (Some(this), Some(raster)) = (weak.upgrade(), extracted) {
+                cx.update_entity(&this, |window: &mut Self, _| {
+                    window.image_drag_bitmap =
+                        Some(arc_pdf_canvas::image_from_raster(&raster));
+                });
+            }
+        })
+        .detach();
     }
 
     /// Axis-aligned bounds of a page object's unit-square matrix, including
@@ -69,10 +91,110 @@ impl PdfWindow {
         Rect::new(left, top, right - left, bottom - top)
     }
 
-    /// Drag preview only. Touching the PDFium actor on every mouse move bumps
-    /// the content generation and drops cached tiles, which blanks the page
-    /// until the drag settles. Keep the final matrix and draw a dashed outline
-    /// instead; `commit_image_drag` writes once on mouse-up.
+    /// Convert a PDF page-space rect (bottom-left origin) to the reader's
+    /// top-left page space, matching `page_element::top_left_rect`.
+    fn pdf_rect_to_top_left(rect: Rect, page_height: f32) -> Rect {
+        Rect::new(
+            rect.origin.x,
+            page_height - rect.origin.y - rect.size.height,
+            rect.size.width,
+            rect.size.height,
+        )
+    }
+
+    /// Begin detaching the image object on the first drag frame, mirroring
+    /// Swift `beginDetachForDrag`: remove the object without destroying it,
+    /// regenerate the content stream, then let the page's tiles repaint so the
+    /// old-position image disappears before the floating overlay takes over.
+    fn begin_image_detach(&mut self, key: (arc_pdf_model::PageId, usize), cx: &mut Context<Self>) {
+        if self.image_detached.is_some() {
+            return;
+        }
+        let actor = self.actor.clone();
+        let weak = cx.entity().downgrade();
+        let reader = self.reader.downgrade();
+        cx.spawn(async move |_, cx| {
+            let detached = actor
+                .detach_image(key.0, key.1)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten();
+            if let (Some(this), Some(reader)) = (weak.upgrade(), reader.upgrade()) {
+                if let Some(token) = detached {
+                    // Wait for the new generation produced by the detach, then
+                    // drop stale tiles and reveal the floating image in the
+                    // same update — mirroring Swift's invalidateContent
+                    // completion that runs just before startImageDrag(). This
+                    // guarantees the old-position image is gone first.
+                    let snapshot = actor
+                        .edit_snapshot()
+                        .await
+                        .ok()
+                        .and_then(Result::ok);
+                    let overlay = cx.update_entity(&this, |window: &mut Self, cx| {
+                        window.image_detached = Some((token, key.1));
+                        window.build_drag_overlay(cx)
+                    });
+                    cx.update_entity(&reader, |view, cx| {
+                        if let Some(snapshot) = snapshot {
+                            // Invalidate only the tiles covering the detached
+                            // image, not the whole document. Keeps every other
+                            // page (and the rest of this page) visible with no
+                            // flash — Swift's invalidateContentViewRect.
+                            let (dirty_page, dirty_rect) = match overlay.as_ref() {
+                                Some((_, page, rect)) => (
+                                    Some(page.0 as usize),
+                                    Some(Rect::new(
+                                        rect.origin.x - 4.0,
+                                        rect.origin.y - 4.0,
+                                        rect.size.width + 8.0,
+                                        rect.size.height + 8.0,
+                                    )),
+                                ),
+                                None => (None, None),
+                            };
+                            view.apply_local_generation(
+                                snapshot.content_generation,
+                                dirty_page,
+                                dirty_rect,
+                                cx,
+                            );
+                        }
+                        view.set_image_drag_overlay(overlay, cx);
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Build the floating overlay from the current pending matrix + extracted
+    /// bitmap. Returns `None` until a detach is active and the bitmap exists.
+    fn build_drag_overlay(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<(Arc<gpui::RenderImage>, arc_pdf_model::PageId, Rect)> {
+        self.image_detached?;
+        let (key, matrix) = self.image_pending?;
+        let image = self.image_drag_bitmap.clone()?;
+        let height = self
+            .reader
+            .read(cx)
+            .page_size(key.0.0 as usize)
+            .map(|size| size.height)
+            .unwrap_or(0.0);
+        let rect_tl = Self::pdf_rect_to_top_left(Self::object_rect(matrix), height);
+        Some((image, key.0, rect_tl))
+    }
+
+    /// Push the floating image to PdfView at the current pending position.
+    /// No-op until the object is detached and the bitmap is extracted.
+    fn sync_image_drag_overlay(&self, cx: &mut Context<Self>) {
+        let overlay = self.build_drag_overlay(cx);
+        self.reader.update(cx, |reader, cx| reader.set_image_drag_overlay(overlay, cx));
+    }
+
     pub(super) fn move_image(&mut self, event: &EditActionRequested, cx: &mut Context<Self>) {
         let Some((start, before)) = self.image_drag else {
             return;
@@ -80,44 +202,123 @@ impl PdfWindow {
         let Some(key) = self.selected_image else {
             return;
         };
-        let delta = Vec2::new(event.x - start.x, event.y - start.y);
-        let candidate = arc_pdf_engine::translated(before, delta);
-        let unsnapped = Self::object_rect(candidate);
-        let snapped = self.reader.read(cx).snap_edit_rect(event.page, unsnapped);
-        let correction = Vec2::new(
-            snapped.origin.x - unsnapped.origin.x,
-            snapped.origin.y - unsnapped.origin.y,
+        let page_height = self
+            .reader
+            .read(cx)
+            .page_size(event.page)
+            .map(|size| size.height)
+            .unwrap_or(0.0);
+        // `event`/`start` are top-left page points (y down), while the PDF
+        // matrix is bottom-left (y up). Flip the vertical delta so the object
+        // moves in the same direction as the pointer.
+        let delta_tl = Vec2::new(event.x - start.x, event.y - start.y);
+        let delta_pdf = Vec2::new(delta_tl.x, -delta_tl.y);
+        let candidate = arc_pdf_engine::translated(before, delta_pdf);
+        // Snapping works in top-left space, like the detector's element rects.
+        let unsnapped_pdf = Self::object_rect(candidate);
+        let unsnapped_tl = Self::pdf_rect_to_top_left(unsnapped_pdf, page_height);
+        let snapped_tl = self.reader.read(cx).snap_edit_rect(event.page, unsnapped_tl);
+        let correction_tl = Vec2::new(
+            snapped_tl.origin.x - unsnapped_tl.origin.x,
+            snapped_tl.origin.y - unsnapped_tl.origin.y,
         );
-        let after = arc_pdf_engine::translated(candidate, correction);
-        let rect = Self::object_rect(after);
+        let correction_pdf = Vec2::new(correction_tl.x, -correction_tl.y);
+        let after = arc_pdf_engine::translated(candidate, correction_pdf);
+        let rect_tl = Self::pdf_rect_to_top_left(Self::object_rect(after), page_height);
         self.image_pending = Some((key, after));
+
+        // First real move: detach the real object so only the overlay shows.
+        self.begin_image_detach(key, cx);
+        // Dashed outline follows the pointer every frame in top-left page
+        // space. The floating image follows once detach completes (Swift only
+        // shows the overlay after the tile-repaint completion).
         self.reader.update(cx, |reader, cx| {
-            reader.set_edit_selection_rect(key.0, rect, cx);
+            reader.set_edit_selection_rect(key.0, rect_tl, cx);
         });
+        self.sync_image_drag_overlay(cx);
     }
 
     pub(super) fn commit_image_drag(&mut self, cx: &mut Context<Self>) {
+        let detached = self.image_detached.take();
+        self.image_drag_bitmap = None;
         let Some((key, after)) = self.image_pending.take() else {
+            // No movement: a detach may still be in flight only if a drag was
+            // started and cancelled; reattach defensively if we have a token.
+            if let (Some((token, index)), Some(page_key)) = (detached, self.selected_image) {
+                let actor = self.actor.clone();
+                let reader = self.reader.downgrade();
+                cx.spawn(async move |_, cx| {
+                    let _ = actor.reattach_image(page_key.0, token, index).await;
+                    if let Some(reader) = reader.upgrade() {
+                        cx.update_entity(&reader, |view, cx| view.begin_content_reload(cx));
+                    }
+                })
+                .detach();
+            }
+            // Drop the overlay in the no-move path too.
+            self.reader.update(cx, |reader, cx| reader.set_image_drag_overlay(None, cx));
             return;
         };
         let rect = Self::object_rect(after);
         let actor = self.actor.clone();
         let reader = self.reader.downgrade();
         let weak = cx.entity().downgrade();
+        let page = key.0;
+        let index = key.1;
         cx.spawn(async move |_, cx| {
-            let _ = actor.set_object_matrix(key.0, key.1, after).await;
+            // Reinsert the detached object at its original z-order before
+            // writing the new matrix (Swift applyVisualStateToObject).
+            if let Some((token, original_index)) = detached {
+                let _ = actor.reattach_image(page, token, original_index).await;
+            }
+            let _ = actor.set_object_matrix(page, index, after).await;
+            // Wait for the write-back generation, then invalidate only the
+            // tiles around the new image position and clear the overlay in the
+            // same update — no whole-page flash, no empty gap.
+            let snapshot = actor.edit_snapshot().await.ok().and_then(Result::ok);
             if let (Some(this), Some(reader)) = (weak.upgrade(), reader.upgrade()) {
-                cx.update_entity(&this, |window: &mut Self, cx| {
+                let dirty_rect_tl = cx.update_entity(&this, |window: &mut Self, cx| {
                     if let Some(edit) = window.image_objects.get_mut(&key) {
-                        edit.rect = rect;
+                        let height = window
+                            .reader
+                            .read(cx)
+                            .page_size(key.0.0 as usize)
+                            .map(|size| size.height)
+                            .unwrap_or(0.0);
+                        edit.rect = Self::pdf_rect_to_top_left(rect, height);
                         edit.matrix = after;
                     }
                     if window.page_images.contains_key(&key) {
                         window.page_images.insert(key, after);
                     }
-                    cx.notify();
+                    let height = window
+                        .reader
+                        .read(cx)
+                        .page_size(key.0.0 as usize)
+                        .map(|size| size.height)
+                        .unwrap_or(0.0);
+                    let tl = Self::pdf_rect_to_top_left(rect, height);
+                    Rect::new(
+                        tl.origin.x - 4.0,
+                        tl.origin.y - 4.0,
+                        tl.size.width + 8.0,
+                        tl.size.height + 8.0,
+                    )
                 });
-                cx.update_entity(&reader, |view, cx| view.begin_content_reload(cx));
+                cx.update_entity(&reader, |view, cx| {
+                    if let Some(snapshot) = snapshot {
+                        view.apply_local_generation(
+                            snapshot.content_generation,
+                            Some(page.0 as usize),
+                            Some(dirty_rect_tl),
+                            cx,
+                        );
+                    } else {
+                        view.begin_content_reload(cx);
+                    }
+                    view.set_image_drag_overlay(None, cx);
+                });
+                cx.update_entity(&this, |_: &mut Self, cx| cx.notify());
             }
         })
         .detach();
@@ -164,6 +365,26 @@ impl PdfWindow {
             }
         })
         .detach();
+    }
+
+    /// Cancel an in-flight image drag: clear the floating overlay and put a
+    /// detached object back, so switching tools never loses the image.
+    pub(super) fn cancel_image_drag_visuals(&mut self, cx: &mut Context<Self>) {
+        self.reader.update(cx, |reader, cx| reader.set_image_drag_overlay(None, cx));
+        self.image_drag_bitmap = None;
+        if let Some((token, index)) = self.image_detached.take() {
+            if let Some((page, _)) = self.selected_image {
+                let actor = self.actor.clone();
+                let reader = self.reader.downgrade();
+                cx.spawn(async move |_, cx| {
+                    let _ = actor.reattach_image(page, token, index).await;
+                    if let Some(reader) = reader.upgrade() {
+                        cx.update_entity(&reader, |view, cx| view.begin_content_reload(cx));
+                    }
+                })
+                .detach();
+            }
+        }
     }
 
     pub(super) fn remove_selected_image(&mut self, cx: &mut Context<Self>) {

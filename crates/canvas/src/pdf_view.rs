@@ -276,6 +276,9 @@ pub struct PdfView {
     /// Persistent dashed outline for a selected vector path (macOS
     /// `VectorGraphicEditView` has no text/image session chrome of its own).
     edit_selection: Option<edit::EditHover>,
+    /// Floating image shown during an Edit-mode image drag (Swift
+    /// `ImageEditView.rendersImageContent`). Rect is top-left page space.
+    image_drag_overlay: Option<(Arc<gpui::RenderImage>, PageId, Rect)>,
     /// Per-page Edit-mode detector cache, mirroring Swift's PageView-held
     /// `EditableElementDetector`. Requests are asynchronous and never block
     /// entering Edit mode.
@@ -352,6 +355,7 @@ impl PdfView {
             drawing: DrawingDraft::None,
             edit_hover: None,
             edit_selection: None,
+            image_drag_overlay: None,
             edit_elements: HashMap::new(),
             edit_elements_pending: HashSet::new(),
             edit_frame: None,
@@ -1094,6 +1098,17 @@ impl PdfView {
         }
     }
 
+    /// Install or clear the floating image shown during an Edit-mode image
+    /// drag. `rect` is top-left page space; `None` removes the overlay.
+    pub fn set_image_drag_overlay(
+        &mut self,
+        overlay: Option<(Arc<gpui::RenderImage>, PageId, Rect)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.image_drag_overlay = overlay;
+        cx.notify();
+    }
+
     pub fn begin_content_reload(&self, cx: &mut Context<Self>) {
         let actor = self.actor.clone();
         let this = cx.entity().downgrade();
@@ -1157,13 +1172,6 @@ impl PdfView {
         generation: ContentGeneration,
         cx: &mut Context<Self>,
     ) {
-        let previous = self.content_generation;
-        if generation == previous {
-            return;
-        }
-        self.content_generation = generation;
-        self.preview_cache.rekey_generation(previous, generation);
-
         let dirty_page = self.edit_frame.as_ref().map(|frame| frame.page.0 as usize);
         let dirty_rect = self.edit_frame.as_ref().map(|frame| {
             let rect = frame.rect;
@@ -1175,6 +1183,39 @@ impl PdfView {
                 rect.size.height + 8.0,
             )
         });
+        self.apply_local_generation(generation, dirty_page, dirty_rect, cx);
+    }
+
+    /// Apply a new content generation while keeping every page's cached tiles
+    /// and preview except those intersecting `dirty_rect` on `dirty_page`.
+    /// Mirrors Swift `PageView.invalidateContentViewRect`: only the affected
+    /// tiles are re-rendered, so structural edits that touch a small region
+    /// (text keystrokes, detached image objects) never flash the whole page.
+    pub fn apply_local_generation(
+        &mut self,
+        generation: ContentGeneration,
+        dirty_page: Option<usize>,
+        dirty_rect: Option<Rect>,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.content_generation;
+        if generation == previous {
+            return;
+        }
+        self.content_generation = generation;
+        // The dirty page's retained preview still depicts the object at its
+        // old position (e.g. A after an A→B move). Reusing it would flash that
+        // stale image, so drop it and re-render; re-key every other page.
+        if let Some(page_index) = dirty_page {
+            self.preview_cache.rekey_generation_except_page(
+                previous,
+                generation,
+                PageId(page_index as u32),
+            );
+        } else {
+            self.preview_cache.rekey_generation(previous, generation);
+        }
+
         log::debug!(
             "[Render][Edit] local tile invalidation page={:?} rect={:?} generation {:?}->{:?}",
             dirty_page,
@@ -1183,17 +1224,36 @@ impl PdfView {
             generation
         );
         for (index, entity) in &self.pages {
-            let page_rect = if Some(*index) == dirty_page {
-                dirty_rect
-            } else {
-                None
-            };
+            let is_dirty = Some(*index) == dirty_page;
+            let page_rect = if is_dirty { dirty_rect } else { None };
             entity.update(cx, |page, _| {
-                page.rekey_generation(generation);
+                if is_dirty {
+                    // Drop the stale full-page preview for the moved object;
+                    // a fresh one is rendered from the updated page.
+                    page.rekey_generation_without_preview(generation);
+                } else {
+                    page.rekey_generation(generation);
+                }
                 if let Some(rect) = page_rect {
                     page.invalidate_region(rect);
                 }
             });
+        }
+        // An object edit changes which elements exist and where. Mirrors
+        // Swift's `.imageObjectDidChange`: drop the dirty page's editable
+        // element cache so the detector re-scans and hover/click hit the new
+        // position, and clear any stale hover/selection outline left at the
+        // old position.
+        if let Some(page_index) = dirty_page {
+            let page_id = PageId(page_index as u32);
+            self.edit_elements.remove(&page_id);
+            self.edit_elements_pending.remove(&page_id);
+            if self.edit_hover.as_ref().is_some_and(|h| h.page == page_id)
+                || self.edit_selection.as_ref().is_some_and(|h| h.page == page_id)
+            {
+                self.edit_hover = None;
+                self.edit_selection = None;
+            }
         }
         // The viewport/zoom did not change, so the coalescing key would skip
         // tile re-requests. Force the next render pass to rebuild them.
@@ -2263,6 +2323,23 @@ impl PdfView {
             annotation_outline.len(),
             self.scroll_handle.bounds().origin
         );
+        // Floating image during an Edit-mode drag: same canvas-space mapping
+        // as annotation layers, painted above page content and below outlines.
+        let image_drag_overlay = self.image_drag_overlay.as_ref().and_then(
+            |(image, page, rect)| {
+                let frame = self.frames.get(page.0 as usize)?;
+                Some((
+                    Bounds::new(
+                        point(
+                            px((frame.rect.origin.x + rect.origin.x) * zoom + inset),
+                            px((frame.rect.origin.y + rect.origin.y) * zoom),
+                        ),
+                        size(px(rect.size.width * zoom), px(rect.size.height * zoom)),
+                    ),
+                    image.clone(),
+                ))
+            },
+        );
         PaintState {
             page_bounds: all_page_bounds,
             previews,
@@ -2272,6 +2349,7 @@ impl PdfView {
             vectors_multiply,
             draft,
             annotation_outline,
+            image_drag_overlay,
             selections,
             selection_tint: self.selection_tint.clone(),
             scroll_origin: self.scroll_handle.bounds().origin,
@@ -2851,6 +2929,20 @@ impl PdfView {
                                 }
                             }
                         }
+                        // Floating drag image (Swift ImageEditView rendering
+                        // its extractedImage while detached). Painted above
+                        // page content; the dashed outline is drawn after it.
+                        if let Some((target, image)) = &state.image_drag_overlay {
+                            let target = *target + bounds.origin;
+                            let _ = window.paint_image(
+                                target,
+                                target,
+                                Corners::default(),
+                                image.clone(),
+                                0,
+                                false,
+                            );
+                        }
                         // Native vector annotations share the same layer slot.
                         // Geometry is rebuilt for the current zoom in paint_state
                         // and includes `scroll_origin`; translate by the delta
@@ -2923,6 +3015,8 @@ struct PaintState {
     vectors_multiply: Vec<crate::annotation_layer::VectorPaintPath>,
     draft: Vec<crate::annotation_layer::VectorPaintPath>,
     annotation_outline: Vec<crate::annotation_layer::VectorPaintPath>,
+    /// Floating drag image in view pixels, painted above page content.
+    image_drag_overlay: Option<(Bounds<gpui::Pixels>, Arc<gpui::RenderImage>)>,
     selections: Vec<Bounds<gpui::Pixels>>,
     selection_tint: Arc<gpui::RenderImage>,
     /// Origin captured from `ScrollHandle::bounds()`. Vector paths already

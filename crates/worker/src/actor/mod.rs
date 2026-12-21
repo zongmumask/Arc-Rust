@@ -616,6 +616,46 @@ impl PdfiumActor {
         receiver
     }
 
+    /// Extract a page image object's transparent rendered bitmap for the
+    /// Edit-mode drag overlay (Swift `extractedImage`).
+    pub fn extract_image(
+        &self,
+        page: PageId,
+        index: usize,
+    ) -> oneshot::Receiver<Result<Option<Raster>, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::ExtractImage { page, index, reply });
+        receiver
+    }
+
+    /// Detach an image object for the drag overlay (remove without destroy).
+    pub fn detach_image(
+        &self,
+        page: PageId,
+        index: usize,
+    ) -> oneshot::Receiver<Result<Option<usize>, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::DetachImage { page, index, reply });
+        receiver
+    }
+
+    /// Reattach a detached image object before writing back its matrix.
+    pub fn reattach_image(
+        &self,
+        page: PageId,
+        token: usize,
+        index: usize,
+    ) -> oneshot::Receiver<Result<(), ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::ReattachImage {
+            page,
+            token,
+            index,
+            reply,
+        });
+        receiver
+    }
+
     /// Read the vector geometry backing the annotation's on-screen layer.
     pub fn annotation_geometry(
         &self,

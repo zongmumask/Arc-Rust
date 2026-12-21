@@ -409,6 +409,26 @@ impl PageView {
         self.tile_guards.clear();
     }
 
+    /// Re-key to a new generation but drop the full-page preview. Used when a
+    /// page object moved: the retained preview still shows the object at its
+    /// previous position, so keeping it (even re-keyed) would flash that stale
+    /// image until tiles repaint. A fresh preview is re-rendered from the
+    /// updated page.
+    pub fn rekey_generation_without_preview(&mut self, generation: ContentGeneration) {
+        self.preview = None;
+        self.preview_generation = None;
+        self.preview_guard = None;
+        self.preview_in_flight_generation = None;
+        self.in_flight_preview = false;
+        let tiles = std::mem::take(&mut self.tiles);
+        self.tiles = tiles
+            .into_iter()
+            .map(|(key, image)| (TileKey { generation, ..key }, image))
+            .collect();
+        self.tile_generations = self.tiles.keys().map(|key| (*key, generation)).collect();
+        self.tile_guards.clear();
+    }
+
     /// Drop only the cached tiles whose cell intersects `rect` (top-left page
     /// space, points). The full-page preview and all unrelated tiles stay
     /// visible while the dirty tiles are re-rendered, matching macOS

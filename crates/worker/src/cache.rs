@@ -172,6 +172,33 @@ impl PreviewCache {
         }
     }
 
+    /// Re-key retained previews like `rekey_generation`, but discard entries
+    /// for `dirty_page`. A preview rendered before a page-object move still
+    /// shows the object at its old position; reusing it would flash that stale
+    /// image until fresh tiles arrive. The page re-renders its preview instead.
+    pub fn rekey_generation_except_page(
+        &mut self,
+        from: ContentGeneration,
+        to: ContentGeneration,
+        dirty_page: PageId,
+    ) {
+        if from == to {
+            return;
+        }
+        let entries = std::mem::take(&mut self.entries);
+        for (mut key, value) in entries {
+            if key.page == dirty_page {
+                // Drop: the page will re-render a preview from the new content.
+                self.used = self.used.saturating_sub(value.0.len());
+                continue;
+            }
+            if key.generation == from {
+                key.generation = to;
+            }
+            self.entries.insert(key, value);
+        }
+    }
+
     pub fn clear(&mut self) {
         self.entries.clear();
         self.used = 0;

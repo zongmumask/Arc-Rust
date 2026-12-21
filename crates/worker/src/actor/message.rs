@@ -299,6 +299,27 @@ pub enum Request {
         guard: RenderGuard,
         reply: Reply<Option<Raster>>,
     },
+    /// Extract a page image object's rendered bitmap as a send-safe raster.
+    /// Used for the floating image during Edit-mode drag (Swift extractedImage).
+    ExtractImage {
+        page: PageId,
+        index: usize,
+        reply: Reply<Option<Raster>>,
+    },
+    /// Detach an image object (remove without destroying) for the drag
+    /// overlay. Keep the token on the actor until ReattachImage.
+    DetachImage {
+        page: PageId,
+        index: usize,
+        reply: Reply<Option<usize>>,
+    },
+    /// Reattach a detached image object at its original index.
+    ReattachImage {
+        page: PageId,
+        token: usize,
+        index: usize,
+        reply: Reply<()>,
+    },
     /// Snapshot the vector presentation geometry for one annotation. The
     /// result is immutable and crosses back to the UI thread only as values.
     AnnotationGeometry {

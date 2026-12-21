@@ -591,6 +591,12 @@ pub struct PdfWindow {
     /// Currently selected image object and its in-flight drag snapshot.
     selected_image: Option<(arc_pdf_model::PageId, usize)>,
     image_drag: Option<(Vec2, arc_pdf_engine::ObjectMatrix)>,
+    /// Detached image object token + original index for the active drag
+    /// (Swift `isDetached` / `detachIndex`). `Some` means the PDF object is
+    /// currently removed and the floating overlay is showing.
+    image_detached: Option<(usize, usize)>,
+    /// Extracted transparent image for the drag overlay (Swift extractedImage).
+    image_drag_bitmap: Option<std::sync::Arc<gpui::RenderImage>>,
     /// URL buffer for the active link annotation.
     link_url: String,
     /// Whether the Link URL draft panel is visible.
@@ -1055,6 +1061,7 @@ impl PdfWindow {
             // Clear the window-level text session too, otherwise the guard in
             // begin_text_edit_with_model would skip every later paragraph click.
             this.end_text_session(cx);
+            this.cancel_image_drag_visuals(cx);
             this.selected_image = None;
             this.selected_vector = None;
             this.image_drag = None;
@@ -1319,6 +1326,8 @@ impl PdfWindow {
             vector_pending: None,
             selected_image: None,
             image_drag: None,
+            image_detached: None,
+            image_drag_bitmap: None,
             link_url: String::new(),
             link_panel_open: false,
             pending_link: None,
@@ -1644,6 +1653,7 @@ impl PdfWindow {
         self.active_form_field = None;
         self.actor.reset_form_focus();
         self.cancel_link_edit(cx);
+        self.cancel_image_drag_visuals(cx);
         self.selected_image = None;
         self.image_drag = None;
         self.image_pending = None;
@@ -2013,6 +2023,7 @@ impl PdfWindow {
         // strokes stay as draft layers until this boundary.
         self.flush_boundary(cx);
         if !matches!(tool, ToolKind::Image) {
+            self.cancel_image_drag_visuals(cx);
             self.selected_image = None;
             self.image_drag = None;
         }

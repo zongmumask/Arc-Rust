@@ -100,6 +100,7 @@ fn handle(
     request: Request,
     editor: &mut Option<DocumentEditor>,
     runtime: &arc_pdfium::PdfiumRuntime,
+    detached: &mut std::collections::HashMap<(PageId, usize), usize>,
 ) {
     let mut doc = editor.as_mut().map(|editor| editor.document());
     match request {
@@ -917,6 +918,82 @@ fn handle(
                 });
             let _ = reply.send(result);
         }
+        Request::ExtractImage { page, index, reply } => {
+            let result = editor
+                .as_ref()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    let document = editor.document();
+                    let page_handle = document
+                        .page(page)
+                        .map_err(|error| ActorError::Engine(error.to_string()))?;
+                    page_handle
+                        .extract_image_bitmap(index)
+                        .map_err(|error| ActorError::Engine(error.to_string()))
+                });
+            let _ = reply.send(result);
+        }
+        Request::DetachImage { page, index, reply } => {
+            let key = (page, index);
+            let result = if detached.contains_key(&key) {
+                Ok(Some(detached[&key]))
+            } else {
+                // Remove the object from the page and bump the content
+                // generation so the reader drops cached tiles that still show
+                // the image at its old position. Mirrors Swift's
+                // `markContentStreamModified()` + `invalidateContent`.
+                let detached_token = editor
+                    .as_ref()
+                    .ok_or_else(|| ActorError::Engine("no document open".into()))
+                    .and_then(|editor| {
+                        let document = editor.document();
+                        let page_handle = document
+                            .page(page)
+                            .map_err(|error| ActorError::Engine(error.to_string()))?;
+                        Ok(page_handle.detach_object(index))
+                    });
+                match detached_token {
+                    Ok(Some((token, _))) => {
+                        detached.insert(key, token);
+                        if let Some(editor) = editor.as_mut() {
+                            editor.mark_content_dirty(page.0);
+                        }
+                        Ok(Some(token))
+                    }
+                    Ok(None) => Ok(None),
+                    Err(err) => Err(err),
+                }
+            };
+            let _ = reply.send(result);
+        }
+        Request::ReattachImage {
+            page,
+            token,
+            index,
+            reply,
+        } => {
+            detached.remove(&(page, index));
+            let result = editor
+                .as_ref()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    let document = editor.document();
+                    let page_handle = document
+                        .page(page)
+                        .map_err(|error| ActorError::Engine(error.to_string()))?;
+                    page_handle
+                        .reattach_object(token, index)
+                        .map_err(|error| ActorError::Engine(error.to_string()))
+                });
+            // Reinserting changes the page content stream; advance the
+            // generation so tiles repaint with the restored object.
+            if result.is_ok() {
+                if let Some(editor) = editor.as_mut() {
+                    editor.mark_content_dirty(page.0);
+                }
+            }
+            let _ = reply.send(result);
+        }
         Request::AnnotationGeometry { page, index, reply } => {
             let result = editor
                 .as_ref()
@@ -1149,8 +1226,9 @@ pub(super) async fn run(
 ) {
     let runtime = arc_pdfium::PdfiumRuntime::init();
     let mut editor: Option<DocumentEditor> = None;
+    let mut detached: std::collections::HashMap<(PageId, usize), usize> = std::collections::HashMap::new();
     while let Some(request) = receiver.next().await {
-        handle(request, &mut editor, &runtime);
+        handle(request, &mut editor, &runtime, &mut detached);
     }
     drop(editor);
     // The runtime is a process-global init token with no destructor; dropping
