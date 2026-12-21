@@ -32,6 +32,14 @@ pub struct EditActionRequested {
     pub element: Option<arc_pdf_engine::PageElement>,
 }
 
+/// A link was activated in Read mode, routed to `PdfWindow` where external
+/// URLs and in-page destinations are executed. Mirrors Swift
+/// `ReadToolController.handleLinkIfNeeded` -> `LinkNavigationResult`.
+#[derive(Clone, Debug)]
+pub struct LinkActivated {
+    pub target: arc_pdf_engine::LinkTarget,
+}
+
 /// A Fill & Sign gesture. `points` carries the inked path for a drawn
 /// signature; other tools only use the down point and an empty path.
 #[derive(Clone, Debug)]
@@ -233,11 +241,17 @@ pub struct PdfView {
     /// `AnnotationCanvasView.renderPreviewIfNeeded` instead of waiting for a
     /// navigation-panel selection.
     annotation_snapshots: Vec<arc_pdf_engine::AnnotationSnapshot>,
+    /// All clickable links (web links + /Link annotations) cached on the
+    /// engine actor. Drives read-mode hand cursor and click navigation.
+    link_snapshots: Vec<arc_pdf_engine::LinkSnapshot>,
     selection: SelectionState,
     /// Text hit-test result for the current hover position, drives I-beam.
     hover_text: bool,
     /// Hovered annotation in Read mode, drives cursor + dashed outline.
     read_hover: Option<read_hover::ReadHover>,
+    /// Whether the current hover point is over a clickable link. Links take
+    /// priority over annotation hover for the cursor (no dashed outline).
+    link_hover: bool,
     /// Active ink-annotation move gesture in Read mode.
     ink_drag: Option<read_hover::InkDrag>,
     hover_token: u64,
@@ -319,9 +333,11 @@ impl PdfView {
             failed_annotation_layers: HashSet::new(),
             multiply_annotations: HashSet::new(),
             annotation_snapshots: Vec::new(),
+            link_snapshots: Vec::new(),
             selection: SelectionState::default(),
             hover_text: false,
             read_hover: None,
+            link_hover: false,
             ink_drag: None,
             hover_token: 0,
             last_hover_point: None,
@@ -999,6 +1015,7 @@ impl PdfView {
         let view = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
             let result = actor.annotations().await;
+            let links = actor.links().await;
             if let Some(view) = view.upgrade() {
                 cx.update_entity(&view, |view: &mut Self, cx| {
                     if view.content_generation != generation {
@@ -1007,6 +1024,9 @@ impl PdfView {
                     if let Ok(Ok(items)) = result {
                         view.annotation_snapshots = items;
                         view.request_visible_annotation_layers(cx);
+                    }
+                    if let Ok(Ok(items)) = links {
+                        view.link_snapshots = items;
                     }
                     cx.notify();
                 });
@@ -2299,10 +2319,12 @@ impl PdfView {
                     }
                 }
                 ToolKind::Read => {
-                    // macOS `ReadToolController.cursorForElement`: text → IBeam,
-                    // links → pointingHand, note/ink/stamp → openHand,
-                    // markup annotations → arrow.
-                    if let Some(hover) = &self.read_hover {
+                    // macOS `ReadToolController.cursorForElement`: links →
+                    // pointingHand (no dashed outline), text → IBeam,
+                    // note/ink/stamp → openHand, markup annotations → arrow.
+                    if self.link_hover {
+                        CursorStyle::PointingHand
+                    } else if let Some(hover) = &self.read_hover {
                         read_hover::cursor_subtype(hover.subtype)
                     } else if self.hover_text {
                         CursorStyle::IBeam
@@ -2406,6 +2428,20 @@ impl PdfView {
                         // Double-click belongs to text selection; only a
                         // single click activates the annotation panel / drag.
                         if event.click_count == 1 {
+                            // Links take priority over annotations and text
+                            // selection (Swift `elementAt` + handleLinkIfNeeded).
+                            if this.tool_state.mode() == WorkMode::Read {
+                                if let Some(point) = this.page_point_from_window(event.position) {
+                                    let page_id = PageId(point.page as u32);
+                                    if let Some(target) =
+                                        this.link_at(page_id, Vec2::new(point.x, point.y))
+                                    {
+                                        cx.emit(LinkActivated { target });
+                                        cx.stop_propagation();
+                                        return;
+                                    }
+                                }
+                            }
                             if let Some(hit) = this.hit_test_annotation(event.position).filter(|hit| {
                                 !(this.tool_state.mode() == WorkMode::FillSign
                                     && hit.subtype == arc_pdf_engine::AnnotationSubtype::Widget)
@@ -2994,6 +3030,7 @@ fn tile_bounds(
 }
 
 impl gpui::EventEmitter<VisiblePageChanged> for PdfView {}
+impl gpui::EventEmitter<LinkActivated> for PdfView {}
 impl gpui::EventEmitter<PageIndicatorRequested> for PdfView {}
 impl gpui::EventEmitter<PageResourcesReleased> for PdfView {}
 impl gpui::EventEmitter<InkDragCommitted> for PdfView {}

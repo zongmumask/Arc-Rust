@@ -138,7 +138,8 @@ impl PdfView {
                 self.hover_text = false;
                 cx.notify();
             }
-            if self.read_hover.take().is_some() {
+            if self.read_hover.take().is_some() || self.link_hover {
+                self.link_hover = false;
                 cx.notify();
             }
             return;
@@ -149,7 +150,8 @@ impl PdfView {
                 self.hover_text = false;
                 cx.notify();
             }
-            if self.read_hover.take().is_some() {
+            if self.read_hover.take().is_some() || self.link_hover {
+                self.link_hover = false;
                 cx.notify();
             }
             return;
@@ -173,12 +175,22 @@ impl PdfView {
             self.tool_state.tool() == ToolKind::Read && self.tool_state.mode() != WorkMode::Edit;
         if in_read_mode {
             let page_id = PageId(point.page as u32);
-            let hover = self.read_annotation_at(page_id, Vec2::new(point.x, point.y));
-            if self.read_hover != hover {
+            let position = Vec2::new(point.x, point.y);
+            // Links win over annotations (Swift `elementAt` checks web links
+            // first) and never show a dashed outline, matching macOS.
+            let over_link = self.link_at(page_id, position).is_some();
+            let hover = if over_link {
+                None
+            } else {
+                self.read_annotation_at(page_id, position)
+            };
+            if self.link_hover != over_link || self.read_hover != hover {
+                self.link_hover = over_link;
                 self.read_hover = hover;
                 cx.notify();
             }
-        } else if self.read_hover.take().is_some() {
+        } else if self.read_hover.take().is_some() || self.link_hover {
+            self.link_hover = false;
             cx.notify();
         }
 

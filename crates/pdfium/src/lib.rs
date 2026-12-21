@@ -34,6 +34,7 @@ pub use model::annotation::{
 };
 pub use model::bookmark::{Bookmark, Destination};
 pub use model::document::Document;
+pub use model::link::{link_snapshots, LinkSnapshot, LinkTarget};
 pub use model::page::{region_background_color, Page};
 pub use model::page_link::PageLink;
 pub use model::page_object::{PageObject, PdfMatrix};

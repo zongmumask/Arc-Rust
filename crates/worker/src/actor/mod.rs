@@ -105,6 +105,12 @@ impl PdfiumActor {
         receiver
     }
 
+    pub fn links(&self) -> oneshot::Receiver<Result<Vec<arc_pdfium::LinkSnapshot>, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self.sender.unbounded_send(Request::Links(reply));
+        receiver
+    }
+
     /// Snapshot a page's text model on the engine worker. The returned value
     /// is immutable and send-safe; the UI may mutate a clone to build an
     /// `EditText` command.

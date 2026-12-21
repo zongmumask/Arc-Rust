@@ -16,7 +16,8 @@ pub use navigation_event::NavigationEvent;
 pub use page_view::{image_from_raster, PageView};
 pub use pdf_view::{
     AnnotationEdited, AnnotationPanelRequested, AnnotationSelected, AnnotationSelectionCleared,
-    EditActionRequested, EditPhase, FillSignActionRequested, InkDragCommitted, PageFlightSource,
+    EditActionRequested, EditPhase, FillSignActionRequested, InkDragCommitted, LinkActivated,
+    PageFlightSource,
     PageIndicatorRequested, PageResourcesReleased, PdfView, SelectionChanged, SelectionCommitted,
     VisiblePageChanged,
 };

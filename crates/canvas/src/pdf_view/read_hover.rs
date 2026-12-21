@@ -309,6 +309,27 @@ impl PdfView {
             })
     }
 
+    /// Hit-test clickable links at a page-local top-left point. Uses the same
+    /// rect flip as `read_annotation_at`; web links are cached before link
+    /// annotations so the first match wins, mirroring Swift `elementAt`.
+    pub(crate) fn link_at(
+        &self,
+        page: PageId,
+        point: Vec2,
+    ) -> Option<arc_pdf_engine::LinkTarget> {
+        let height = self.page_sizes.get(page.0 as usize)?.height;
+        self.link_snapshots
+            .iter()
+            .find(|link| {
+                link.page == page
+                    && point.x >= link.rect.origin.x
+                    && point.x <= link.rect.origin.x + link.rect.size.width
+                    && point.y >= height - link.rect.origin.y - link.rect.size.height
+                    && point.y <= height - link.rect.origin.y
+            })
+            .map(|link| link.target.clone())
+    }
+
     /// Paint the read-mode hover dashed outline in view coordinates.
     pub(crate) fn read_hover_path(&self) -> Option<crate::annotation_layer::VectorPaintPath> {
         use gpui::PathBuilder;

@@ -38,7 +38,10 @@ pub use edit_toolbar::{EditTool, EditToolSelected, EditToolbar};
 pub use fillsign_toolbar::{FillSignTool, FillSignToolSelected, FillSignToolbar};
 pub use library::{open_library_window, pdf_window_options, LibraryWindow};
 pub use markup_toolbar::{MarkupStampSelected, MarkupTool, MarkupToolSelected, MarkupToolbar};
-pub use menu::{bind_global_actions, set_menus, OpenRecentPath};
+pub use menu::{
+    bind_global_actions, set_menus, FirstPage, GoBack, GoForward, LastPage, NextPage,
+    OpenRecentPath, PreviousPage, ScrollDown, ScrollUp,
+};
 pub use pdf_window::{
     CancelTool, EditMode, MarkupHighlight, MarkupNote, MarkupStrikeout, MarkupUnderline, PdfWindow,
     ReadTool, Redo, Save, SaveStatus, TextTool, Undo,

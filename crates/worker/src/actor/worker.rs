@@ -211,6 +211,13 @@ fn handle(
                 .map_err(|error| ActorError::Engine(error.to_string()));
             let _ = reply.send(result);
         }
+        Request::Links(reply) => {
+            let result = doc
+                .as_ref()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .map(|document| arc_pdfium::link_snapshots(document));
+            let _ = reply.send(result);
+        }
         Request::ExtractText { page, reply } => {
             let result = doc
                 .as_ref()

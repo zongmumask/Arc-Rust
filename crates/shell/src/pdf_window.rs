@@ -5,6 +5,7 @@
 
 mod annotation_panel;
 mod history;
+mod navigation_history;
 mod image_edit;
 mod inspector_panel;
 mod signature;
@@ -255,11 +256,13 @@ use crate::tooltip::{TipExt, TipSide};
 use crate::window_state::WindowFrameKey;
 use arc_pdf_canvas::{
     AnnotationEdited, AnnotationPanelRequested, AnnotationSelected, EditActionRequested, EditPhase,
-    FillSignActionRequested, InkDragCommitted, PageFlightSource, PageIndicatorRequested,
+    FillSignActionRequested, InkDragCommitted, LinkActivated, PageFlightSource, PageIndicatorRequested,
     PageResourcesReleased, PdfView, SelectionChanged, SelectionCommitted, ToolKind, WorkMode,
 };
-use arc_pdf_engine::{ObjectMatrix, PageElementKind, ParagraphSnapshot};
-use arc_pdf_navigation::{NavigationPanel, NavigationPanelChanged, NavigationPanelState};
+use arc_pdf_engine::{LinkTarget, ObjectMatrix, PageElementKind, ParagraphSnapshot};
+use arc_pdf_navigation::{
+    NavigationEvent, NavigationPanel, NavigationPanelChanged, NavigationPanelState,
+};
 use arc_pdf_worker::PdfiumActor;
 use gpui::prelude::*;
 use gpui::*;
@@ -536,6 +539,9 @@ pub struct PdfWindow {
     pending_split_width: Option<(crate::chrome::PaneEdge, Pixels)>,
     actor: PdfiumActor,
     pub(crate) reader: Entity<PdfView>,
+    /// Page navigation history (back/forward). Mirrors Swift `PDFView`
+    /// `navigationHistoryManager`; one per document view, never persisted.
+    navigation_history: navigation_history::NavigationHistoryManager,
     navigation: Entity<NavigationPanelState>,
     /// Left sidebar mode: navigation panels or AI chat.
     sidebar_mode: SidebarMode,
@@ -804,15 +810,42 @@ impl PdfWindow {
             },
         )
         .detach();
+        // Record page navigations from the outline/bookmark/thumbnail panels
+        // (Swift routes these through `go(pageIndex:offset:)`). Search hits and
+        // annotation selections intentionally bypass history.
+        cx.subscribe(
+            &navigation,
+            |this, _, event: &NavigationEvent, _cx| match event {
+                NavigationEvent::SelectPage(index) => this.record_navigation(*index, 0.0),
+                NavigationEvent::SelectPageWithOffset { page, y } => {
+                    this.record_navigation(*page, *y)
+                }
+                _ => {}
+            },
+        )
+        .detach();
         let ai_panel = cx.new(crate::ai_panel::AiPanel::new);
         let reader = cx.new(|cx| PdfView::new(actor.clone(), cx));
         cx.subscribe(&reader, |this, _, event: &PageIndicatorRequested, cx| {
+            // First layout seeds the navigation history from the reading
+            // position (Swift's lazy `navigationHistoryManager`); `seed` is
+            // a no-op once a current entry exists.
+            this.seed_navigation_history(cx);
             this.page_indicator_page = event.0;
             this.page_indicator.show();
             if event.0 != this.bookmark_page {
                 this.refresh_bookmark_state(event.0, cx);
             }
             cx.notify();
+        })
+        .detach();
+        cx.subscribe(&reader, |this, _, event: &LinkActivated, cx| {
+            match &event.target {
+                LinkTarget::Uri(url) => crate::platform::native_open_url(url),
+                LinkTarget::Destination { page, y } => {
+                    this.navigate_to(*page, *y, cx);
+                }
+            }
         })
         .detach();
         cx.subscribe(&reader, |this, _, event: &AnnotationSelected, cx| {
@@ -1164,9 +1197,7 @@ impl PdfWindow {
             |this, _, event: &crate::ai_panel::AiPanelEvent, cx| {
                 match event {
                     crate::ai_panel::AiPanelEvent::GoToPage(page) => {
-                        this.reader.update(cx, |reader, cx| {
-                            reader.go_to_page(page.saturating_sub(1), cx)
-                        });
+                        this.navigate_to(page.saturating_sub(1), 0.0, cx);
                     }
                     crate::ai_panel::AiPanelEvent::InsertOutline { .. } => {
                         // Outline insertion requires creating bookmarks via the actor;
@@ -1259,6 +1290,7 @@ impl PdfWindow {
             pending_split_width: None,
             actor,
             reader,
+            navigation_history: navigation_history::NavigationHistoryManager::new(),
             navigation,
             sidebar_mode: SidebarMode::Navigation,
             ai_panel,
@@ -3388,17 +3420,6 @@ impl PdfWindow {
     /// macOS `showPanel(type:context:)` + `showInspectorPanel()`: opening a
     /// different type rebuilds the panel; the same type simply refreshes it.
     fn show_inspector_panel(&mut self, panel: InspectorPanel, cx: &mut Context<Self>) {
-        // TEMP DEBUG
-        {
-            use std::io::Write;
-            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true)
-                .open("/Users/Daniel/Projects/Arc-Rust/.codebuddy/textpanel-debug.log") {
-                let _ = writeln!(f, "[show] panel={:?} dimmed={} open={} session={} caret={}",
-                    panel, self.inspector_dimmed, self.inspector_open,
-                    self.text_session.is_some(), self.text_caret);
-                let _ = f.flush();
-            }
-        }
         self.inspector_panel = Some(panel);
         self.inspector_dimmed = false;
         self.set_inspector_open(true, cx);
@@ -3550,24 +3571,14 @@ impl PdfWindow {
         } else {
             label.to_string()
         };
-        // TEMP DEBUG
-        {
-            use std::io::Write;
-            if drag == PaneDrag::Inspector {
-                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true)
-                    .open("/Users/Daniel/Projects/Arc-Rust/.codebuddy/textpanel-debug.log") {
-                    let _ = writeln!(f, "[pane] inspector width={:.1} open={} panel={:?} dimmed={}",
-                        width.as_f32(), open, self.inspector_panel, self.inspector_dimmed);
-                    let _ = f.flush();
-                }
-            }
-        }
         let pane = div()
+            .relative()
             .h_full()
             .w(width)
             .flex_shrink_0()
-            // Let the native glass show through, like the navigation sidebar;
-            // a painted fill here would hide the material beneath GPUI.
+            // Transparent over the native glass so the material shows through,
+            // like the left sidebar. Width is now constrained by the center
+            // column, so the glass sits behind the inspector's controls.
             .bg(
                 if drag == PaneDrag::Inspector && crate::platform::NativeSidebarGlass::supported() {
                     hsla(0.0, 0.0, 0.0, 0.0)
@@ -3578,10 +3589,7 @@ impl PdfWindow {
                 },
             )
             .child(
-                if drag == PaneDrag::Inspector {
-                    // TEMP DEBUG: bypass render_inspector_panel entirely
-                    div().h(px(400.)).w(px(260.)).bg(rgb(0x00FF00)).into_any_element()
-                } else if let (PaneDrag::Inspector, Some(panel)) = (drag, self.inspector_panel) {
+                if let (PaneDrag::Inspector, Some(panel)) = (drag, self.inspector_panel) {
                     self.render_inspector_panel(panel, self.inspector_dimmed, dark, cx)
                 } else {
                     div()
@@ -4585,7 +4593,7 @@ impl Render for PdfWindow {
             } else {
                 0.
             },
-            0.0, // TEMP DEBUG: disable right glass to test if it covers content
+            f32::from(inspector_width),
             window,
             glass_dark,
         );
@@ -4661,7 +4669,9 @@ impl Render for PdfWindow {
             div()
                 .id("pdf-page-indicator")
                 .absolute()
-                .right(PAGE_INDICATOR_INSET_X)
+                // Anchor to the reader's right edge, not the window's: with
+                // the inspector open, the window's right edge is the panel.
+                .right(PAGE_INDICATOR_INSET_X + inspector_width)
                 .bottom(PAGE_INDICATOR_INSET_Y)
                 .w(PAGE_INDICATOR_WIDTH)
                 .rounded(PAGE_INDICATOR_RADIUS)
@@ -4838,6 +4848,30 @@ impl Render for PdfWindow {
                 this.redo(cx);
                 cx.stop_propagation();
             }))
+            .on_action(cx.listener(|this, _: &crate::menu::PreviousPage, _, cx| {
+                this.previous_page(cx);
+                cx.stop_propagation();
+            }))
+            .on_action(cx.listener(|this, _: &crate::menu::NextPage, _, cx| {
+                this.next_page(cx);
+                cx.stop_propagation();
+            }))
+            .on_action(cx.listener(|this, _: &crate::menu::FirstPage, _, cx| {
+                this.first_page(cx);
+                cx.stop_propagation();
+            }))
+            .on_action(cx.listener(|this, _: &crate::menu::LastPage, _, cx| {
+                this.last_page(cx);
+                cx.stop_propagation();
+            }))
+            .on_action(cx.listener(|this, _: &crate::menu::GoBack, _, cx| {
+                this.go_back(cx);
+                cx.stop_propagation();
+            }))
+            .on_action(cx.listener(|this, _: &crate::menu::GoForward, _, cx| {
+                this.go_forward(cx);
+                cx.stop_propagation();
+            }))
             .on_action(cx.listener(|this, _: &ReadTool, window, cx| {
                 this.set_read_tool(&ClickEvent::default(), window, cx);
             }))
@@ -4865,6 +4899,21 @@ impl Render for PdfWindow {
             .on_action(cx.listener(|this, _: &MarkupNote, _, cx| {
                 this.on_markup_tool_selected(MarkupTool::StickyNote, cx);
             }))
+            // Mouse side buttons 3/4 (macOS AppDelegate.swift): back/forward.
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _, _, cx| {
+                    this.go_back(cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|this, _, _, cx| {
+                    this.go_forward(cx);
+                    cx.stop_propagation();
+                }),
+            )
             .flex()
             .flex_col()
             .child(self.render_chrome(dark, sidebar_width, center_width, cx))
@@ -4872,14 +4921,23 @@ impl Render for PdfWindow {
                 div()
                     .id("pdf-workspace")
                     .relative()
-                    .flex_1()
+                    // Give percentage-height children a definite height. A
+                    // flex-grown workspace can otherwise leave the inspector's
+                    // h_full subtree with no usable layout height.
+                    .h(window.viewport_size().height - TOOLBAR_HEIGHT)
+                    .w_full()
+                    .flex_none()
                     .flex()
                     .flex_row()
                     .child(left)
                     .child(
                         div()
                             .id("pdf-center-column")
-                            .flex_1()
+                            // The PDF view has a large intrinsic content width.
+                            // Constrain this column explicitly so it cannot
+                            // push the inspector beyond the window viewport.
+                            .w(center_width)
+                            .flex_shrink_0()
                             .flex()
                             .flex_col()
                             .bg(if dark { rgb(0x1C1C1C) } else { rgb(0xFFFFFF) })
@@ -5007,9 +5065,10 @@ impl Render for PdfWindow {
                     .size_0(),
                 )
             })
-            // Anchor to the viewport-sized workspace, not #pdf-center: PdfView
-            // pins its height to the full window, which makes the center pane
-            // extend one toolbar below the visible area.
+            // Kept on the viewport-sized workspace rather than #pdf-center
+            // (PdfView pins its height one toolbar below the visible area);
+            // its right offset accounts for the inspector width so the pill
+            // stays over the reader instead of the inspector panel.
             .when_some(page_indicator, |d, indicator| d.child(indicator))
     }
 }

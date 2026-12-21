@@ -1,6 +1,8 @@
 mod logger;
 
-use arc_pdf_shell::{CancelTool, Redo, Save, Undo};
+use arc_pdf_shell::{
+    CancelTool, FirstPage, GoBack, GoForward, LastPage, NextPage, PreviousPage, Redo, Save, Undo,
+};
 use gpui::*;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -56,11 +58,25 @@ fn main() {
         } else {
             ("ctrl-s", "ctrl-z", "ctrl-shift-z")
         };
+        // Go-menu navigation shortcuts, mirroring Arc-macOS Main.storyboard:
+        // Previous/Next = ⌥↑/⌥↓, First/Last = Home/End, Back/Forward = ⌘[/⌘].
+        // Bound in the "pdf" context so bare text input never triggers them.
+        let (back_key, forward_key) = if cfg!(target_os = "macos") {
+            ("cmd-[", "cmd-]")
+        } else {
+            ("ctrl-[", "ctrl-]")
+        };
         cx.bind_keys([
             KeyBinding::new(save_key, Save, None),
             KeyBinding::new(undo_key, Undo, Some("pdf")),
             KeyBinding::new(redo_key, Redo, Some("pdf")),
             KeyBinding::new("escape", CancelTool, Some("pdf")),
+            KeyBinding::new("alt-up", PreviousPage, Some("pdf")),
+            KeyBinding::new("alt-down", NextPage, Some("pdf")),
+            KeyBinding::new("home", FirstPage, Some("pdf")),
+            KeyBinding::new("end", LastPage, Some("pdf")),
+            KeyBinding::new(back_key, GoBack, Some("pdf")),
+            KeyBinding::new(forward_key, GoForward, Some("pdf")),
         ]);
         if let Some(path) = initial_pdf.clone() {
             arc_pdf_shell::open_pdf_window_from_menu(path, cx);
