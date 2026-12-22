@@ -37,7 +37,12 @@ pub struct ReaderState {
     zoom_mode: ZoomMode,
     zoom: f32,
     last_scale: f32,
+    /// Local texture-cache epoch: bumped whenever cached rasters must be dropped
+    /// (scale changes, edits, structural reloads).
     generation: u64,
+    /// Worker-side content generation; render guards must carry this value or
+    /// the worker rejects every request as stale.
+    content_generation: u64,
     initialized: bool,
     target_format: TextureFormat,
     annotations: Vec<AnnotationSnapshot>,
@@ -58,6 +63,9 @@ pub struct ReaderState {
     last_scale_logged: f32,
     last_raster_scale_logged: f32,
     last_visible_log: String,
+    /// Last vertical scroll offset of the page area, used to keep the document
+    /// point under the pointer fixed while zooming.
+    scroll_offset: f32,
     pending_go_to_page: Option<usize>,
     pending_go_to_offset: Option<f32>,
     edit_mode_active: bool,
@@ -113,6 +121,7 @@ impl ReaderState {
             zoom: 1.0,
             last_scale: 1.0,
             generation: content_generation,
+            content_generation,
             initialized: false,
             target_format,
             annotations: Vec::new(),
@@ -130,6 +139,7 @@ impl ReaderState {
             last_scale_logged: 1.0,
             last_raster_scale_logged: 2.0,
             last_visible_log: String::new(),
+            scroll_offset: 0.0,
             pending_go_to_page: None,
             pending_go_to_offset: None,
             edit_mode_active: false,
@@ -291,11 +301,20 @@ impl ReaderState {
     }
 
     pub fn zoom_in(&mut self) {
-        self.set_absolute_scale((self.zoom * 1.25).clamp(MIN_SCALE, MAX_SCALE));
+        self.set_absolute_scale((self.current_scale() * 1.25).clamp(MIN_SCALE, MAX_SCALE));
     }
 
     pub fn zoom_out(&mut self) {
-        self.set_absolute_scale((self.zoom / 1.25).clamp(MIN_SCALE, MAX_SCALE));
+        self.set_absolute_scale((self.current_scale() / 1.25).clamp(MIN_SCALE, MAX_SCALE));
+    }
+
+    /// Layout scale used by the last rendered frame.
+    fn current_scale(&self) -> f32 {
+        if self.initialized {
+            self.last_scale
+        } else {
+            self.zoom
+        }
     }
 
     fn set_absolute_scale(&mut self, scale: f32) {
@@ -311,15 +330,16 @@ impl ReaderState {
 
     /// Adopt a worker generation after an edit so page textures are re-rendered.
     pub fn apply_edit_generation(&mut self, generation: u64) {
-        if generation != self.generation {
-            self.generation = generation;
-            self.cache.invalidate_generation(self.generation);
+        if generation != self.content_generation {
+            self.content_generation = generation;
+            self.invalidate_generation();
         }
     }
 
     /// Rebuild after a structural page operation (insert/append/rotate/delete/move),
     /// matching the old `set_document` + `set_content_generation` path.
     pub fn reload_document(&mut self, info: DocumentInfo, actor: &PdfiumActor) {
+        self.content_generation = info.generation.0;
         self.generation = info.generation.0;
         self.cache.invalidate_generation(self.generation);
         self.info = info;
@@ -897,7 +917,31 @@ impl ReaderState {
                 Err(_) => {}
             }
         }
-        let available = ui.available_size();
+        let viewport = ui.available_rect_before_wrap();
+        let zoom_delta = ui.input(|input| input.zoom_delta());
+        let hover_pos = ui.input(|input| input.pointer.hover_pos());
+        let mut scroll_override = None;
+        // Pinch gestures and ctrl/cmd + wheel arrive as a zoom delta; keep the
+        // document point under the pointer fixed while the page rescales.
+        if (zoom_delta - 1.0).abs() > 1e-3 && hover_pos.is_none_or(|pos| viewport.contains(pos)) {
+            let old_scale = self.current_scale().max(f32::EPSILON);
+            let factor = zoom_delta.clamp(0.8, 1.25);
+            let new_scale = (old_scale * factor).clamp(MIN_SCALE, MAX_SCALE);
+            if (new_scale - old_scale).abs() > 1e-4 {
+                self.set_absolute_scale(new_scale);
+                // Zoom out anchors at the viewport centre so the page shrinks
+                // in place instead of drifting off screen.
+                let anchor_y = if factor < 1.0 {
+                    viewport.height() * 0.5
+                } else {
+                    hover_pos.map_or(viewport.height() * 0.5, |pos| pos.y - viewport.top())
+                };
+                let ratio = new_scale / old_scale;
+                scroll_override =
+                    Some(((self.scroll_offset + anchor_y) * ratio - anchor_y).max(0.0));
+            }
+        }
+        let available = viewport.size();
         let scale = self.scale_for(available);
         let pixels_per_point = ui.ctx().pixels_per_point();
         // pdfcraft: page rasters are rendered at device scale, so one raster
@@ -925,10 +969,14 @@ impl ReaderState {
         let mut first_visible = self.page_count();
         let go_to_page = self.pending_go_to_page.take();
         let go_to_offset = self.pending_go_to_offset.take();
-        crate::scrollbar::ArcScrollArea::vertical()
+        let mut area = crate::scrollbar::ArcScrollArea::vertical()
             .id_salt("pdf_reader_pages")
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
+            .auto_shrink([false, true]);
+        if let Some(offset) = scroll_override {
+            area = area.vertical_scroll_offset(offset);
+        }
+        let scroll_output = area.show_output(ui, |ui| {
+            let row_width = ui.available_width();
             for page in 0..self.page_count() {
                 let size = self
                     .info
@@ -937,7 +985,12 @@ impl ReaderState {
                     .copied()
                     .unwrap_or(arc_pdf_model::Size::new(612.0, 792.0));
                 let page_size = Vec2::new(size.width * scale, size.height * scale);
-                let (rect, response) = ui.allocate_exact_size(page_size, Sense::click_and_drag());
+                // Keep the page's centre aligned with the visible column when it
+                // is narrower than the viewport (zoomed below fit-width).
+                let top_left = ui.cursor().min
+                    + Vec2::new(((row_width - page_size.x) * 0.5).max(0.0), 0.0);
+                let rect = Rect::from_min_size(top_left, page_size);
+                let response = ui.allocate_rect(rect, Sense::click_and_drag());
                 if response.secondary_clicked() {
                     if let Some(pos) = response.interact_pointer_pos() {
                         self.overlays.open_context(
@@ -1110,6 +1163,7 @@ impl ReaderState {
                     Vec2::new(size.width, size.height),
                     raster_scale,
                     self.generation,
+                    self.content_generation,
                 );
                 self.draw_page(
                     ui,
@@ -1127,6 +1181,7 @@ impl ReaderState {
                 ui.add_space(PAGE_GAP_PT);
             }
         });
+        self.scroll_offset = scroll_output.state.clamped_offset().y;
         if first_visible < self.page_count() {
             self.current_page = first_visible;
         }
@@ -1464,6 +1519,7 @@ impl PageTextureCache {
         page_size: Vec2,
         scale: f32,
         generation: u64,
+        content_generation: u64,
     ) {
         self.clock += 1;
         let tiled = needs_tiles(page_size, scale);
@@ -1485,9 +1541,9 @@ impl PageTextureCache {
         }
 
         if tiled {
-            self.ensure_tiles(ctx, actor, page, page_size, scale, generation);
+            self.ensure_tiles(ctx, actor, page, page_size, scale, generation, content_generation);
         } else {
-            self.ensure_whole(ctx, actor, page, scale, generation);
+            self.ensure_whole(ctx, actor, page, scale, generation, content_generation);
         }
     }
 
@@ -1498,6 +1554,7 @@ impl PageTextureCache {
         page: usize,
         scale: f32,
         generation: u64,
+        content_generation: u64,
     ) {
         let entry = self.pages.get_mut(&page).expect("page entry");
         if entry.handle.is_some() {
@@ -1505,12 +1562,14 @@ impl PageTextureCache {
         }
         if entry.pending.is_none() {
             log::info!(
-                "page render request: page={} scale={:.3} generation={}",
+                "page render request: page={} scale={:.3} generation={} content_generation={}",
                 page,
                 scale,
-                generation
+                generation,
+                content_generation
             );
-            let guard = RenderGuard::with_generation(true, ContentGeneration(generation));
+            let guard =
+                RenderGuard::with_generation(true, ContentGeneration(content_generation));
             let receiver = actor.render_page(PageId(page as u32), scale, guard.clone());
             entry.pending = Some(PendingWhole { receiver, guard });
         }
@@ -1551,6 +1610,7 @@ impl PageTextureCache {
         page_size: Vec2,
         scale: f32,
         generation: u64,
+        content_generation: u64,
     ) {
         let (cols, rows) = tile_grid(page_size, scale);
         for row in 0..rows {
@@ -1583,7 +1643,8 @@ impl PageTextureCache {
                         generation
                     );
                     let rect = tile_page_rect(page_size, scale, col, row);
-                    let guard = RenderGuard::with_generation(true, ContentGeneration(generation));
+                    let guard =
+                        RenderGuard::with_generation(true, ContentGeneration(content_generation));
                     let receiver =
                         actor.render_region(PageId(page as u32), rect, scale, guard.clone());
                     tile.pending = Some(PendingTile { receiver, guard });

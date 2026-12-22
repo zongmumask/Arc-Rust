@@ -231,7 +231,7 @@ pub struct ArcPdfApp {
     show_about: bool,
     show_batch: bool,
     batch: crate::batch_window::BatchState,
-    dark_mode: bool,
+    theme_preference: egui::ThemePreference,
     watermark: crate::watermark::WatermarkState,
     signatures: crate::signature::SignatureLibrary,
     settings_section: SettingsSection,
@@ -250,6 +250,9 @@ impl ArcPdfApp {
         cc.egui_ctx.all_styles_mut(|style| {
             style.spacing.scroll.fade.strength = 0.0;
         });
+        // eframe feeds RawInput::system_theme into egui only on the first pass,
+        // so ctx.theme() is still the Dark fallback at creation time.
+        cc.egui_ctx.set_theme(egui::ThemePreference::System);
         let target_format = crate::paint::install(cc);
         let mut app = Self {
             actions: ActionRegistry::new(),
@@ -263,7 +266,7 @@ impl ArcPdfApp {
             show_about: false,
             show_batch: false,
             batch: crate::batch_window::BatchState::default(),
-            dark_mode: cc.egui_ctx.theme() == egui::Theme::Dark,
+            theme_preference: egui::ThemePreference::System,
             watermark: crate::watermark::WatermarkState::default(),
             signatures: crate::signature::SignatureLibrary::default(),
             settings_section: SettingsSection::General,
@@ -846,8 +849,14 @@ impl ArcPdfApp {
                     }
                 }
             }
-            MenuAction::Day => self.dark_mode = false,
-            MenuAction::Night => self.dark_mode = true,
+            MenuAction::Day => {
+                self.theme_preference = egui::ThemePreference::Light;
+                ctx.set_theme(self.theme_preference);
+            }
+            MenuAction::Night => {
+                self.theme_preference = egui::ThemePreference::Dark;
+                ctx.set_theme(self.theme_preference);
+            }
             MenuAction::BatchProcessing => {
                 self.batch.present(None, Vec::new());
                 self.show_batch = true;
@@ -1107,7 +1116,27 @@ impl ArcPdfApp {
                     match section {
                         SettingsSection::General => {
                             ui.heading("General");
-                            ui.checkbox(&mut self.dark_mode, "Dark appearance");
+                            let previous_theme = self.theme_preference;
+                            ui.horizontal(|ui| {
+                                ui.radio_value(
+                                    &mut self.theme_preference,
+                                    egui::ThemePreference::System,
+                                    "System",
+                                );
+                                ui.radio_value(
+                                    &mut self.theme_preference,
+                                    egui::ThemePreference::Light,
+                                    "Light",
+                                );
+                                ui.radio_value(
+                                    &mut self.theme_preference,
+                                    egui::ThemePreference::Dark,
+                                    "Dark",
+                                );
+                            });
+                            if self.theme_preference != previous_theme {
+                                ctx.set_theme(self.theme_preference);
+                            }
                             ui.separator();
                             ui.label(format!("Window state: {:?}", crate::window_state::path()));
                         }
@@ -1570,14 +1599,6 @@ impl App for ArcPdfApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        let wanted_theme = if self.dark_mode {
-            egui::Theme::Dark
-        } else {
-            egui::Theme::Light
-        };
-        if ctx.theme() != wanted_theme {
-            ctx.set_theme(wanted_theme);
-        }
         if dock_reopen::take_request() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             self.tabs.clear();
@@ -1652,6 +1673,10 @@ impl App for ArcPdfApp {
             content_min,
             Pos2::new(content_max.x, root.min.y + TITLEBAR_HEIGHT),
         );
+        let window_titlebar_rect = Rect::from_min_max(
+            root.min,
+            Pos2::new(root.max.x, root.min.y + TITLEBAR_HEIGHT),
+        );
         let content_rect = Rect::from_min_max(
             Pos2::new(content_min.x, titlebar_rect.max.y),
             content_max,
@@ -1703,10 +1728,14 @@ impl App for ArcPdfApp {
             let icons = tab
                 .pdf_icons
                 .get_or_insert_with(|| PdfIcons::new(ui.ctx()));
-            let left_inset = if sidebar_open { 0.0 } else { TRAFFIC_LIGHTS_WIDTH };
+            let left_inset = if sidebar_open {
+                sidebar_width + 12.0
+            } else {
+                TRAFFIC_LIGHTS_WIDTH + 12.0
+            };
             ui.scope_builder(
                 egui::UiBuilder::new()
-                    .max_rect(titlebar_rect)
+                    .max_rect(window_titlebar_rect)
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 |ui| {
                     pdf_window::toolbar(
@@ -1806,7 +1835,17 @@ impl App for ArcPdfApp {
                     if tab.work_mode == WorkMode::FillSign {
                         reader.set_fill_sign_tool(tab.work_toolbar.fillsign_tool());
                     }
-                    reader.draw(ui, &tab.actor, &tab.path);
+                    // Draw into the content column only; using the parent Ui
+                    // lets FitWidth measure the whole window and paint pages
+                    // over the expanded sidebar.
+                    let actor = &tab.actor;
+                    let path = &tab.path;
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(content_rect)
+                            .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                        |ui| reader.draw(ui, actor, path),
+                    );
                 }
             }
             if pages_visible {
