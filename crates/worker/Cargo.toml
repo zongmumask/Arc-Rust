@@ -16,7 +16,6 @@ arc-pdf-model = { path = "../model" }
 arc-pdf-outline = { path = "../outline" }
 arc-pdfium = { path = "../pdfium" }
 arc-pdf-render = { path = "../render" }
-gpui = { path = "../../vendor/zed/crates/gpui" }
 
 futures = "0.3"
 log.workspace = true

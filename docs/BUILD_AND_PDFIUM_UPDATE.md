@@ -128,7 +128,6 @@ scripts/
   check.sh                   # 本地统一检查
 build/                       # gitignored：depot_tools + PDFium 源码工作区
 artifacts/                   # gitignored：libpdfium.a + headers + manifest.json
-vendor/zed/                  # vendored GPUI 快照（来自 quiet-md 已验证版本）
 crates/                      # Rust workspace
 ```
 

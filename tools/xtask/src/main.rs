@@ -10,31 +10,11 @@ fn main() {
 
     let forbidden: &[(&str, &[&str])] = &[
         ("model", &["gpui", "arc-pdfium", "arc-pdf-worker"]),
-        ("pdfium", &["gpui", "arc-pdf-canvas", "arc-pdf-shell"]),
+        ("pdfium", &["gpui"]),
         ("render", &["gpui", "arc-pdfium", "arc-pdf-worker"]),
-        (
-            "worker",
-            &[
-                "arc-pdf-canvas",
-                "arc-pdf-shell",
-                "arc-pdf-navigation",
-                "arc-pdf-library",
-                "arc-pdf-shell",
-            ],
-        ),
-        (
-            "engine",
-            &[
-                "gpui",
-                "arc-pdf-canvas",
-                "arc-pdf-shell",
-                "arc-pdf-navigation",
-                "arc-pdf-library",
-            ],
-        ),
-        ("canvas", &["arc-pdf-shell"]),
-        ("navigation", &["arc-pdf-shell"]),
-        ("library", &["arc-pdf-shell"]),
+        ("worker", &["gpui", "arc-pdf-library"]),
+        ("engine", &["gpui", "arc-pdf-library"]),
+        ("library", &["gpui"]),
     ];
 
     for (dir, banned) in forbidden {

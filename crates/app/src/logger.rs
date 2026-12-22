@@ -3,10 +3,12 @@ static LOG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(debug_assertions)]
 fn debug_log_path() -> std::path::PathBuf {
-    std::env::current_dir()
-        .unwrap_or_default()
-        .join(".codebuddy")
-        .join("render-debug.log")
+    // `.app` bundles launched by `open` have `/` as their working directory.
+    // Anchor the debug log to the source tree so it is always readable here.
+    std::path::PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../.codebuddy/render-debug.log"
+    ))
 }
 
 /// Install a logger. Safe to call more than once.

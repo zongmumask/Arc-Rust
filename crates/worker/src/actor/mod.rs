@@ -13,7 +13,6 @@ pub use types::{ActorError, DocumentInfo};
 use arc_pdf_model::{PageId, Rect, Vec2};
 use arc_pdfium::Raster;
 use futures::channel::{mpsc, oneshot};
-use gpui::{App, BackgroundExecutor};
 use message::Request;
 use std::path::{Path, PathBuf};
 
@@ -25,12 +24,17 @@ pub struct PdfiumActor {
 }
 
 impl PdfiumActor {
-    pub fn spawn(_cx: &App, executor: &BackgroundExecutor) -> Self {
+    /// Start the actor on a dedicated OS thread, independent of any GUI framework.
+    ///
+    /// The worker loop exits once every `PdfiumActor` sender has been dropped.
+    pub fn spawn_thread() -> Self {
         let (sender, receiver) = mpsc::unbounded::<Request>();
-        executor
-            .scheduler_executor()
-            .spawn_dedicated(move |_| worker::run(receiver, PathBuf::new()))
-            .detach();
+        std::thread::Builder::new()
+            .name("arc-pdfium-actor".to_owned())
+            .spawn(move || {
+                futures::executor::block_on(worker::run(receiver, PathBuf::new()));
+            })
+            .expect("failed to spawn pdfium actor thread");
         Self { sender }
     }
 
