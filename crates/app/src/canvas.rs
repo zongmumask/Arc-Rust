@@ -13,12 +13,16 @@ use egui::{
 };
 use futures::channel::oneshot;
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use crate::paint::{paint_batch, PaintBatch, PaintBlendMode, TextureFormat};
 
 const MAX_PAGE_TEXTURES: usize = 6;
-const MAX_TILE_TEXTURES: usize = 32;
-const MAX_WHOLE_PAGE_PX: f32 = 8192.0;
+const MAX_TILE_TEXTURES: usize = 128;
+// wgpu's default max_texture_dimension_2d is 8192; leave headroom for ceil()
+// rounding in the PDFium rasterizer before deciding a page fits in one texture.
+const MAX_WHOLE_PAGE_PX: f32 = 8064.0;
+const MAX_TEXTURE_DIM: usize = 8192;
 const TILE_PX: f32 = 1024.0;
 const PAGE_GAP_PT: f32 = 14.0;
 const MIN_SCALE: f32 = 0.1;
@@ -54,16 +58,22 @@ pub struct ReaderState {
     >,
     search_hits: Vec<TextSearchHit>,
     focused_search_hit: Option<(usize, arc_pdf_model::Rect)>,
-    text_selection: Option<TextSelection>,
-    selection_drag: Option<SelectionDrag>,
-    selection_pending: Option<oneshot::Receiver<Result<Option<TextSelection>, ActorError>>>,
+    /// UI-only state for one text-selection gesture (mirrors GPUI
+    /// `SelectionState`): no document mutation, so it never enters save/undo.
+    selection: SelectionState,
+    selection_pending: Option<SelectionRequest>,
+    hover_text: bool,
+    hover_token: u64,
+    last_hover_point: Option<(usize, i32, i32)>,
+    hover_pending: Option<oneshot::Receiver<Result<Option<usize>, ActorError>>>,
     current_page: usize,
     last_scale_logged: f32,
     last_raster_scale_logged: f32,
     last_visible_log: String,
-    /// Last vertical scroll offset of the page area, used to keep the document
-    /// point under the pointer fixed while zooming.
+    /// Last scroll offsets of the page area, used to keep the document point
+    /// under the pointer fixed while zooming.
     scroll_offset: f32,
+    horizontal_scroll_offset: f32,
     pending_go_to_page: Option<usize>,
     pending_go_to_offset: Option<f32>,
     edit_mode_active: bool,
@@ -76,7 +86,6 @@ pub struct ReaderState {
     markup_color: (f32, f32, f32),
     markup_width: f32,
     markup_draft: Option<(usize, Vec<arc_pdf_model::Vec2>)>,
-    pending_markup: Option<arc_pdf_model::MarkupSubtype>,
     fillsign_tool: Option<arc_pdf_model::FillSignTool>,
     fillsign_prompt: Option<(
         usize,
@@ -90,13 +99,62 @@ pub struct ReaderState {
     pub pending_overlay_action: Option<crate::overlays::OverlayAction>,
 }
 
-struct SelectionDrag {
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PagePoint {
     page: usize,
-    start: Option<usize>,
-    end: Option<usize>,
-    start_rx: oneshot::Receiver<Result<Option<usize>, ActorError>>,
-    end_rx: oneshot::Receiver<Result<Option<usize>, ActorError>>,
+    x: f32,
+    y: f32,
 }
+
+impl PagePoint {
+    fn distance(self, other: Self) -> f32 {
+        (self.x - other.x).hypot(self.y - other.y)
+    }
+}
+
+/// Transient text-selection gesture. `request_id` is bumped on every new
+/// request so stale actor replies are dropped; `committed` prevents a late
+/// reply from creating a second markup after mouse up.
+#[derive(Clone, Debug, Default)]
+struct SelectionState {
+    anchor: Option<PagePoint>,
+    head: Option<PagePoint>,
+    selection: Option<TextSelection>,
+    request_id: u64,
+    /// Pointer was released while the final request was still in flight;
+    /// commit once that reply arrives.
+    releasing: bool,
+    committed: bool,
+    /// Screen origin and layout scale of the page where the gesture began,
+    /// captured while the pointer was down. `visible_page_rects` is cleared
+    /// mid-frame before `finish_selection` runs, so it cannot be relied on at
+    /// commit time to anchor the markup panel.
+    page_origin: Option<(Pos2, f32)>,
+}
+
+/// One in-flight actor request belonging to `SelectionState::request_id`.
+#[derive(Debug)]
+enum SelectionRequest {
+    HitPoint {
+        token: u64,
+        page: PageId,
+        word: bool,
+        rx: oneshot::Receiver<Result<Option<usize>, ActorError>>,
+    },
+    HitDrag {
+        token: u64,
+        page: PageId,
+        start: Option<usize>,
+        end: Option<usize>,
+        start_rx: oneshot::Receiver<Result<Option<usize>, ActorError>>,
+        end_rx: oneshot::Receiver<Result<Option<usize>, ActorError>>,
+    },
+    Range {
+        token: u64,
+        rx: oneshot::Receiver<Result<Option<TextSelection>, ActorError>>,
+    },
+}
+
 
 impl ReaderState {
     pub fn new(
@@ -128,14 +186,18 @@ impl ReaderState {
             geometry_pending: HashMap::new(),
             search_hits: Vec::new(),
             focused_search_hit: None,
-            text_selection: None,
-            selection_drag: None,
+            selection: SelectionState::default(),
             selection_pending: None,
+            hover_text: false,
+            hover_token: 0,
+            last_hover_point: None,
+            hover_pending: None,
             current_page: 0,
             last_scale_logged: 1.0,
             last_raster_scale_logged: 2.0,
             last_visible_log: String::new(),
             scroll_offset: 0.0,
+            horizontal_scroll_offset: 0.0,
             pending_go_to_page: None,
             pending_go_to_offset: None,
             edit_mode_active: false,
@@ -148,7 +210,6 @@ impl ReaderState {
             markup_color: (0.98, 0.82, 0.25),
             markup_width: 2.0,
             markup_draft: None,
-            pending_markup: None,
             fillsign_tool: None,
             fillsign_prompt: None,
             objects: crate::edit_objects::ObjectEditState::default(),
@@ -209,7 +270,7 @@ impl ReaderState {
     ) {
         if self.markup_tool != tool {
             self.markup_draft = None;
-            self.pending_markup = None;
+            self.clear_selection();
         }
         self.markup_tool = tool;
         self.markup_color = color;
@@ -258,7 +319,9 @@ impl ReaderState {
     ) {
         self.edit_mode_active = active;
         self.inspector_hint = hint;
-        if !active {
+        if active {
+            self.clear_selection();
+        } else {
             self.inspector_probe = None;
         }
     }
@@ -282,7 +345,8 @@ impl ReaderState {
     }
 
     pub fn selected_text(&self) -> Option<String> {
-        self.text_selection
+        self.selection
+            .selection
             .as_ref()
             .filter(|selection| !selection.text.is_empty())
             .map(|selection| selection.text.clone())
@@ -346,15 +410,16 @@ impl ReaderState {
         self.geometry_pending.clear();
         self.search_hits.clear();
         self.focused_search_hit = None;
-        self.text_selection = None;
-        self.selection_drag = None;
-        self.selection_pending = None;
+        self.clear_selection();
+        self.hover_text = false;
+        self.hover_token = 0;
+        self.last_hover_point = None;
+        self.hover_pending = None;
         self.pending_go_to_page = None;
         self.pending_go_to_offset = None;
         self.visible_page_rects.clear();
         self.pending_text_click = None;
         self.markup_draft = None;
-        self.pending_markup = None;
         self.fillsign_prompt = None;
     }
 
@@ -392,7 +457,8 @@ impl ReaderState {
 
     pub fn copy_selection(&self, ctx: &Context) -> bool {
         let Some(text) = self
-            .text_selection
+            .selection
+            .selection
             .as_ref()
             .map(|selection| selection.text.as_str())
             .filter(|text| !text.is_empty())
@@ -407,76 +473,336 @@ impl ReaderState {
         true
     }
 
-    fn poll_selection(&mut self, actor: &PdfiumActor, ctx: &Context) {
-        let mut select_range = None;
-        if let Some(drag) = self.selection_drag.as_mut() {
-            if drag.start.is_none() {
-                match drag.start_rx.try_recv() {
-                    Ok(Some(Ok(index))) => drag.start = index,
-                    Ok(Some(Err(error))) => {
-                        log::debug!("selection start hit test failed: {error}");
-                        drag.start = Some(usize::MAX);
-                    }
-                    Ok(None) => {}
-                    Err(_) => drag.start = Some(usize::MAX),
-                }
-            }
-            if drag.end.is_none() {
-                match drag.end_rx.try_recv() {
-                    Ok(Some(Ok(index))) => drag.end = index,
-                    Ok(Some(Err(error))) => {
-                        log::debug!("selection end hit test failed: {error}");
-                        drag.end = Some(usize::MAX);
-                    }
-                    Ok(None) => {}
-                    Err(_) => drag.end = Some(usize::MAX),
-                }
-            }
-            if let (Some(start), Some(end)) = (drag.start, drag.end) {
-                if start != usize::MAX && end != usize::MAX && start != end {
-                    let page = drag.page;
-                    select_range = Some((page, start.min(end), start.max(end)));
-                }
-                self.selection_drag = None;
-            }
+    fn next_selection_token(&mut self) -> u64 {
+        self.selection.request_id = self.selection.request_id.wrapping_add(1);
+        self.selection_pending = None;
+        self.selection.request_id
+    }
+
+    pub fn clear_selection(&mut self) {
+        let request_id = self.next_selection_token();
+        self.selection = SelectionState {
+            request_id,
+            ..Default::default()
+        };
+        self.overlays.dismiss_markup();
+        crate::logger::selection_log(format_args!("clear token={request_id}"));
+    }
+
+    fn begin_selection(
+        &mut self,
+        actor: &PdfiumActor,
+        at: PagePoint,
+        word: bool,
+        page_origin: Pos2,
+        scale: f32,
+    ) {
+        let token = self.next_selection_token();
+        crate::logger::selection_log(format_args!(
+            "begin anchor=({:.2},{:.2})@page{} page_origin=({:.2},{:.2}) scale={:.4} word={} token={}",
+            at.x, at.y, at.page, page_origin.x, page_origin.y, scale, word, token
+        ));
+        self.selection = SelectionState {
+            anchor: Some(at),
+            head: Some(at),
+            request_id: token,
+            page_origin: Some((page_origin, scale)),
+            ..Default::default()
+        };
+        self.overlays.dismiss_markup();
+        self.request_selection_hit(actor, at, word, token);
+    }
+
+    fn request_selection_hit(
+        &mut self,
+        actor: &PdfiumActor,
+        at: PagePoint,
+        word: bool,
+        token: u64,
+    ) {
+        let page = PageId(at.page as u32);
+        let rx = actor.hit_test_text(page, arc_pdf_model::Vec2::new(at.x, at.y));
+        crate::logger::selection_log(format_args!(
+            "hit_point page={} point=({:.2},{:.2}) word={} token={}",
+            at.page, at.x, at.y, word, token
+        ));
+        self.selection_pending = Some(SelectionRequest::HitPoint { token, page, word, rx });
+    }
+
+    fn request_drag_selection(&mut self, actor: &PdfiumActor, anchor: PagePoint, head: PagePoint) {
+        let token = self.next_selection_token();
+        crate::logger::selection_log(format_args!(
+            "hit_drag anchor=({:.2},{:.2})@p{} head=({:.2},{:.2})@p{} token={}",
+            anchor.x, anchor.y, anchor.page, head.x, head.y, head.page, token
+        ));
+        let anchor_page = PageId(anchor.page as u32);
+        let head_page = PageId(head.page as u32);
+        let start_rx = actor.hit_test_text(anchor_page, arc_pdf_model::Vec2::new(anchor.x, anchor.y));
+        let end_rx = actor.hit_test_text(head_page, arc_pdf_model::Vec2::new(head.x, head.y));
+        self.selection_pending = Some(SelectionRequest::HitDrag {
+            token,
+            page: head_page,
+            start: None,
+            end: None,
+            start_rx,
+            end_rx,
+        });
+    }
+
+    /// Mouse-up: commit immediately if there is no in-flight reply, otherwise
+    /// wait for the last request to resolve before committing.
+    fn finish_selection(&mut self, actor: &PdfiumActor, ctx: &Context) {
+        self.selection.anchor = None;
+        self.selection.head = None;
+        crate::logger::selection_log(format_args!(
+            "finish pending={} releasing_will_wait={}",
+            self.selection_pending.is_some(),
+            self.selection.releasing
+        ));
+        if self.selection_pending.is_some() {
+            self.selection.releasing = true;
+            ctx.request_repaint_after(Duration::from_millis(16));
+        } else {
+            self.commit_selection(actor, ctx);
         }
-        if let Some((page, start, end)) = select_range {
-            let receiver = actor.select_text(
-                PageId(page as u32),
-                start,
-                end,
-                self.generation,
-                false,
+    }
+
+    fn commit_selection(&mut self, actor: &PdfiumActor, ctx: &Context) {
+        if self.selection.committed {
+            return;
+        }
+        self.selection.committed = true;
+        self.selection.releasing = false;
+        crate::logger::selection_log(format_args!(
+            "commit subtype={:?} selection={:?}",
+            self.markup_subtype(),
+            self.selection.selection.as_ref().map(|s| (
+                s.page.0,
+                s.start,
+                s.count,
+                s.text.as_str(),
+                s.rects.clone()
+            ))
+        ));
+        let Some(selection) = self
+            .selection
+            .selection
+            .clone()
+            .filter(|selection| !selection.is_empty())
+        else {
+            self.overlays.dismiss_markup();
+            ctx.request_repaint();
+            return;
+        };
+        // Swift `showSelectionPanelIfNeeded` / GPUI `SelectionCommitted`:
+        // a markup tool creates the annotation directly; otherwise show the
+        // anchored markup panel only after mouse-up commits the gesture.
+        if let Some(subtype) = self.markup_subtype() {
+            let edit = arc_pdf_worker::MarkupEdit {
+                page: selection.page,
+                style: arc_pdf_model::MarkupStyle {
+                    subtype,
+                    color: self.markup_color,
+                },
+                quads: selection.rects,
+            };
+            let _ = actor.create_markup(edit);
+            self.annotations_pending = Some(actor.annotations());
+            self.clear_selection();
+        } else if !selection.rects.is_empty() {
+            let (origin, scale) = self
+                .selection
+                .page_origin
+                .unwrap_or_else(|| (Pos2::ZERO, self.current_scale()));
+            let screen_rects: Vec<Rect> = selection
+                .rects
+                .iter()
+                .map(|rect| page_view_rect(*rect, Rect::from_min_size(origin, Vec2::ZERO), scale))
+                .collect();
+            let bounds = screen_rects
+                .iter()
+                .copied()
+                .reduce(|a, b| a.union(b))
+                .unwrap_or_else(|| Rect::from_min_size(origin, Vec2::ZERO));
+            crate::logger::selection_log(format_args!(
+                "panel page={} page_origin=({:.2},{:.2}) scale={:.4} bounds={:?} quads={}",
+                selection.page.0, origin.x, origin.y, scale, bounds, selection.rects.len()
+            ));
+            self.overlays.open_markup(
+                bounds,
+                selection.page.0 as usize,
+                selection.rects.clone(),
+                selection.text.clone(),
             );
-            self.selection_pending = Some(receiver);
         }
-        if let Some(mut receiver) = self.selection_pending.take() {
-            match receiver.try_recv() {
-                Ok(Some(Ok(selection))) => {
-                    if let Some(subtype) = self.pending_markup.take() {
-                        if let Some(selection) = selection.filter(|selection| !selection.is_empty()) {
-                            let edit = arc_pdf_worker::MarkupEdit {
-                                page: selection.page,
-                                style: arc_pdf_model::MarkupStyle {
-                                    subtype,
-                                    color: self.markup_color,
-                                },
-                                quads: selection.rects,
-                            };
-                            let _ = actor.create_markup(edit);
-                            self.annotations_pending = Some(actor.annotations());
-                            self.text_selection = None;
-                        }
-                    } else {
-                        self.text_selection = selection;
-                    }
-                    ctx.request_repaint();
+        ctx.request_repaint();
+    }
+
+    fn apply_selection(&mut self, actor: &PdfiumActor, ctx: &Context, selection: TextSelection, token: u64) {
+        if token != self.selection.request_id || self.selection.committed {
+            crate::logger::selection_log(format_args!(
+                "apply_dropped token={} request_id={} committed={} page={} start={} count={}",
+                token,
+                self.selection.request_id,
+                self.selection.committed,
+                selection.page.0,
+                selection.start,
+                selection.count
+            ));
+            return;
+        }
+        crate::logger::selection_log(format_args!(
+            "apply token={} page={} start={} count={} text={:?} rects={:?}",
+            token,
+            selection.page.0,
+            selection.start,
+            selection.count,
+            selection.text,
+            selection.rects
+        ));
+        self.selection.selection = Some(selection);
+        if self.selection.releasing {
+            self.commit_selection(actor, ctx);
+        } else {
+            ctx.request_repaint();
+        }
+    }
+
+    fn poll_selection(&mut self, actor: &PdfiumActor, ctx: &Context) {
+        let Some(request) = self.selection_pending.take() else {
+            return;
+        };
+        match request {
+            SelectionRequest::HitPoint {
+                token,
+                page,
+                word,
+                mut rx,
+            } => match rx.try_recv() {
+                Ok(Some(Ok(Some(index)))) if token == self.selection.request_id => {
+                    crate::logger::selection_log(format_args!(
+                        "hit_point_result index={} word={} token={}",
+                        index, word, token
+                    ));
+                    let range_rx = actor.select_text(page, index, index, token, word);
+                    self.selection_pending = Some(SelectionRequest::Range { token, rx: range_rx });
+                    ctx.request_repaint_after(Duration::from_millis(16));
                 }
+                Ok(None) => {
+                    self.selection_pending =
+                        Some(SelectionRequest::HitPoint { token, page, word, rx });
+                    ctx.request_repaint_after(Duration::from_millis(16));
+                }
+                Ok(Some(Err(error))) => log::debug!("selection hit test failed: {error}"),
+                _ => {}
+            },
+            SelectionRequest::HitDrag {
+                token,
+                page,
+                mut start,
+                mut end,
+                mut start_rx,
+                mut end_rx,
+            } => {
+                if start.is_none() {
+                    match start_rx.try_recv() {
+                        Ok(Some(Ok(index))) => start = index,
+                        Ok(Some(Err(error))) => {
+                            log::debug!("selection start hit test failed: {error}");
+                            start = Some(usize::MAX);
+                        }
+                        Ok(None) => {}
+                        Err(_) => start = Some(usize::MAX),
+                    }
+                }
+                if end.is_none() {
+                    match end_rx.try_recv() {
+                        Ok(Some(Ok(index))) => end = index,
+                        Ok(Some(Err(error))) => {
+                            log::debug!("selection end hit test failed: {error}");
+                            end = Some(usize::MAX);
+                        }
+                        Ok(None) => {}
+                        Err(_) => end = Some(usize::MAX),
+                    }
+                }
+                if let (Some(start), Some(end)) = (start, end) {
+                    if token == self.selection.request_id
+                        && start != usize::MAX
+                        && end != usize::MAX
+                        && start != end
+                    {
+                        crate::logger::selection_log(format_args!(
+                            "hit_drag_result start={} end={} token={}",
+                            start, end, token
+                        ));
+                        let range_rx =
+                            actor.select_text(page, start.min(end), start.max(end), token, false);
+                        self.selection_pending = Some(SelectionRequest::Range { token, rx: range_rx });
+                        ctx.request_repaint_after(Duration::from_millis(16));
+                    }
+                } else if start != Some(usize::MAX) && end != Some(usize::MAX) {
+                    self.selection_pending = Some(SelectionRequest::HitDrag {
+                        token,
+                        page,
+                        start,
+                        end,
+                        start_rx,
+                        end_rx,
+                    });
+                    ctx.request_repaint_after(Duration::from_millis(16));
+                }
+            }
+            SelectionRequest::Range { token, mut rx } => match rx.try_recv() {
+                Ok(Some(Ok(Some(selection)))) => self.apply_selection(actor, ctx, selection, token),
+                Ok(None) => {
+                    self.selection_pending = Some(SelectionRequest::Range { token, rx });
+                    ctx.request_repaint_after(Duration::from_millis(16));
+                }
+                Ok(Some(Ok(None))) => {}
                 Ok(Some(Err(error))) => log::debug!("text selection failed: {error}"),
-                Ok(None) => self.selection_pending = Some(receiver),
+                Err(_) => {}
+            },
+        }
+    }
+
+    fn poll_hover_cursor(&mut self, ctx: &Context) {
+        if let Some(mut rx) = self.hover_pending.take() {
+            match rx.try_recv() {
+                Ok(Some(Ok(hit))) => {
+                    let hit = hit.is_some();
+                    if self.hover_text != hit {
+                        self.hover_text = hit;
+                        ctx.request_repaint();
+                    }
+                }
+                Ok(None) => {
+                    self.hover_pending = Some(rx);
+                    ctx.request_repaint_after(Duration::from_millis(16));
+                }
+                Ok(Some(Err(error))) => log::debug!("hover text hit test failed: {error}"),
                 Err(_) => {}
             }
         }
+    }
+
+    /// Async text hit test for the I-beam cursor, throttled to 4pt cells
+    /// (mirrors GPUI `update_hover_cursor`).
+    fn update_hover_cursor(&mut self, actor: &PdfiumActor, page: usize, point: arc_pdf_model::Vec2) {
+        let cell = (
+            page,
+            (point.x / 4.0).floor() as i32,
+            (point.y / 4.0).floor() as i32,
+        );
+        if self.last_hover_point == Some(cell) {
+            return;
+        }
+        self.last_hover_point = Some(cell);
+        self.hover_token = self.hover_token.wrapping_add(1);
+        self.hover_pending = Some(actor.hit_test_text(
+            PageId(page as u32),
+            point,
+        ));
     }
 
     fn poll_annotations(&mut self, actor: &PdfiumActor, ctx: &Context) {
@@ -829,6 +1155,7 @@ impl ReaderState {
         let ctx = ui.ctx().clone();
         self.poll_annotations(actor, &ctx);
         self.poll_selection(actor, &ctx);
+        self.poll_hover_cursor(&ctx);
         self.overlays.poll(&ctx, actor);
         if let Some(crate::edit_objects::ObjectStatus::Image(raster)) =
             self.objects.poll(&ctx, actor)
@@ -859,6 +1186,7 @@ impl ReaderState {
         let zoom_delta = ui.input(|input| input.zoom_delta());
         let hover_pos = ui.input(|input| input.pointer.hover_pos());
         let mut scroll_override = None;
+        let mut horizontal_scroll_override = None;
         // Pinch gestures and ctrl/cmd + wheel arrive as a zoom delta; keep the
         // document point under the pointer fixed while the page rescales.
         if (zoom_delta - 1.0).abs() > 1e-3 && hover_pos.is_none_or(|pos| viewport.contains(pos)) {
@@ -874,9 +1202,32 @@ impl ReaderState {
                 } else {
                     hover_pos.map_or(viewport.height() * 0.5, |pos| pos.y - viewport.top())
                 };
+                let anchor_x = if factor < 1.0 {
+                    viewport.width() * 0.5
+                } else {
+                    hover_pos.map_or(viewport.width() * 0.5, |pos| pos.x - viewport.left())
+                };
                 let ratio = new_scale / old_scale;
                 scroll_override =
                     Some(((self.scroll_offset + anchor_y) * ratio - anchor_y).max(0.0));
+                // Pages narrower than the viewport are centred by
+                // ((row_width - page_width) * 0.5).max(0.0); include the change
+                // of that padding so the anchor point does not drift as the page
+                // grows past the viewport width.
+                let page_width_pt = self
+                    .info
+                    .page_sizes
+                    .get(self.current_page)
+                    .map(|size| size.width)
+                    .unwrap_or(612.0);
+                let centre_pad = |s: f32| ((viewport.width() - page_width_pt * s) * 0.5).max(0.0);
+                let pad_old = centre_pad(old_scale);
+                let pad_new = centre_pad(new_scale);
+                horizontal_scroll_override = Some(
+                    ((self.horizontal_scroll_offset + anchor_x - pad_old) * ratio - anchor_x
+                        + pad_new)
+                        .max(0.0),
+                );
             }
         }
         let available = viewport.size();
@@ -898,20 +1249,36 @@ impl ReaderState {
                 self.zoom_mode,
                 self.generation
             );
+            crate::logger::selection_log(format_args!(
+                "reader_layout viewport={:?} available={:?} scale={:.4} raster_scale={:.4} ppp={:.2}",
+                viewport, available, scale, raster_scale, pixels_per_point
+            ));
             self.last_scale_logged = scale;
             self.last_raster_scale_logged = raster_scale;
         }
 
+        let press_frame = ui.input(|input| input.pointer.primary_pressed());
+        let release_frame = ui.input(|input| input.pointer.primary_released());
+        let pointer_down = ui.input(|input| input.pointer.primary_down());
+        let press_origin = ui.input(|input| input.pointer.press_origin());
+        let press_on_page = press_origin
+            .is_some_and(|pos| self.visible_page_rects.iter().any(|(_, rect)| rect.contains(pos)));
+        if press_frame && !press_on_page {
+            self.clear_selection();
+        }
         self.visible_page_rects.clear();
         let mut visible = HashSet::new();
         let mut first_visible = self.page_count();
         let go_to_page = self.pending_go_to_page.take();
         let go_to_offset = self.pending_go_to_offset.take();
-        let mut area = crate::scrollbar::ArcScrollArea::vertical()
+        let mut area = crate::scrollbar::ArcScrollArea::both()
             .id_salt("pdf_reader_pages")
-            .auto_shrink([false, true]);
+            .auto_shrink([false, false]);
         if let Some(offset) = scroll_override {
             area = area.vertical_scroll_offset(offset);
+        }
+        if let Some(offset) = horizontal_scroll_override {
+            area = area.horizontal_scroll_offset(offset);
         }
         let scroll_output = area.show_output(ui, |ui| {
             let row_width = ui.available_width();
@@ -938,19 +1305,78 @@ impl ReaderState {
                         );
                     }
                 }
-                if let Some(selection) = self.text_selection.as_ref() {
-                    if !selection.is_empty() {
-                        if let Some(quad) = selection.rects.first() {
-                            let pos = Pos2::new(
-                                rect.min.x + quad.origin.x * scale,
-                                rect.min.y + quad.origin.y * scale,
+                let selection_gesture = !self.edit_mode_active
+                    && !self.is_draw_markup()
+                    && self.markup_tool != crate::workmode_toolbar::MarkupTool::Hand;
+                if selection_gesture {
+                    // egui clears `press_origin` on release, so the anchor must
+                    // be captured while the button is still down.
+                    if press_frame {
+                        if let Some(press) = press_origin.filter(|pos| rect.contains(*pos)) {
+                            let point = screen_to_page_point(press, rect, scale);
+                            self.begin_selection(
+                                actor,
+                                PagePoint {
+                                    page,
+                                    x: point.x,
+                                    y: point.y,
+                                },
+                                false,
+                                rect.min,
+                                scale,
                             );
-                            self.overlays.open_markup(
-                                pos,
-                                page,
-                                *quad,
-                                selection.text.clone(),
+                        }
+                    }
+                    if pointer_down {
+                        if let Some(anchor) = self.selection.anchor {
+                            if let Some(pos) = ui
+                                .input(|input| input.pointer.hover_pos().or(input.pointer.latest_pos()))
+                                .filter(|pos| rect.contains(*pos))
+                            {
+                                let point = screen_to_page_point(pos, rect, scale);
+                                let head = PagePoint {
+                                    page,
+                                    x: point.x,
+                                    y: point.y,
+                                };
+                                if self
+                                    .selection
+                                    .head
+                                    .is_none_or(|last| last.distance(head) >= 5.0)
+                                {
+                                    self.selection.head = Some(head);
+                                    self.request_drag_selection(actor, anchor, head);
+                                }
+                            }
+                        }
+                    }
+                    if response.double_clicked() {
+                        if let Some(pos) = response.interact_pointer_pos() {
+                            let point = screen_to_page_point(pos, rect, scale);
+                            self.begin_selection(
+                                actor,
+                                PagePoint {
+                                    page,
+                                    x: point.x,
+                                    y: point.y,
+                                },
+                                true,
+                                rect.min,
+                                scale,
                             );
+                            self.finish_selection(actor, &ctx);
+                        }
+                    }
+                    if release_frame && self.selection.anchor.is_some() {
+                        self.finish_selection(actor, &ctx);
+                    }
+                    if response.hovered() {
+                        if let Some(pos) = response.interact_pointer_pos() {
+                            let point = screen_to_page_point(pos, rect, scale);
+                            self.update_hover_cursor(actor, page, point);
+                        }
+                        if self.hover_text {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
                         }
                     }
                 }
@@ -977,12 +1403,8 @@ impl ReaderState {
                             }
                         }
                     }
-                    if response.drag_stopped() {
-                        if self.is_draw_markup() {
-                            self.finish_markup_draft(actor, page);
-                        } else if let Some(subtype) = self.markup_subtype() {
-                            self.pending_markup = Some(subtype);
-                        }
+                    if response.drag_stopped() && self.is_draw_markup() {
+                        self.finish_markup_draft(actor, page);
                     }
                 }
                 if response.clicked() && !self.edit_mode_active {
@@ -1060,33 +1482,6 @@ impl ReaderState {
                         ui.scroll_to_rect(rect, Some(egui::Align::Center));
                     }
                 }
-                if response.drag_stopped()
-                    && !self.edit_mode_active
-                    && !self.is_draw_markup()
-                    && self.markup_tool != crate::workmode_toolbar::MarkupTool::Hand
-                {
-                    let (press, release) = ui.ctx().input(|input| {
-                        (
-                            input.pointer.press_origin(),
-                            input.pointer.latest_pos().or(input.pointer.interact_pos()),
-                        )
-                    });
-                    if let (Some(press), Some(release)) = (press, release) {
-                        if rect.contains(press) {
-                            let start = screen_to_page_point(press, rect, scale);
-                            let end = screen_to_page_point(release, rect, scale);
-                            let start_rx = actor.hit_test_text(PageId(page as u32), start);
-                            let end_rx = actor.hit_test_text(PageId(page as u32), end);
-                            self.selection_drag = Some(SelectionDrag {
-                                page,
-                                start: None,
-                                end: None,
-                                start_rx,
-                                end_rx,
-                            });
-                        }
-                    }
-                }
                 if !ui.clip_rect().intersects(rect) {
                     continue;
                 }
@@ -1099,6 +1494,9 @@ impl ReaderState {
                     actor,
                     page,
                     Vec2::new(size.width, size.height),
+                    rect,
+                    ui.clip_rect(),
+                    scale,
                     raster_scale,
                     self.generation,
                     self.content_generation,
@@ -1120,6 +1518,7 @@ impl ReaderState {
             }
         });
         self.scroll_offset = scroll_output.state.clamped_offset().y;
+        self.horizontal_scroll_offset = scroll_output.state.clamped_offset().x;
         if first_visible < self.page_count() {
             self.current_page = first_visible;
         }
@@ -1139,6 +1538,10 @@ impl ReaderState {
         self.draw_fillsign_prompt(&ctx, actor);
         self.draw_form_editor(&ctx, actor);
         let overlay_action = self.overlays.ui(ui, actor);
+        if self.overlays.take_markup_created() {
+            self.clear_selection();
+            self.annotations_pending = Some(actor.annotations());
+        }
         if let Some(action) = overlay_action {
             self.pending_overlay_action = Some(action);
         }
@@ -1275,20 +1678,31 @@ impl ReaderState {
         }
 
         if let Some(selection) = self
-            .text_selection
+            .selection
+            .selection
             .as_ref()
             .filter(|selection| selection.page.0 as usize == page)
         {
+            // `TextSelection.rects` are in top-left page space (see
+            // `TextPage::selection_snapshot`), unlike search hits which are in
+            // PDF's bottom-left space. Do not use `page_to_view` here.
+            let mut screen_rects = Vec::with_capacity(selection.rects.len());
             for rect in &selection.rects {
-                let (origin, max_corner) = model_rect_corners(*rect);
-                let min = page_to_view(origin, page_rect, page_size, scale);
-                let max = page_to_view(max_corner, page_rect, page_size, scale);
+                let screen = page_view_rect(*rect, page_rect, scale);
+                screen_rects.push(screen);
                 batch = batch.quad(
-                    Rect::from_min_max(min, max),
+                    screen,
                     Color32::from_rgb(120, 180, 255),
                     PaintBlendMode::Multiply,
                 );
             }
+            crate::logger::selection_log_throttled(
+                250,
+                format_args!(
+                    "paint_selection page={} page_rect={:?} scale={:.4} page_rects={:?} screen_rects={:?}",
+                    page, page_rect, scale, selection.rects, screen_rects
+                ),
+            );
         }
 
         paint_batch(
@@ -1301,6 +1715,7 @@ impl ReaderState {
             page_rect,
             batch,
             self.target_format,
+            "annotations",
         );
     }
 
@@ -1338,7 +1753,18 @@ impl ReaderState {
         }
 
         if entry.tiled {
+            // Keep the last whole-page raster as a base picture while visible-area
+            // detail tiles render, matching pdfcraft's picture/detail layering.
+            if let Some(handle) = &entry.handle {
+                painter.image(
+                    handle.id(),
+                    rect,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
             let (cols, rows) = tile_grid(page_size, raster_scale);
+            let mut drawn = 0usize;
             for row in 0..rows {
                 for col in 0..cols {
                     let tile_rect = page_rect_for_tile(
@@ -1350,17 +1776,31 @@ impl ReaderState {
                         row,
                     );
                     if let Some(tile) = entry.tiles.get(&(col, row)) {
-                        if let Some(handle) = &tile.handle {
-                            painter.image(
-                                handle.id(),
-                                tile_rect,
-                                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                                Color32::WHITE,
-                            );
+                        if tile.scale == raster_scale
+                            && tile.generation == self.generation
+                        {
+                            if let Some(handle) = &tile.handle {
+                                painter.image(
+                                    handle.id(),
+                                    tile_rect,
+                                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                    Color32::WHITE,
+                                );
+                                drawn += 1;
+                            }
                         }
                     }
                 }
             }
+            crate::logger::selection_log_throttled(
+                500,
+                format_args!(
+                    "draw_tiles page={page} grid={cols}x{rows} cached={} drawn={drawn} gen={}/{} scale={scale:.3} raster_scale={raster_scale:.3} rect={rect:?}",
+                    entry.tiles.len(),
+                    entry.generation,
+                    self.generation
+                ),
+            );
         } else if let Some(handle) = &entry.handle {
             painter.image(
                 handle.id(),
@@ -1392,6 +1832,9 @@ struct TileTexture {
 
 struct PageEntry {
     handle: Option<TextureHandle>,
+    /// Raster scale of `handle`; a stand-in from a much smaller zoom must be
+    /// re-rendered when zooming back in, otherwise the page stays blurry.
+    handle_scale: f32,
     pending: Option<PendingWhole>,
     tiles: HashMap<(u32, u32), TileTexture>,
     tiled: bool,
@@ -1404,6 +1847,7 @@ impl Default for PageEntry {
     fn default() -> Self {
         Self {
             handle: None,
+            handle_scale: 0.0,
             pending: None,
             tiles: HashMap::new(),
             tiled: false,
@@ -1424,10 +1868,10 @@ struct PageTextureCache {
 impl PageTextureCache {
     fn store_extracted_image(&mut self, ctx: &Context, raster: &arc_pdfium::Raster) {
         let image = crate::navigation::raster_image(raster);
-        let texture = ctx.load_texture(
+        let texture = load_bounded_texture(
+            ctx,
             format!("extracted-image-{}", self.extracted_images.len()),
             image,
-            TextureOptions::LINEAR,
         );
         self.extracted_images.push(texture);
         if self.extracted_images.len() > 12 {
@@ -1435,7 +1879,7 @@ impl PageTextureCache {
         }
     }
 
-    fn invalidate_generation(&mut self, generation: u64) {
+    fn invalidate_generation(&mut self, _generation: u64) {
         for entry in self.pages.values_mut() {
             if let Some(pending) = entry.pending.take() {
                 pending.guard.set(false);
@@ -1445,7 +1889,6 @@ impl PageTextureCache {
                     pending.guard.set(false);
                 }
             }
-            entry.generation = generation;
         }
     }
 
@@ -1455,6 +1898,9 @@ impl PageTextureCache {
         actor: &PdfiumActor,
         page: usize,
         page_size: Vec2,
+        page_rect: Rect,
+        clip: Rect,
+        layout_scale: f32,
         scale: f32,
         generation: u64,
         content_generation: u64,
@@ -1473,13 +1919,28 @@ impl PageTextureCache {
                     pending.guard.set(false);
                 }
             }
+            // Tiles are keyed by scale/generation; stale handles drawn at the
+            // new layout scale are misaligned. Drop them and show the whole-page
+            // base picture until visible-area tiles are re-rendered.
+            entry.tiles.clear();
             entry.scale = scale;
             entry.generation = generation;
             entry.tiled = tiled;
         }
 
         if tiled {
-            self.ensure_tiles(ctx, actor, page, page_size, scale, generation, content_generation);
+            self.ensure_tiles(
+                ctx,
+                actor,
+                page,
+                page_size,
+                page_rect,
+                clip,
+                layout_scale,
+                scale,
+                generation,
+                content_generation,
+            );
         } else {
             self.ensure_whole(ctx, actor, page, scale, generation, content_generation);
         }
@@ -1495,7 +1956,7 @@ impl PageTextureCache {
         content_generation: u64,
     ) {
         let entry = self.pages.get_mut(&page).expect("page entry");
-        if entry.handle.is_some() {
+        if entry.handle.is_some() && (entry.handle_scale - scale).abs() <= 0.005 {
             return;
         }
         if entry.pending.is_none() {
@@ -1525,11 +1986,12 @@ impl PageTextureCache {
                     scale
                 );
                 let image = raster_to_color_image(&raster);
-                entry.handle = Some(ctx.load_texture(
+                entry.handle = Some(load_bounded_texture(
+                    ctx,
                     format!("arc-pdf-page-{page}-{generation}"),
                     image,
-                    TextureOptions::LINEAR,
                 ));
+                entry.handle_scale = scale;
             }
             Ok(Some(Err(error))) => {
                 log::error!("page render failed: page={} error={error}", page);
@@ -1546,13 +2008,29 @@ impl PageTextureCache {
         actor: &PdfiumActor,
         page: usize,
         page_size: Vec2,
+        page_rect: Rect,
+        clip: Rect,
+        layout_scale: f32,
         scale: f32,
         generation: u64,
         content_generation: u64,
     ) {
         let (cols, rows) = tile_grid(page_size, scale);
+        // Only request tiles intersecting the viewport (plus one tile of prefetch).
+        // Requesting the full grid floods the worker queue at high zoom and lets
+        // the bounded tile cache evict the tiles actually on screen.
+        let prefetch = (TILE_PX / scale.max(f32::EPSILON)) * layout_scale;
+        let clip = Rect::from_min_max(
+            Pos2::new(clip.min.x - prefetch, clip.min.y - prefetch),
+            Pos2::new(clip.max.x + prefetch, clip.max.y + prefetch),
+        );
         for row in 0..rows {
             for col in 0..cols {
+                let screen_rect =
+                    page_rect_for_tile(page_rect, page_size, layout_scale, scale, col, row);
+                if !screen_rect.intersects(clip) {
+                    continue;
+                }
                 let key = (col, row);
                 let entry = self.pages.get_mut(&page).expect("page entry");
                 let tile = entry.tiles.entry(key).or_insert_with(|| TileTexture {
@@ -1597,10 +2075,10 @@ impl PageTextureCache {
                             raster.height
                         );
                         let image = raster_to_color_image(&raster);
-                        tile.handle = Some(ctx.load_texture(
+                        tile.handle = Some(load_bounded_texture(
+                            ctx,
                             format!("arc-pdf-tile-{page}-{col}-{row}-{generation}"),
                             image,
-                            TextureOptions::LINEAR,
                         ));
                     }
                     Ok(Some(Ok(None))) => {}
@@ -1615,7 +2093,7 @@ impl PageTextureCache {
         }
     }
 
-    fn prune(&mut self, visible: &HashSet<usize>, generation: u64) {
+    fn prune(&mut self, visible: &HashSet<usize>, _generation: u64) {
         let keep: HashSet<usize> = visible
             .iter()
             .flat_map(|page| [page.saturating_sub(1), *page, page.saturating_add(1)])
@@ -1655,11 +2133,6 @@ impl PageTextureCache {
                 entry.tiles.remove(&key);
             }
         }
-        for entry in self.pages.values_mut() {
-            if entry.generation != generation {
-                entry.generation = generation;
-            }
-        }
     }
 }
 
@@ -1680,7 +2153,7 @@ fn tile_page_rect(page_size: Vec2, raster_scale: f32, col: u32, row: u32) -> arc
     let y0 = row as f32 * tile_pt;
     let x1 = (x0 + tile_pt).min(page_size.x);
     let y1 = (y0 + tile_pt).min(page_size.y);
-    arc_pdf_model::Rect::new(x0, y0, x1, y1)
+    arc_pdf_model::Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
 }
 
 fn page_rect_for_tile(
@@ -1733,6 +2206,18 @@ fn page_to_view(point: arc_pdf_model::Vec2, page_rect: Rect, page_size: Vec2, sc
     Pos2::new(
         page_rect.min.x + point.x * scale,
         page_rect.min.y + (page_size.y - point.y) * scale,
+    )
+}
+
+/// Map a top-left-origin page rect (e.g. `TextSelection.rects`) into screen
+/// space without flipping Y.
+fn page_view_rect(rect: arc_pdf_model::Rect, page_rect: Rect, scale: f32) -> Rect {
+    Rect::from_min_size(
+        Pos2::new(
+            page_rect.min.x + rect.origin.x * scale,
+            page_rect.min.y + rect.origin.y * scale,
+        ),
+        Vec2::new(rect.size.width * scale, rect.size.height * scale),
     )
 }
 
@@ -1803,6 +2288,74 @@ fn raster_to_color_image(raster: &Raster) -> ColorImage {
     ColorImage::new([raster.width, raster.height], pixels)
 }
 
+/// Load a texture while enforcing wgpu's `max_texture_dimension_2d`.
+/// egui-wgpu forwards `ColorImage` dimensions verbatim to `Device::create_texture`,
+/// where an oversized image is a fatal validation error by default.
+pub(crate) fn load_bounded_texture(
+    ctx: &Context,
+    name: impl Into<String>,
+    image: ColorImage,
+) -> TextureHandle {
+    let name = name.into();
+    let image = bound_color_image(&name, image);
+    ctx.load_texture(name, image, TextureOptions::LINEAR)
+}
+
+fn bound_color_image(name: &str, image: ColorImage) -> ColorImage {
+    let [w, h] = image.resolution();
+    if w <= MAX_TEXTURE_DIM && h <= MAX_TEXTURE_DIM {
+        return image;
+    }
+    let scale = MAX_TEXTURE_DIM as f32 / w.max(h) as f32;
+    let new_w = ((w as f32 * scale).floor() as usize).max(1);
+    let new_h = ((h as f32 * scale).floor() as usize).max(1);
+    log::error!(
+        "texture {name} exceeds wgpu limit ({w}x{h} > {MAX_TEXTURE_DIM}); downscaling to {new_w}x{new_h}"
+    );
+    downscale_color_image(image, new_w, new_h)
+}
+
+fn downscale_color_image(image: ColorImage, width: usize, height: usize) -> ColorImage {
+    let [sw, sh] = image.resolution();
+    let pixels = image.pixels();
+    let x_scale = sw as f64 / width as f64;
+    let y_scale = sh as f64 / height as f64;
+    let mut out = Vec::with_capacity(width * height);
+    for y in 0..height {
+        let y0 = (y as f64 * y_scale).floor() as usize;
+        let y1 = (((y + 1) as f64 * y_scale).ceil() as usize)
+            .min(sh)
+            .max(y0 + 1);
+        for x in 0..width {
+            let x0 = (x as f64 * x_scale).floor() as usize;
+            let x1 = (((x + 1) as f64 * x_scale).ceil() as usize)
+                .min(sw)
+                .max(x0 + 1);
+            let mut r = 0u64;
+            let mut g = 0u64;
+            let mut b = 0u64;
+            let mut a = 0u64;
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let p = pixels[sy * sw + sx];
+                    r += p.r() as u64;
+                    g += p.g() as u64;
+                    b += p.b() as u64;
+                    a += p.a() as u64;
+                }
+            }
+            let count = ((x1 - x0) * (y1 - y0)) as u64;
+            out.push(Color32::from_rgba_unmultiplied(
+                (r / count) as u8,
+                (g / count) as u8,
+                (b / count) as u8,
+                (a / count) as u8,
+            ));
+        }
+    }
+    ColorImage::new([width, height], out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1811,6 +2364,24 @@ mod tests {
     fn large_pages_use_tiles() {
         assert!(!needs_tiles(Vec2::new(600.0, 800.0), 2.0));
         assert!(needs_tiles(Vec2::new(600.0, 800.0), 20.0));
+        // Exactly at the wgpu 8192 limit, ceil() rounding can push a raster
+        // over the limit, so tiling must already kick in.
+        assert!(needs_tiles(Vec2::new(512.0, 512.0), 16.0));
+        assert!(needs_tiles(Vec2::new(576.0, 792.0), 16.0));
+    }
+
+    #[test]
+    fn oversized_textures_are_bounded() {
+        let huge = ColorImage::new([9000, 4], vec![Color32::WHITE; 9000 * 4]);
+        let bounded = bound_color_image("test", huge);
+        let [w, h] = bounded.resolution();
+        assert!(w <= MAX_TEXTURE_DIM && h <= MAX_TEXTURE_DIM);
+        assert_eq!(w, MAX_TEXTURE_DIM);
+        assert_eq!(bounded.pixels().len(), w * h);
+
+        let small = ColorImage::new([64, 32], vec![Color32::RED; 64 * 32]);
+        let unchanged = bound_color_image("small", small);
+        assert_eq!(unchanged.resolution(), [64, 32]);
     }
 
     #[test]
@@ -1818,6 +2389,48 @@ mod tests {
         let (cols, rows) = tile_grid(Vec2::new(2000.0, 3000.0), 1.0);
         assert_eq!(cols, 2);
         assert_eq!(rows, 3);
+    }
+
+    #[test]
+    fn tile_page_rect_uses_extent_not_corner() {
+        let page_size = Vec2::new(612.0, 792.0);
+        let raster_scale = 16.0;
+        let (cols, rows) = tile_grid(page_size, raster_scale);
+        assert_eq!((cols, rows), (10, 13));
+        for row in 0..rows {
+            for col in 0..cols {
+                let rect = tile_page_rect(page_size, raster_scale, col, row);
+                assert!(rect.size.width * raster_scale <= TILE_PX + 1.0);
+                assert!(rect.size.height * raster_scale <= TILE_PX + 1.0);
+                assert!(rect.origin.x + rect.size.width <= page_size.x + 1e-4);
+                assert!(rect.origin.y + rect.size.height <= page_size.y + 1e-4);
+            }
+        }
+        let first = tile_page_rect(page_size, raster_scale, 0, 0);
+        assert!((first.size.width * raster_scale - TILE_PX).abs() < 1e-3);
+        let last = tile_page_rect(page_size, raster_scale, cols - 1, rows - 1);
+        assert!(last.size.width > 0.0 && last.size.height > 0.0);
+    }
+
+    #[test]
+    fn selection_rect_maps_top_left_to_screen_without_flipping_y() {
+        let page_rect = Rect::from_min_size(Pos2::new(24.0, 10.0), Vec2::new(600.0, 800.0));
+        let scale = 2.0;
+        // TextSelection.rects are top-left page coordinates (36.55, 35.16).
+        let selection = arc_pdf_model::Rect::new(36.55, 35.16, 148.5, 6.97);
+        let screen = page_view_rect(selection, page_rect, scale);
+        assert!((screen.min.x - (24.0 + 36.55 * 2.0)).abs() < 1e-3);
+        assert!((screen.min.y - (10.0 + 35.16 * 2.0)).abs() < 1e-3);
+        assert!((screen.max.x - screen.min.x - 148.5 * 2.0).abs() < 1e-3);
+        assert!((screen.max.y - screen.min.y - 6.97 * 2.0).abs() < 1e-3);
+        // Search hits use bottom-left PDF coordinates and still flip via page_to_view.
+        let flipped = page_to_view(
+            arc_pdf_model::Vec2::new(36.55, 35.16),
+            page_rect,
+            Vec2::new(300.0, 400.0),
+            scale,
+        );
+        assert!((flipped.y - (10.0 + (400.0 - 35.16) * 2.0)).abs() < 1e-3);
     }
 
     #[test]
@@ -1836,5 +2449,114 @@ mod tests {
         assert_eq!(image.resolution(), [2, 2]);
         assert_eq!(image.pixels()[0], Color32::RED);
         assert_eq!(image.pixels()[2], Color32::BLUE);
+    }
+
+    /// Regression test for the egui selection migration: `press_origin` is
+    /// cleared on release, so the anchor must be captured while the button is
+    /// down rather than in `drag_stopped()`.
+    #[test]
+    fn drag_selects_text_through_egui_pointer_flow() {
+        use egui::{Event, PointerButton, RawInput};
+
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/smoke.pdf");
+        let actor = PdfiumActor::spawn_thread();
+        let info = futures::executor::block_on(actor.open(&fixture))
+            .expect("actor open")
+            .expect("document info");
+        let mut reader = ReaderState::new(info, &actor, TextureFormat::Rgba8Unorm);
+        let ctx = Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 900.0));
+        let path = fixture.as_path();
+
+        fn frame(
+            reader: &mut ReaderState,
+            actor: &PdfiumActor,
+            ctx: &Context,
+            path: &std::path::Path,
+            screen: Rect,
+            events: Vec<Event>,
+        ) {
+            let mut input = RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            input.events = events;
+            let mut output = ctx.run_ui(input, |ui| {
+                reader.draw(ui, actor, path);
+            });
+            output.textures_delta.clear();
+        }
+
+        frame(&mut reader, &actor, &ctx, path, screen, Vec::new());
+        let initial = futures::executor::block_on(actor.select_text(PageId(0), 0, 5, 1, false))
+            .expect("select_text")
+            .expect("selection snapshot")
+            .expect("non-empty selection");
+        let quad = *initial.rects.first().expect("first line box");
+        let (_, page_rect) = *reader
+            .visible_page_rects
+            .iter()
+            .find(|(page, _)| *page == 0)
+            .expect("page 0 visible");
+        let page_size = reader.info.page_sizes[0];
+        let scale = page_rect.width() / page_size.width.max(1.0);
+        let to_screen = |x: f32, y: f32| {
+            Pos2::new(
+                page_rect.min.x + x * scale,
+                page_rect.min.y + y * scale,
+            )
+        };
+        let press = to_screen(
+            quad.origin.x + 2.0,
+            quad.origin.y + quad.size.height * 0.5,
+        );
+        let release = to_screen(
+            quad.origin.x + quad.size.width - 2.0,
+            quad.origin.y + quad.size.height * 0.5,
+        );
+
+        let press_event = |pos: Pos2, pressed: bool| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(
+            &mut reader,
+            &actor,
+            &ctx,
+            path,
+            screen,
+            vec![Event::PointerMoved(press), press_event(press, true)],
+        );
+        frame(
+            &mut reader,
+            &actor,
+            &ctx,
+            path,
+            screen,
+            vec![Event::PointerMoved(release)],
+        );
+        frame(
+            &mut reader,
+            &actor,
+            &ctx,
+            path,
+            screen,
+            vec![press_event(release, false)],
+        );
+        for _ in 0..40 {
+            if reader.selected_text().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            frame(&mut reader, &actor, &ctx, path, screen, Vec::new());
+        }
+        assert!(
+            reader.selected_text().is_some_and(|text| !text.is_empty()),
+            "drag should produce a non-empty text selection"
+        );
+        assert!(reader.selection.committed, "selection should be committed");
     }
 }

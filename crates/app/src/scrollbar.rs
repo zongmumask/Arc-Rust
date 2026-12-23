@@ -1,4 +1,4 @@
-//! Vertical scroll area with a scrollbar matching the old GPUI
+//! Scroll area (vertical or both axes) with scrollbars matching the old GPUI
 //! `crates/shell/src/scrollbar.rs` (shadcn `bg-border` thumb, Radix `type="hover"`).
 //!
 //! A trackless rounded 7pt thumb, 1pt in from the right edge, 10pt hit zone,
@@ -136,6 +136,8 @@ pub struct ArcScrollArea {
     salt: IdSalt,
     auto_shrink: Option<Vec2b>,
     offset_y: Option<f32>,
+    offset_x: Option<f32>,
+    both: bool,
 }
 
 impl ArcScrollArea {
@@ -144,6 +146,15 @@ impl ArcScrollArea {
             salt: IdSalt::new("arc_scroll_area"),
             auto_shrink: None,
             offset_y: None,
+            offset_x: None,
+            both: false,
+        }
+    }
+
+    pub fn both() -> Self {
+        Self {
+            both: true,
+            ..Self::vertical()
         }
     }
 
@@ -162,6 +173,11 @@ impl ArcScrollArea {
         self
     }
 
+    pub fn horizontal_scroll_offset(mut self, offset: f32) -> Self {
+        self.offset_x = Some(offset);
+        self
+    }
+
     pub fn show<R>(self, ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
         self.show_output(ui, add_contents).inner
     }
@@ -172,32 +188,65 @@ impl ArcScrollArea {
         add_contents: impl FnOnce(&mut Ui) -> R,
     ) -> egui::containers::scroll_area::ScrollAreaOutput<R> {
         let bar_id = ui.make_persistent_id(self.salt).with("arc_scrollbar");
+        let bar_id_h = bar_id.with("horizontal");
         let mut state = ui
             .ctx()
             .data_mut(|d| d.get_temp::<ArcScrollBarState>(bar_id))
             .unwrap_or_default();
+        let mut state_h = ui
+            .ctx()
+            .data_mut(|d| d.get_temp::<ArcScrollBarState>(bar_id_h))
+            .unwrap_or_default();
         let outer_rect = ui.available_rect_before_wrap();
         let clip_rect = ui.clip_rect();
 
-        let mut area = egui::ScrollArea::vertical()
-            .id_salt(self.salt)
-            .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
-            .vertical_scroll_offset(self.offset_y.unwrap_or(state.desired_offset));
+        let mut area = if self.both {
+            egui::ScrollArea::both()
+        } else {
+            egui::ScrollArea::vertical()
+        }
+        .id_salt(self.salt)
+        .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
+        .vertical_scroll_offset(self.offset_y.unwrap_or(state.desired_offset));
+        if self.both {
+            area = area.horizontal_scroll_offset(self.offset_x.unwrap_or(state_h.desired_offset));
+        }
         if let Some(auto_shrink) = self.auto_shrink {
             area = area.auto_shrink(auto_shrink);
         }
         let output = area.show(ui, add_contents);
 
         let rect = outer_rect.intersect(clip_rect);
-        let view = rect.height();
-        let content = output.content_size.y;
-        let max_offset = (content - view).max(0.0);
-        if content <= view + 1.0 || view <= 0.0 {
+        if output.content_size.y > rect.height() + 1.0 && rect.height() > 0.0 {
+            paint_vertical_bar(ui, bar_id, rect, &output, &mut state);
+        } else {
             state.grab = None;
             state.desired_offset = output.state.clamped_offset().y;
             store(ui, bar_id, state);
-            return output;
         }
+        if self.both {
+            if output.content_size.x > rect.width() + 1.0 && rect.width() > 0.0 {
+                paint_horizontal_bar(ui, bar_id_h, rect, &output, &mut state_h);
+            } else {
+                state_h.grab = None;
+                state_h.desired_offset = output.state.clamped_offset().x;
+                store(ui, bar_id_h, state_h);
+            }
+        }
+        output
+    }
+}
+
+fn paint_vertical_bar<R>(
+    ui: &Ui,
+    bar_id: Id,
+    rect: Rect,
+    output: &egui::containers::scroll_area::ScrollAreaOutput<R>,
+    state: &mut ArcScrollBarState,
+) {
+    let view = rect.height();
+    let content = output.content_size.y;
+    let max_offset = (content - view).max(0.0);
 
         let track = (view - 2.0 * PAD).max(1.0);
         let thumb_h = match state.grab {
@@ -285,9 +334,105 @@ impl ArcScrollArea {
                 thumb_tone(state.tone, state.alpha, ui.visuals().dark_mode),
             );
         }
-        store(ui, bar_id, state);
-        output
+    store(ui, bar_id, *state);
+}
+
+fn paint_horizontal_bar<R>(
+    ui: &Ui,
+    bar_id: Id,
+    rect: Rect,
+    output: &egui::containers::scroll_area::ScrollAreaOutput<R>,
+    state: &mut ArcScrollBarState,
+) {
+    let view = rect.width();
+    let content = output.content_size.x;
+    let max_offset = (content - view).max(0.0);
+    let track = (view - 2.0 * PAD).max(1.0);
+    let thumb_w = match state.grab {
+        Some((_, w)) => w,
+        None => (track * (view / content.max(1.0))).max(MIN_THUMB).min(track),
+    };
+    let zone = Rect::from_min_size(
+        pos2(rect.left(), rect.bottom() - BAR_W),
+        Vec2::new(view, BAR_W),
+    );
+    let response = ui.interact(zone, bar_id.with("hit"), Sense::DRAG);
+    let pointer = ui.input(|i| i.pointer.latest_pos());
+    let over = pointer.is_some_and(|p| rect.contains(p));
+    let initial_offset = output.state.clamped_offset().x.clamp(0.0, max_offset);
+    let initial_left = thumb_left(rect, track, thumb_w, initial_offset, max_offset);
+    let on_thumb = response.hovered()
+        && pointer.is_some_and(|p| p.x >= initial_left && p.x <= initial_left + thumb_w);
+
+    if response.drag_started() {
+        let pos = response
+            .interact_pointer_pos()
+            .or_else(|| ui.input(|i| i.pointer.press_origin()));
+        if let Some(pos) = pos {
+            let on = pos.x >= initial_left && pos.x <= initial_left + thumb_w;
+            let dx = if on { pos.x - initial_left } else { thumb_w / 2.0 };
+            if !on {
+                let travel = (view - 2.0 * PAD - thumb_w).max(1.0);
+                let f = ((pos.x - dx - rect.left() - PAD) / travel).clamp(0.0, 1.0);
+                state.desired_offset = max_offset * f;
+            }
+            state.grab = Some((dx, thumb_w));
+        }
     }
+
+    let held = state.grab.is_some();
+    if let Some((dx, w)) = state.grab {
+        if ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary)) {
+            if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                let travel = (view - 2.0 * PAD - w).max(1.0);
+                let f = ((pos.x - dx - rect.left() - PAD) / travel).clamp(0.0, 1.0);
+                state.desired_offset = max_offset * f;
+            }
+        } else {
+            state.grab = None;
+        }
+    }
+
+    let current_offset = if state.grab.is_some() {
+        state.desired_offset
+    } else {
+        state.desired_offset = output.state.clamped_offset().x;
+        output.state.clamped_offset().x
+    };
+    let left = thumb_left(rect, track, thumb_w, current_offset, max_offset);
+
+    let active = on_thumb || held;
+    let now = Instant::now();
+    let wait_fade = state.step_fade(active, current_offset, now);
+    let tone_target = if held {
+        HELD
+    } else if on_thumb {
+        HOVER
+    } else {
+        0.0
+    };
+    let wait_tone = state.step_tone(tone_target, now);
+    if let Some(wait) = wait_fade.into_iter().chain(wait_tone).min() {
+        ui.ctx().request_repaint_after(wait);
+    }
+    if over != state.over || on_thumb != state.on_thumb {
+        ui.ctx().request_repaint();
+    }
+    state.over = over;
+    state.on_thumb = on_thumb;
+
+    if state.alpha > 0.0 {
+        let thumb = Rect::from_min_size(
+            pos2(left, rect.bottom() - PAD - THUMB_W),
+            Vec2::new(thumb_w, THUMB_W),
+        );
+        ui.painter().rect_filled(
+            thumb,
+            THUMB_W / 2.0,
+            thumb_tone(state.tone, state.alpha, ui.visuals().dark_mode),
+        );
+    }
+    store(ui, bar_id, *state);
 }
 
 fn thumb_top(rect: Rect, track: f32, thumb_h: f32, offset: f32, max_offset: f32) -> f32 {
@@ -297,6 +442,15 @@ fn thumb_top(rect: Rect, track: f32, thumb_h: f32, offset: f32, max_offset: f32)
         0.0
     };
     rect.top() + PAD + (track - thumb_h) * ratio
+}
+
+fn thumb_left(rect: Rect, track: f32, thumb_w: f32, offset: f32, max_offset: f32) -> f32 {
+    let ratio = if max_offset > 0.0 {
+        (offset / max_offset).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    rect.left() + PAD + (track - thumb_w) * ratio
 }
 
 fn store(ui: &Ui, id: Id, state: ArcScrollBarState) {

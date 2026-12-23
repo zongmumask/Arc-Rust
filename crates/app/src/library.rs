@@ -231,7 +231,7 @@ impl LibraryState {
         #[cfg(not(target_os = "macos"))]
         ui.painter()
             .rect_filled(root, 0.0, ui.visuals().panel_fill);
-        let sidebar_width = split.width();
+        let sidebar_width = split.animated_width(&ctx);
         let titlebar_rect = Rect::from_min_size(
             root.min,
             Vec2::new(root.width(), TITLEBAR_HEIGHT),
@@ -265,7 +265,14 @@ impl LibraryState {
         ui.advance_cursor_after_rect(titlebar_rect);
 
         let drag_start_x = root.min.x
-            + if split.open { sidebar_width } else { TRAFFIC_LIGHTS_WIDTH };
+            + if split.open {
+                sidebar_width
+            } else {
+                // The collapsed sidebar toggle sits at TRAFFIC_LIGHTS_WIDTH;
+                // keep it outside the titlebar drag/zoom gesture, including
+                // while the sidebar is still animating closed.
+                sidebar_width.max(TRAFFIC_LIGHTS_WIDTH + TOOLBAR_ICON_SIZE + 8.0)
+            };
         let titlebar_drag_rect = Rect::from_min_max(
             Pos2::new(drag_start_x, titlebar_rect.min.y),
             Pos2::new((root.max.x - 420.0).max(drag_start_x + 40.0), titlebar_rect.max.y),
@@ -281,7 +288,7 @@ impl LibraryState {
             // No default item spacing between the sidebar and browser: that gap
             // was rendering as a second divider next to the glass edge.
             ui.spacing_mut().item_spacing.x = 0.0;
-            if split.open {
+            if sidebar_width > 0.5 {
                 ui.allocate_ui_with_layout(
                     Vec2::new(sidebar_width, ui.available_height()),
                     egui::Layout::top_down(egui::Align::LEFT),
@@ -313,7 +320,7 @@ impl LibraryState {
             );
         }
 
-        if split.open {
+        if split.open && sidebar_width > 120.0 {
             let button_rect = Rect::from_min_max(
                 Pos2::new(root.min.x + SIDEBAR_BG_INSET, root.max.y - 38.0),
                 Pos2::new(root.min.x + sidebar_width - SIDEBAR_BG_INSET, root.max.y - 8.0),
@@ -467,7 +474,8 @@ impl LibraryState {
 
         ui.horizontal(|ui| {
             // Reserve the native traffic-light zone (close/min/zoom, x ≈ 18..78).
-            ui.add_space((split.width() - 36.0).max(TRAFFIC_LIGHTS_WIDTH));
+            // Track the animated sidebar edge so the toggle rides the boundary.
+            ui.add_space((split.animated_width(ui.ctx()) - 36.0).max(TRAFFIC_LIGHTS_WIDTH));
             let toggle_hint = if split.open {
                 "Hide Sidebar (⌘⌥B)"
             } else {
@@ -940,10 +948,10 @@ impl LibraryState {
                 [image.width as usize, image.height as usize],
                 &image.rgba,
             );
-            let handle = ctx.load_texture(
+            let handle = crate::canvas::load_bounded_texture(
+                ctx,
                 format!("library-thumb-{:?}", key),
                 color,
-                TextureOptions::LINEAR,
             );
             if self.thumbnails.len() > 200 {
                 self.thumbnails.clear();
@@ -1104,6 +1112,92 @@ mod tests {
             assert!(buttons_left_of_search >= 6, "buttons left of search at width {width}");
             output.textures_delta.clear();
         }
+    }
+
+    #[test]
+    fn titlebar_icons_define_shared_top_inset() {
+        let ctx = Context::default();
+        let mut state = LibraryState::default();
+        let _ = state.icons.get_or_insert_with(|| IconSet::new(&ctx));
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(1200.0, TITLEBAR_HEIGHT),
+            )),
+            ..Default::default()
+        };
+        let mut split = SplitState::default();
+        let mut output = ctx.run_ui(raw, |ui| {
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, TITLEBAR_HEIGHT)))
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                |ui| state.titlebar_ui(ui, &mut split),
+            );
+        });
+        let icon_rects: Vec<Rect> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(r)
+                    if r.rect.size() == Vec2::splat(TOOLBAR_ICON_SIZE)
+                        && r.fill != egui::Color32::TRANSPARENT =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            icon_rects.len() >= 4,
+            "expected library toolbar icons, got {}",
+            icon_rects.len()
+        );
+        for rect in icon_rects {
+            assert!(
+                (rect.min.y - crate::theme::TOOLBAR_ICON_TOP_INSET).abs() < 0.01,
+                "library icon not at shared inset: {rect:?}"
+            );
+        }
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn collapsed_sidebar_button_reopens_sidebar() {
+        let ctx = Context::default();
+        let mut state = LibraryState::default();
+        let _ = state.icons.get_or_insert_with(|| IconSet::new(&ctx));
+        let mut split = SplitState::default();
+        split.open = false;
+        split.width = 316.0;
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 780.0))),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(raw.clone(), |ui| {
+            let _ = state.ui(ui, &mut split, false);
+        });
+        output.textures_delta.clear();
+        let pos = Pos2::new(TRAFFIC_LIGHTS_WIDTH + TOOLBAR_ICON_SIZE * 0.5, 22.0);
+        let mut click = raw;
+        click.events.push(egui::Event::PointerMoved(pos));
+        click.events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        });
+        click.events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        });
+        let mut output = ctx.run_ui(click, |ui| {
+            let _ = state.ui(ui, &mut split, false);
+        });
+        output.textures_delta.clear();
+        assert!(split.open, "collapsed sidebar button should reopen sidebar");
     }
 
     #[test]

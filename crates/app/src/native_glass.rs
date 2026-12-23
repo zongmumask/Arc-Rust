@@ -80,7 +80,7 @@ mod macos {
                     return;
                 }
                 let base: NSRect = msg_send![egui_view, frame];
-                let shown_width = if width > 0.0 { width as f64 + UNDERLAP } else { 0.0 };
+                let shown_width = if width > 0.5 { width as f64 + UNDERLAP } else { 0.0 };
                 let x = match self.edge {
                     GlassEdge::Left => base.origin.x,
                     GlassEdge::Right => base.origin.x + base.size.width - shown_width,
@@ -92,7 +92,7 @@ mod macos {
                     height: base.size.height,
                 };
 
-                if self.slot.is_none() && width > 0.0 {
+                if self.slot.is_none() && width > 0.5 {
                     let cls = objc2::class!(NSGlassEffectView);
                     let allocated: *mut AnyObject = msg_send![cls, alloc];
                     let rect = NSRect::new(
@@ -134,7 +134,7 @@ mod macos {
                     let _: () = msg_send![glass.view, setAppearance:appearance];
                     glass.dark = Some(dark);
                 }
-                let hidden = width <= 0.0;
+                let hidden = width <= 0.5;
                 if hidden != glass.hidden {
                     let _: () = msg_send![glass.view, setHidden:hidden];
                     glass.hidden = hidden;

@@ -324,17 +324,29 @@ struct BatchCallback {
     rect: Rect,
     batch: PaintBatch,
     target_format: TextureFormat,
+    tag: &'static str,
 }
 
 impl BatchCallback {
-    fn new(id: u64, rect: Rect, batch: PaintBatch, target_format: TextureFormat) -> Self {
+    fn new(
+        id: u64,
+        rect: Rect,
+        batch: PaintBatch,
+        target_format: TextureFormat,
+        tag: &'static str,
+    ) -> Self {
         Self {
             id,
             rect,
             batch,
             target_format,
+            tag,
         }
     }
+}
+
+fn log_viewport_throttled(args: std::fmt::Arguments<'_>) {
+    crate::logger::selection_log_throttled(250, args);
 }
 
 impl CallbackTrait for BatchCallback {
@@ -350,6 +362,14 @@ impl CallbackTrait for BatchCallback {
             screen_descriptor.size_in_pixels[0] as f32 / screen_descriptor.pixels_per_point,
             screen_descriptor.size_in_pixels[1] as f32 / screen_descriptor.pixels_per_point,
         );
+        log_viewport_throttled(format_args!(
+            "prepare tag={} id={} rect={:?} screen_size_points={:?} ppp={}",
+            self.tag,
+            self.id,
+            self.rect,
+            screen_size_points,
+            screen_descriptor.pixels_per_point
+        ));
         if screen_size_points.x <= 0.0 || screen_size_points.y <= 0.0 {
             return Vec::new();
         }
@@ -375,10 +395,33 @@ impl CallbackTrait for BatchCallback {
 
     fn paint(
         &self,
-        _info: PaintCallbackInfo,
+        info: PaintCallbackInfo,
         render_pass: &mut wgpu::RenderPass<'static>,
         callback_resources: &CallbackResources,
     ) {
+        // `BatchCallback::prepare` emits vertices in full-screen NDC, but
+        // egui_wgpu sets the render-pass viewport to `info.viewport` (the
+        // callback's `rect`, i.e. the page rect). Reset the viewport to the
+        // full screen so screen-point coordinates are not squeezed/shifted
+        // into the page rect; the scissor rect from `info.clip_rect` still
+        // clips the overlay to the page.
+        render_pass.set_viewport(
+            0.0,
+            0.0,
+            info.screen_size_px[0] as f32,
+            info.screen_size_px[1] as f32,
+            0.0,
+            1.0,
+        );
+        log_viewport_throttled(format_args!(
+            "paint tag={} id={} viewport={:?} clip={:?} screen_size_px={:?} ppp={}",
+            self.tag,
+            self.id,
+            info.viewport,
+            info.clip_rect,
+            info.screen_size_px,
+            info.pixels_per_point
+        ));
         let Some(resources) = callback_resources.get::<PaintResources>() else {
             return;
         };
@@ -415,11 +458,12 @@ pub fn paint_batch(
     rect: Rect,
     batch: PaintBatch,
     target_format: TextureFormat,
+    tag: &'static str,
 ) {
     if batch.is_empty() {
         return;
     }
-    let callback = BatchCallback::new(id.value(), rect, batch, target_format);
+    let callback = BatchCallback::new(id.value(), rect, batch, target_format, tag);
     ui.painter().add(Callback::new_paint_callback(rect, callback));
 }
 
@@ -553,5 +597,18 @@ mod tests {
         assert_eq!(blend.color.src_factor, wgpu::BlendFactor::Dst);
         assert_eq!(blend.color.dst_factor, wgpu::BlendFactor::Zero);
         assert_eq!(blend.color.operation, wgpu::BlendOperation::Add);
+    }
+
+    #[test]
+    fn ndc_vertices_require_full_screen_viewport() {
+        // `to_ndc` maps absolute screen points into [-1, 1] over the full
+        // screen; a page-sized viewport would squeeze and offset them.
+        let screen = Vec2::new(1280.0, 860.0);
+        let point = pos2(320.0, 220.0);
+        let ndc = to_ndc(point, screen);
+        let mapped_x = (ndc[0] + 1.0) * 0.5 * screen.x;
+        let mapped_y = (1.0 - ndc[1]) * 0.5 * screen.y;
+        assert!((mapped_x - point.x).abs() < 1e-3);
+        assert!((mapped_y - point.y).abs() < 1e-3);
     }
 }

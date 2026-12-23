@@ -52,6 +52,8 @@ pub(crate) struct SplitState {
     pub width: f32,
     #[serde(skip)]
     pub dragging: bool,
+    #[serde(skip)]
+    anim: window_chrome::SidebarAnimation,
 }
 
 impl Default for SplitState {
@@ -60,6 +62,7 @@ impl Default for SplitState {
             open: true,
             width: 220.0,
             dragging: false,
+            anim: Default::default(),
         }
     }
 }
@@ -71,6 +74,15 @@ impl SplitState {
         } else {
             0.0
         }
+    }
+
+    /// Rendered width, easing to/from zero when toggling the sidebar.
+    pub fn animated_width(&mut self, ctx: &egui::Context) -> f32 {
+        if self.dragging {
+            self.anim.snap(self.width());
+            return self.width();
+        }
+        self.anim.width(ctx, self.width())
     }
 }
 
@@ -1708,8 +1720,9 @@ impl App for ArcPdfApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         window_chrome::sync_traffic_lights(frame, ui.ctx());
         if self.view == View::Library || self.tabs.is_empty() {
+            let sidebar_width = self.split.animated_width(ui.ctx());
             self.sidebar_glass
-                .sync(self.split.width(), frame, ui.visuals().dark_mode);
+                .sync(sidebar_width, frame, ui.visuals().dark_mode);
             let was_dragging = self.split.dragging;
             if let Some(action) = self.library.ui(ui, &mut self.split, !self.tabs.is_empty()) {
                 self.handle_library_action(action);
@@ -1722,13 +1735,9 @@ impl App for ArcPdfApp {
         let root = ui.max_rect();
         let index = self.active_tab.expect("PDF branch requires an active tab");
         let sidebar_open = self.split.open;
-        let sidebar_width = self.split.width();
+        let sidebar_width = self.split.animated_width(ui.ctx());
         let inspector_open = self.tabs[index].inspector.is_open();
-        let inspector_width = if inspector_open {
-            self.tabs[index].inspector.width()
-        } else {
-            0.0
-        };
+        let inspector_width = self.tabs[index].inspector.animated_width(ui.ctx());
         self.sidebar_glass
             .sync(sidebar_width, frame, ui.visuals().dark_mode);
         self.inspector_glass
@@ -1769,7 +1778,7 @@ impl App for ArcPdfApp {
             self.tab_strip(ui, tab_bar_rect);
         }
 
-        if sidebar_open {
+        if sidebar_width > 0.5 {
             let sidebar_rect = Rect::from_min_size(
                 root.min,
                 Vec2::new(sidebar_width, root.height()),
@@ -1811,11 +1820,7 @@ impl App for ArcPdfApp {
             let icons = tab
                 .pdf_icons
                 .get_or_insert_with(|| PdfIcons::new(ui.ctx()));
-            let left_inset = if sidebar_open {
-                sidebar_width + 12.0
-            } else {
-                TRAFFIC_LIGHTS_WIDTH + 12.0
-            };
+            let left_inset = sidebar_width.max(TRAFFIC_LIGHTS_WIDTH) + 12.0;
             ui.scope_builder(
                 egui::UiBuilder::new()
                     .max_rect(window_titlebar_rect)
@@ -1825,7 +1830,7 @@ impl App for ArcPdfApp {
                         ui,
                         icons,
                         &tab.title,
-                        sidebar_open,
+                        sidebar_width > 0.5,
                         tab.work_mode,
                         left_inset,
                     )
@@ -1842,7 +1847,7 @@ impl App for ArcPdfApp {
         );
         ui.advance_cursor_after_rect(titlebar_rect);
 
-        if inspector_open {
+        if inspector_width > 0.5 {
             let inspector_rect = Rect::from_min_size(
                 Pos2::new(content_max.x, root.min.y),
                 Vec2::new(inspector_width, root.height()),

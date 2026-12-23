@@ -7,7 +7,7 @@ use egui::{Button, Context, Id, IdSalt, Image, Pos2, Rect, Response, TextureHand
 use std::collections::HashMap;
 
 use crate::icons::white_icon;
-use crate::theme::{accent_alpha, TOOLBAR_ICON_SIZE};
+use crate::theme::{accent_alpha, TOOLBAR_ICON_SIZE, TOOLBAR_ICON_TOP_INSET};
 
 const HOME_SVG: &[u8] = include_bytes!("../../../assets/svg/toolbar_home.svg");
 const SIDEBAR_SVG: &[u8] = include_bytes!("../../../assets/svg/toolbar_sidebar.svg");
@@ -166,7 +166,7 @@ pub fn toolbar(
 ) -> PdfToolbarOutput {
     let mut action = None;
     let toolbar_rect = ui.max_rect();
-    let center_y = toolbar_rect.center().y;
+    let center_y = toolbar_rect.min.y + TOOLBAR_ICON_TOP_INSET + TOOLBAR_ICON_SIZE * 0.5;
     let top = center_y - TOOLBAR_BUTTON_HEIGHT * 0.5;
     let content_start = toolbar_rect.min.x + left_inset;
 
@@ -205,8 +205,9 @@ pub fn toolbar(
         Vec2::new(group_width, TOOLBAR_BUTTON_HEIGHT),
     );
 
-    // Compact file title: never stretch to fill the gap before the mode group.
-    let title_start = home_rect.max.x + 12.0;
+    // Compact file title: sit close to Home and never stretch to fill the gap
+    // before the mode group.
+    let title_start = home_rect.max.x + 4.0;
     let title_width = TITLE_WIDTH.min((group_rect.min.x - 12.0 - title_start).max(120.0));
     let title_rect = Rect::from_min_size(
         Pos2::new(title_start, top),
@@ -228,20 +229,25 @@ pub fn toolbar(
                 .tint(ui.visuals().text_color())
         });
     let actual_title_rect = ui
-        .allocate_ui_with_layout(
-            title_rect.size(),
-            egui::Layout::left_to_right(egui::Align::Center),
+        .scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(title_rect)
+                .layout(
+                    egui::Layout::left_to_right(egui::Align::Center)
+                        .with_main_align(egui::Align::LEFT),
+                ),
             |ui| {
+                let title_height = Vec2::new(0.0, TOOLBAR_BUTTON_HEIGHT);
                 let title_button = if let Some(chevron) = chevron {
                     Button::new((title.to_owned(), chevron))
                         .frame(false)
                         .truncate()
-                        .min_size(Vec2::new(title_width, TOOLBAR_BUTTON_HEIGHT))
+                        .min_size(title_height)
                 } else {
                     Button::new(title.to_owned())
                         .frame(false)
                         .truncate()
-                        .min_size(Vec2::new(title_width, TOOLBAR_BUTTON_HEIGHT))
+                        .min_size(title_height)
                 };
                 let menu = egui::menu::MenuButton::from_button(title_button);
                 let response = menu
@@ -260,10 +266,10 @@ pub fn toolbar(
                 if response.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
+                response.rect
             },
         )
-        .response
-        .rect;
+        .inner;
 
     let modes = [
         (Icon::Markup, WorkMode::Markup, "Comment"),
@@ -338,6 +344,135 @@ impl DisabledMenuItem for Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icons_share_library_top_inset() {
+        let ctx = Context::default();
+        let icons = PdfIcons::new(&ctx);
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(1200.0, crate::theme::TITLEBAR_HEIGHT),
+            )),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(raw, |ui| {
+            let _ = toolbar(ui, &icons, "sample.pdf", false, WorkMode::Read, 104.0);
+        });
+        let icon_rects: Vec<Rect> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(r)
+                    if r.rect.size() == Vec2::splat(TOOLBAR_ICON_SIZE)
+                        && r.fill != egui::Color32::TRANSPARENT =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            icon_rects.len() >= 8,
+            "expected toolbar icons, got {}",
+            icon_rects.len()
+        );
+        for rect in icon_rects {
+            assert!(
+                (rect.min.y - TOOLBAR_ICON_TOP_INSET).abs() < 0.01,
+                "icon not aligned with Library toolbar: {rect:?}"
+            );
+        }
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn collapsed_sidebar_button_requests_toggle() {
+        let ctx = Context::default();
+        let icons = PdfIcons::new(&ctx);
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(1200.0, crate::theme::TITLEBAR_HEIGHT),
+            )),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(raw.clone(), |ui| {
+            let _ = toolbar(ui, &icons, "sample.pdf", false, WorkMode::Read, 104.0);
+        });
+        output.textures_delta.clear();
+        let pos = Pos2::new(104.0 + TOOLBAR_ICON_SIZE * 0.5, 22.0);
+        let mut click = raw;
+        click.events.push(egui::Event::PointerMoved(pos));
+        click.events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        });
+        click.events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        });
+        let mut output = ctx.run_ui(click, |ui| {
+            let result = toolbar(ui, &icons, "sample.pdf", false, WorkMode::Read, 104.0);
+            assert_eq!(result.action, Some(PdfToolbarAction::ToggleSidebar));
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn title_sits_close_to_home_button() {
+        let ctx = Context::default();
+        let icons = PdfIcons::new(&ctx);
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(1200.0, crate::theme::TITLEBAR_HEIGHT),
+            )),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(raw, |ui| {
+            let result = ui
+                .scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(Rect::from_min_size(
+                            Pos2::ZERO,
+                            Vec2::new(1200.0, crate::theme::TITLEBAR_HEIGHT),
+                        ))
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    |ui| {
+                        toolbar(ui, &icons, "sample 2.pdf", true, WorkMode::Read, 316.0 + 12.0)
+                    },
+                )
+                .inner;
+            // Title button starts 15pt after the Home icon (ending at 361.0)
+            // and hugs the filename instead of filling the 240pt title box.
+            let title_end = result.blank_rects[0].min.x;
+            assert!(
+                (440.0..500.0).contains(&title_end),
+                "title button should hug filename, got end {title_end}"
+            );
+        });
+        let title_text = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == "sample 2.pdf" => {
+                    Some(Rect::from_min_size(text.pos, text.galley.size()))
+                }
+                _ => None,
+            })
+            .expect("title text");
+        let center_y = TOOLBAR_ICON_TOP_INSET + TOOLBAR_ICON_SIZE * 0.5;
+        assert!(
+            (title_text.center().y - center_y).abs() < 0.5,
+            "title text should share the Home icon centre line: {title_text:?}"
+        );
+        output.textures_delta.clear();
+    }
 
     #[test]
     fn toolbar_exposes_blank_titlebar_rects() {

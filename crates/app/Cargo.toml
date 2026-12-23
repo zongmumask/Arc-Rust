@@ -19,6 +19,7 @@ eframe = { version = "0.38.1", features = ["wgpu", "persistence"] }
 egui = "0.38.1"
 egui-wgpu = "0.38.1"
 egui_extras = { version = "0.38.1", features = ["svg"] }
+resvg = { version = "0.50", default-features = false }
 futures = "0.3"
 log.workspace = true
 rfd = "0.18"

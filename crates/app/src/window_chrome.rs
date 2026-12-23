@@ -7,10 +7,145 @@ use crate::theme::{
     ACCENT, SPLIT_HIT_WIDTH, SPLIT_LINE_WIDTH, TITLEBAR_HEIGHT, TRAFFIC_LIGHTS_INSET,
 };
 
+/// Duration of the sidebar expand/collapse animation, in seconds.
+pub const SIDEBAR_ANIMATION_DURATION: f32 = 0.2;
+
+/// Eased width for a collapsible sidebar (left or right).
+///
+/// The logical open/closed state lives in the caller; this only animates the
+/// rendered width toward `target` (0 when collapsed). Idempotent within a
+/// single egui frame so multiple callers observe the same width.
+#[derive(Clone, Copy, Debug)]
+pub struct SidebarAnimation {
+    current: f32,
+    from: f32,
+    target: f32,
+    elapsed: f32,
+    frame: Option<u64>,
+    initialized: bool,
+}
+
+impl Default for SidebarAnimation {
+    fn default() -> Self {
+        Self {
+            current: 0.0,
+            from: 0.0,
+            target: 0.0,
+            elapsed: 0.0,
+            frame: None,
+            initialized: false,
+        }
+    }
+}
+
+impl SidebarAnimation {
+    pub fn width(&mut self, ctx: &egui::Context, target: f32) -> f32 {
+        let frame = ctx.cumulative_frame_nr();
+        if self.frame == Some(frame) {
+            return self.current;
+        }
+        self.frame = Some(frame);
+        if !self.initialized {
+            self.initialized = true;
+            self.current = target;
+            self.from = target;
+            self.target = target;
+            return target;
+        }
+        if (target - self.target).abs() > 0.01 {
+            self.from = self.current;
+            self.target = target;
+            self.elapsed = 0.0;
+        }
+        if (self.current - self.target).abs() <= 0.01 {
+            self.current = self.target;
+            return self.current;
+        }
+        let dt = ctx.input(|input| input.stable_dt).min(0.05);
+        self.elapsed += dt;
+        let t = (self.elapsed / SIDEBAR_ANIMATION_DURATION).clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - t).powi(3);
+        self.current = self.from + (self.target - self.from) * eased;
+        if t >= 1.0 {
+            self.current = self.target;
+        } else {
+            ctx.request_repaint();
+        }
+        self.current
+    }
+
+    /// Adopt the target immediately, e.g. while the user drags the split handle.
+    pub fn snap(&mut self, width: f32) {
+        self.current = width;
+        self.from = width;
+        self.target = width;
+        self.elapsed = 0.0;
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SplitEdge {
     Left,
     Right,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidebar_animation_eases_and_settles() {
+        let ctx = egui::Context::default();
+        let mut anim = SidebarAnimation::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+            predicted_dt: 1.0 / 60.0,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(raw.clone(), |_| {});
+        assert_eq!(anim.width(&ctx, 220.0), 220.0);
+        output.textures_delta.clear();
+
+        let mut previous = 220.0;
+        let mut saw_intermediate = false;
+        for _ in 0..20 {
+            let mut output = ctx.run_ui(raw.clone(), |_| {});
+            let width = anim.width(&ctx, 0.0);
+            assert!(
+                width <= previous + 0.01,
+                "width must not grow while collapsing"
+            );
+            if width > 0.0 && width < 220.0 {
+                saw_intermediate = true;
+            }
+            previous = width;
+            output.textures_delta.clear();
+        }
+        assert!(saw_intermediate, "expected eased intermediate widths");
+        assert_eq!(previous, 0.0);
+    }
+
+    #[test]
+    fn sidebar_animation_is_frame_idempotent_and_snaps() {
+        let ctx = egui::Context::default();
+        let mut anim = SidebarAnimation::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+            predicted_dt: 1.0 / 60.0,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(raw.clone(), |_| {});
+        assert_eq!(anim.width(&ctx, 220.0), 220.0);
+        assert_eq!(anim.width(&ctx, 0.0), 220.0);
+        output.textures_delta.clear();
+
+        let mut output = ctx.run_ui(raw.clone(), |_| {});
+        let width = anim.width(&ctx, 0.0);
+        assert!(width > 0.0 && width < 220.0, "expected eased width, got {width}");
+        anim.snap(0.0);
+        assert_eq!(anim.width(&ctx, 0.0), 0.0);
+        output.textures_delta.clear();
+    }
 }
 
 /// Place the native macOS traffic lights inside the shared 52pt titlebar row.

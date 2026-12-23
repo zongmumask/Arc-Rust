@@ -151,6 +151,7 @@ pub struct InspectorState {
     open: bool,
     width: f32,
     dragging: bool,
+    anim: crate::window_chrome::SidebarAnimation,
     panel: InspectorPanel,
     icons: Option<IconSet>,
     pub text: TextFormatState,
@@ -170,6 +171,7 @@ impl Default for InspectorState {
             open: false,
             width: INSPECTOR_WIDTH,
             dragging: false,
+            anim: Default::default(),
             panel: InspectorPanel::Text,
             icons: None,
             text: TextFormatState::default(),
@@ -196,6 +198,15 @@ impl InspectorState {
         } else {
             0.0
         }
+    }
+
+    /// Rendered width, easing to/from zero when toggling the inspector.
+    pub fn animated_width(&mut self, ctx: &egui::Context) -> f32 {
+        if self.dragging {
+            self.anim.snap(self.width());
+            return self.width();
+        }
+        self.anim.width(ctx, self.width())
     }
 
     pub fn set_width(&mut self, width: f32) {

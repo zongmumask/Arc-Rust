@@ -3,7 +3,7 @@
 
 use arc_pdf_model::{MarkupStyle, MarkupSubtype, PageId, Rect};
 use arc_pdf_worker::{ActorError, PdfiumActor};
-use egui::{Color32, Context, FontId, Pos2, Rect as EguiRect, Ui, Vec2 as EguiVec2};
+use egui::{Color32, Context, FontId, Pos2, Rect as EguiRect, TextureHandle, Ui, Vec2 as EguiVec2};
 use futures::channel::oneshot;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,17 +20,68 @@ pub enum OverlayAction {
     SinglePage,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MarkupTool {
-    Highlight,
-    Underline,
-    Strikeout,
-    Squiggly,
+/// GPUI `TextMarkupPanel` metrics (mirroring Arc-macOS `TextMarkupToolbarView`).
+const BUTTON_W: f32 = 30.0;
+const BUTTON_H: f32 = 40.0;
+const HOVER_SIZE: f32 = 30.0;
+const ICON_SIZE: f32 = 20.0;
+const MARGIN: f32 = 7.0;
+const GAP: f32 = 2.0;
+const PAD_X: f32 = 8.0;
+const DIVIDER_MX: f32 = 8.0;
+/// 7 buttons (30) + 6 gaps (2) + divider (1 + 2*8) + 2 edge insets (8).
+const PANEL_WIDTH: f32 = 7.0 * BUTTON_W + 6.0 * GAP + 1.0 + 2.0 * DIVIDER_MX + 2.0 * PAD_X;
+
+/// GPUI `TextMarkupPanel::render` placement: centred on the selection bounds,
+/// clamped inside the window, below the selection unless there is no room.
+fn markup_panel_rect(bounds: EguiRect, vp: EguiRect) -> EguiRect {
+    let center_x = bounds.center().x;
+    let left = (center_x - PANEL_WIDTH * 0.5)
+        .max(vp.min.x + MARGIN)
+        .min(vp.max.x - PANEL_WIDTH - MARGIN);
+    let place_above = bounds.max.y + MARGIN + BUTTON_H > vp.max.y - 52.0;
+    let top = if place_above {
+        bounds.min.y - BUTTON_H - MARGIN
+    } else {
+        bounds.max.y + MARGIN
+    };
+    EguiRect::from_min_size(Pos2::new(left, top), EguiVec2::new(PANEL_WIDTH, BUTTON_H))
+}
+
+const MARKUP_HIGHLIGHT_SVG: &[u8] = include_bytes!("../../../assets/svg/markup_highlight.svg");
+const MARKUP_UNDERLINE_SVG: &[u8] = include_bytes!("../../../assets/svg/markup_underline.svg");
+const MARKUP_SQUIGGLY_SVG: &[u8] = include_bytes!("../../../assets/svg/markup_squiggly.svg");
+const MARKUP_STRIKEOUT_SVG: &[u8] = include_bytes!("../../../assets/svg/markup_strikeout.svg");
+const MARKUP_NOTE_SVG: &[u8] = include_bytes!("../../../assets/svg/markup_note.svg");
+const LOOKUP_SVG: &[u8] = include_bytes!("../../../assets/svg/lookup.svg");
+const TRANSLATE_SVG: &[u8] = include_bytes!("../../../assets/svg/translate.svg");
+
+const ICONS: [&[u8]; 7] = [
+    MARKUP_HIGHLIGHT_SVG,
+    MARKUP_UNDERLINE_SVG,
+    MARKUP_SQUIGGLY_SVG,
+    MARKUP_STRIKEOUT_SVG,
+    MARKUP_NOTE_SVG,
+    LOOKUP_SVG,
+    TRANSLATE_SVG,
+];
+
+#[derive(Clone)]
+struct MarkupPanel {
+    /// Screen-space bounding box of the selection (from `TextSelection::bounds()`).
+    bounds: EguiRect,
+    page: usize,
+    /// All visual line boxes of the selection, in top-left page points.
+    quads: Vec<Rect>,
+    text: String,
 }
 
 pub struct OverlayState {
     context: Option<(Pos2, String, std::path::PathBuf)>,
-    markup: Option<(Pos2, usize, Rect, String)>,
+    markup: Option<MarkupPanel>,
+    icon_textures: Option<Vec<TextureHandle>>,
+    icon_dark: Option<bool>,
+    markup_created: bool,
     annotation: Option<(Pos2, usize, usize, String, Color32)>,
     annotation_rx: Option<oneshot::Receiver<Result<Option<arc_pdf_model::AnnotationState>, ActorError>>>,
     status: Option<String>,
@@ -41,6 +92,9 @@ impl Default for OverlayState {
         Self {
             context: None,
             markup: None,
+            icon_textures: None,
+            icon_dark: None,
+            markup_created: false,
             annotation: None,
             annotation_rx: None,
             status: None,
@@ -64,8 +118,50 @@ impl OverlayState {
         self.annotation = Some((pos, page, index, contents, color));
     }
 
-    pub fn open_markup(&mut self, pos: Pos2, page: usize, rect: Rect, text: String) {
-        self.markup = Some((pos, page, rect, text));
+    pub fn open_markup(&mut self, bounds: EguiRect, page: usize, quads: Vec<Rect>, text: String) {
+        self.markup = Some(MarkupPanel {
+            bounds,
+            page,
+            quads,
+            text,
+        });
+    }
+
+    pub fn dismiss_markup(&mut self) {
+        self.markup = None;
+    }
+
+    pub fn take_markup_created(&mut self) -> bool {
+        std::mem::take(&mut self.markup_created)
+    }
+
+    fn icons(&mut self, ctx: &Context, dark: bool, fg: Color32) -> Option<&Vec<TextureHandle>> {
+        if self.icon_textures.is_none() || self.icon_dark != Some(dark) {
+            let options = resvg::usvg::Options::default();
+            let mut textures = Vec::with_capacity(ICONS.len());
+            for bytes in ICONS {
+                let Ok(image) = egui_extras::image::load_svg_bytes_with_size(
+                    bytes,
+                    egui::SizeHint::Scale(2.0.into()),
+                    &options,
+                ) else {
+                    return None;
+                };
+                // The SVG assets are monochrome black/white; GPUI renders them
+                // with `text_color(icon_color)`. Tint the rasterised alpha mask.
+                let [w, h] = image.resolution();
+                let pixels = image
+                    .pixels()
+                    .iter()
+                    .map(|p| Color32::from_rgba_premultiplied(fg.r(), fg.g(), fg.b(), p.a()))
+                    .collect();
+                let tinted = egui::ColorImage::new([w, h], pixels);
+                textures.push(ctx.load_texture("markup-panel-icon", tinted, egui::TextureOptions::LINEAR));
+            }
+            self.icon_textures = Some(textures);
+            self.icon_dark = Some(dark);
+        }
+        self.icon_textures.as_ref()
     }
 
     pub fn poll(&mut self, ctx: &Context, actor: &PdfiumActor) {
@@ -155,72 +251,117 @@ impl OverlayState {
             let _ = path;
         }
 
-        if let Some((pos, page, rect, text)) = self.markup.clone() {
-            let panel = EguiRect::from_min_size(
-                Pos2::new(pos.x - 80.0, pos.y - 40.0),
-                EguiVec2::new(160.0, 32.0),
+        if let Some(panel_state) = self.markup.clone() {
+            let dark = ui.visuals().dark_mode;
+            let bg = if dark {
+                Color32::from_rgba_premultiplied(36, 36, 36, 250)
+            } else {
+                Color32::from_rgba_premultiplied(255, 255, 255, 250)
+            };
+            let fg = if dark {
+                Color32::from_rgb(0xE7, 0xE7, 0xE7)
+            } else {
+                Color32::from_rgb(0x1D, 0x1D, 0x1F)
+            };
+            let border = if dark {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 36)
+            } else {
+                Color32::from_rgba_unmultiplied(0, 0, 0, 31)
+            };
+            let hover = Color32::from_rgba_unmultiplied(46, 166, 245, 46);
+            let vp = ui
+                .input(|i| i.raw.screen_rect)
+                .unwrap_or_else(|| EguiRect::from_min_size(Pos2::ZERO, ui.clip_rect().size()));
+            let bounds = panel_state.bounds;
+
+            let panel = markup_panel_rect(bounds, vp);
+
+            let painter = ui.painter();
+            painter.rect_filled(
+                panel.translate(EguiVec2::new(0.0, 2.0)).expand(1.0),
+                9.0,
+                Color32::from_black_alpha(25),
             );
-            ui.painter().rect_filled(
+            painter.rect(
                 panel,
                 8.0,
-                if ui.visuals().dark_mode {
-                    Color32::from_rgb(44, 44, 46)
-                } else {
-                    Color32::WHITE
-                },
+                bg,
+                egui::Stroke::new(1.0, border),
+                egui::StrokeKind::Inside,
             );
-            let tools = [
-                (MarkupTool::Highlight, "H"),
-                (MarkupTool::Underline, "U"),
-                (MarkupTool::Strikeout, "S"),
-                (MarkupTool::Squiggly, "W"),
-            ];
-            for (index, (tool, label)) in tools.iter().enumerate() {
+
+            let icons = self.icons(ui.ctx(), dark, fg).cloned();
+            let mut x = panel.min.x + PAD_X;
+            for index in 0..ICONS.len() {
+                if index == 5 {
+                    // Divider between markup tools and lookup/translate.
+                    x += DIVIDER_MX;
+                    let divider = EguiRect::from_min_size(
+                        Pos2::new(x, panel.center().y - 6.0),
+                        EguiVec2::new(1.0, 12.0),
+                    );
+                    painter.rect_filled(divider, 0.0, border);
+                    x += 1.0 + DIVIDER_MX;
+                }
                 let button = EguiRect::from_min_size(
-                    Pos2::new(panel.min.x + 4.0 + index as f32 * 38.0, panel.min.y + 4.0),
-                    EguiVec2::splat(24.0),
+                    Pos2::new(x, panel.min.y),
+                    EguiVec2::new(BUTTON_W, BUTTON_H),
                 );
                 let response = ui.interact(
                     button,
-                    ui.make_persistent_id(("markup-panel", index)),
+                    ui.make_persistent_id(("markup-panel-icon", index)),
                     egui::Sense::click(),
                 );
-                ui.painter().rect_filled(
-                    button,
-                    5.0,
-                    if response.hovered() {
-                        Color32::from_black_alpha(30)
-                    } else {
-                        Color32::TRANSPARENT
-                    },
-                );
-                ui.painter().text(
-                    button.center(),
-                    egui::Align2::CENTER_CENTER,
-                    *label,
-                    FontId::proportional(12.0),
-                    ui.visuals().text_color(),
-                );
-                if response.clicked() {
-                    let subtype = match tool {
-                        MarkupTool::Highlight => MarkupSubtype::Highlight,
-                        MarkupTool::Underline => MarkupSubtype::Underline,
-                        MarkupTool::Strikeout => MarkupSubtype::Strikeout,
-                        MarkupTool::Squiggly => MarkupSubtype::Squiggly,
-                    };
-                    let edit = arc_pdf_worker::MarkupEdit {
-                        page: PageId(page as u32),
-                        style: MarkupStyle {
-                            subtype,
-                            color: (0.98, 0.82, 0.25),
-                        },
-                        quads: vec![rect],
-                    };
-                    let _ = actor.create_markup(edit);
-                    self.markup = None;
+                if response.hovered() {
+                    let hover_rect = EguiRect::from_min_size(
+                        Pos2::new(button.min.x, button.min.y + (BUTTON_H - HOVER_SIZE) * 0.5),
+                        EguiVec2::new(HOVER_SIZE, HOVER_SIZE),
+                    );
+                    painter.rect_filled(hover_rect, 6.0, hover);
                 }
+                if let Some(textures) = icons.as_ref() {
+                    let icon = EguiRect::from_center_size(
+                        button.center(),
+                        EguiVec2::splat(ICON_SIZE),
+                    );
+                    painter.image(
+                        textures[index].id(),
+                        icon,
+                        EguiRect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+                if response.clicked() {
+                    match index {
+                        0..=3 => {
+                            let subtype = match index {
+                                0 => MarkupSubtype::Highlight,
+                                1 => MarkupSubtype::Underline,
+                                2 => MarkupSubtype::Squiggly,
+                                3 => MarkupSubtype::Strikeout,
+                                _ => unreachable!(),
+                            };
+                            let edit = arc_pdf_worker::MarkupEdit {
+                                page: PageId(panel_state.page as u32),
+                                style: MarkupStyle {
+                                    subtype,
+                                    color: (0.98, 0.82, 0.25),
+                                },
+                                quads: panel_state.quads.clone(),
+                            };
+                            let _ = actor.create_markup(edit);
+                            self.markup = None;
+                            self.markup_created = true;
+                        }
+                        4 => {}
+                        5 => action = Some(OverlayAction::Lookup),
+                        6 => action = Some(OverlayAction::Translate),
+                        _ => {}
+                    }
+                }
+                x += BUTTON_W + GAP;
             }
-            let _ = text;
+            let _ = panel_state.text;
         }
 
         if let Some((pos, page, index, mut contents, mut color)) = self.annotation.clone() {
@@ -245,5 +386,30 @@ impl OverlayState {
                 });
         }
         action
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn markup_panel_centres_below_selection_and_flips_near_bottom() {
+        let vp = EguiRect::from_min_size(Pos2::ZERO, EguiVec2::new(1440.0, 780.0));
+        let bounds = EguiRect::from_min_size(Pos2::new(400.0, 200.0), EguiVec2::new(200.0, 20.0));
+        let panel = markup_panel_rect(bounds, vp);
+        assert!((panel.width() - PANEL_WIDTH).abs() < 1e-3);
+        assert!((panel.height() - BUTTON_H).abs() < 1e-3);
+        assert!((panel.min.x - (500.0 - PANEL_WIDTH * 0.5)).abs() < 1e-3);
+        assert!((panel.min.y - (bounds.max.y + MARGIN)).abs() < 1e-3);
+
+        let low = EguiRect::from_min_size(Pos2::new(400.0, 700.0), EguiVec2::new(200.0, 20.0));
+        let flipped = markup_panel_rect(low, vp);
+        assert!((flipped.max.y - (low.min.y - MARGIN)).abs() < 1e-3);
+
+        let near_left = EguiRect::from_min_size(Pos2::new(10.0, 200.0), EguiVec2::new(20.0, 20.0));
+        assert!((markup_panel_rect(near_left, vp).min.x - MARGIN).abs() < 1e-3);
+        let near_right = EguiRect::from_min_size(Pos2::new(1400.0, 200.0), EguiVec2::new(20.0, 20.0));
+        assert!((markup_panel_rect(near_right, vp).max.x - (vp.max.x - MARGIN)).abs() < 1e-3);
     }
 }

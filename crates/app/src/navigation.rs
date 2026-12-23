@@ -9,7 +9,7 @@ use arc_pdf_worker::{ActorError, LayerSnapshot, PdfiumActor, RenderGuard};
 use arc_pdfium::{AnnotationSnapshot, AnnotationSubtype, OutlineNode, Raster, UserBookmark};
 use egui::{
     Align, Button, Color32, ColorImage, Context, Image, Pos2, Rect, Response, Sense, TextureHandle,
-    TextureOptions, Ui, UiBuilder, Vec2,
+    Ui, UiBuilder, Vec2,
 };
 use futures::channel::oneshot;
 use std::collections::{HashMap, HashSet};
@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use crate::canvas::ReaderState;
 use crate::icons::white_icon;
-use crate::theme::{accent_alpha, ACCENT, TOOLBAR_ICON_SIZE};
+use crate::theme::{accent_alpha, ACCENT, TOOLBAR_ICON_SIZE, TOOLBAR_ICON_TOP_INSET};
 
 const HEADER_HEIGHT: f32 = 52.0;
 /// Matches old GPUI thumbnail `ScaleBucket::from_scale(2.0)`.
@@ -442,6 +442,37 @@ impl NavigationState {
         self.last_scrolled_page = Some(to);
     }
 
+    /// Sidebar header buttons, sharing the Library titlebar's icon baseline.
+    fn header_buttons_ui(ui: &mut Ui, header_rect: Rect, icons: &IconSet) -> (bool, bool) {
+        // Keep the full header height for the tab strip below, but place the
+        // icons at the shared distance from the top of the window.
+        let icon_top = header_rect.min.y + TOOLBAR_ICON_TOP_INSET;
+        let buttons_rect = Rect::from_min_max(
+            Pos2::new(header_rect.min.x, icon_top),
+            Pos2::new(header_rect.max.x, icon_top + TOOLBAR_ICON_SIZE),
+        );
+        let mut toggle_ai = false;
+        let mut collapse = false;
+        ui.scope_builder(
+            UiBuilder::new()
+                .max_rect(buttons_rect)
+                .layout(egui::Layout::right_to_left(Align::Center)),
+            |ui| {
+                ui.add_space(12.0);
+                if IconSet::button(icons, ui, Icon::Ai, "Toggle AI Chat", false).clicked() {
+                    toggle_ai = true;
+                }
+                if IconSet::button(icons, ui, Icon::Sidebar, "Hide Sidebar (⌘⌥B)", true).clicked() {
+                    collapse = true;
+                }
+            },
+        );
+        // Run last so the cursor ends at the bottom of the full header, not
+        // the bottom of the shorter icon row.
+        ui.advance_cursor_after_rect(header_rect);
+        (toggle_ai, collapse)
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, actor: &PdfiumActor, mut reader: Option<&mut ReaderState>) {
         let ctx = ui.ctx().clone();
         let icons = self
@@ -452,19 +483,13 @@ impl NavigationState {
 
         let header_rect = Rect::from_min_size(ui.max_rect().min, Vec2::new(ui.available_width(), HEADER_HEIGHT));
         let icons = self.icons.as_ref().expect("icons initialized");
-        ui.allocate_ui_with_layout(
-            header_rect.size(),
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                ui.add_space(12.0);
-                if IconSet::button(icons, ui, Icon::Ai, "Toggle AI Chat", false).clicked() {
-                    self.toggle_ai_requested = true;
-                }
-                if IconSet::button(icons, ui, Icon::Sidebar, "Hide Sidebar (⌘⌥B)", true).clicked() {
-                    self.collapse_requested = true;
-                }
-            },
-        );
+        let (toggle_ai, collapse) = Self::header_buttons_ui(ui, header_rect, icons);
+        if toggle_ai {
+            self.toggle_ai_requested = true;
+        }
+        if collapse {
+            self.collapse_requested = true;
+        }
 
         self.tab_strip(ui);
         crate::scrollbar::ArcScrollArea::vertical()
@@ -727,10 +752,10 @@ impl NavigationState {
             match rx.try_recv() {
                 Ok(Some(Ok(raster))) => {
                     let image = raster_image(&raster);
-                    let texture = ctx.load_texture(
+                    let texture = crate::canvas::load_bounded_texture(
+                        ctx,
                         format!("nav-thumb-{page}"),
                         image,
-                        TextureOptions::LINEAR,
                     );
                     self.thumbs.insert(*page, texture);
                     ready.push(*page);
@@ -1836,6 +1861,92 @@ fn panel_label(panel: NavPanel) -> &'static str {
         NavPanel::Layers => "Layers",
         NavPanel::Annotations => "Annotations",
         NavPanel::Search => "Search",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn header_buttons_share_library_top_inset() {
+        let ctx = Context::default();
+        let icons = IconSet::new(&ctx);
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(316.0, crate::theme::TITLEBAR_HEIGHT),
+            )),
+            ..Default::default()
+        };
+        let header_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(316.0, HEADER_HEIGHT));
+        let mut output = ctx.run_ui(raw, |ui| {
+            let _ = NavigationState::header_buttons_ui(ui, header_rect, &icons);
+            let expected_cursor = HEADER_HEIGHT + ui.spacing().item_spacing.y;
+            assert!(
+                (ui.cursor().min.y - expected_cursor).abs() < 0.01,
+                "sidebar header should reserve full header height"
+            );
+        });
+        let icon_rects: Vec<Rect> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(r)
+                    if r.rect.size() == Vec2::splat(TOOLBAR_ICON_SIZE)
+                        && r.fill != egui::Color32::TRANSPARENT =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(icon_rects.len(), 2, "expected AI and Sidebar icons");
+        for rect in icon_rects {
+            assert!(
+                (rect.min.y - TOOLBAR_ICON_TOP_INSET).abs() < 0.01,
+                "sidebar header icon not aligned with Library toolbar: {rect:?}"
+            );
+        }
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn header_sidebar_button_requests_collapse() {
+        let ctx = Context::default();
+        let icons = IconSet::new(&ctx);
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(316.0, crate::theme::TITLEBAR_HEIGHT),
+            )),
+            ..Default::default()
+        };
+        let header_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(316.0, HEADER_HEIGHT));
+        let mut output = ctx.run_ui(raw.clone(), |ui| {
+            let _ = NavigationState::header_buttons_ui(ui, header_rect, &icons);
+        });
+        output.textures_delta.clear();
+        let pos = Pos2::new(255.0, 22.0);
+        let mut click = raw;
+        click.events.push(egui::Event::PointerMoved(pos));
+        click.events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        });
+        click.events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        });
+        let mut output = ctx.run_ui(click, |ui| {
+            let (_, collapse) = NavigationState::header_buttons_ui(ui, header_rect, &icons);
+            assert!(collapse, "sidebar header button should request collapse");
+        });
+        output.textures_delta.clear();
     }
 }
 

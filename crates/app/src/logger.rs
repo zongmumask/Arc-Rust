@@ -1,5 +1,47 @@
-#[cfg(debug_assertions)]
 static LOG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Focused log for the text-selection / overlay coordinate pipeline. Written
+/// in both debug and release builds so a bundle launched with `open` can be
+/// diagnosed by reading this file directly.
+pub fn selection_log(args: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    let path = std::path::PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../.codebuddy/selection-debug.log"
+    ));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let line = format!("[sel {now}] {args}");
+    let _guard = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut output) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let _ = writeln!(output, "{line}");
+        let _ = output.flush();
+    }
+    eprintln!("{line}");
+}
+
+/// Throttled variant for per-frame coordinate logs.
+pub fn selection_log_throttled(interval_ms: u64, args: std::fmt::Arguments<'_>) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST_MS: AtomicU64 = AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    if now.saturating_sub(LAST_MS.load(Ordering::Relaxed)) >= interval_ms {
+        LAST_MS.store(now, Ordering::Relaxed);
+        selection_log(args);
+    }
+}
 
 #[cfg(debug_assertions)]
 fn debug_log_path() -> std::path::PathBuf {
@@ -16,7 +58,7 @@ pub fn init() {
     #[cfg(debug_assertions)]
     let level = log::LevelFilter::Debug;
     #[cfg(not(debug_assertions))]
-    let level = log::LevelFilter::Error;
+    let level = log::LevelFilter::Info;
 
     #[cfg(debug_assertions)]
     {
