@@ -3,7 +3,7 @@
 use egui::{Color32, Context, Pos2, Rect, Response, TextureHandle, Ui, Vec2};
 use std::collections::HashMap;
 
-use crate::pdf_window::WorkMode;
+use crate::pdf_toolbar::WorkMode;
 use crate::icons::white_icon;
 use crate::theme::TOOLBAR_ICON_SIZE;
 

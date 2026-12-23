@@ -287,7 +287,7 @@ mod macos {
         }
         let container = item(title, 0, std::ptr::null_mut());
         unsafe {
-            let _: () = msg_send![container, setAction: std::ptr::null::<AnyObject>()];
+            let _: () = msg_send![container, setAction: None::<Sel>];
             let _: () = msg_send![container, setTarget: std::ptr::null::<AnyObject>()];
             let _: () = msg_send![container, setSubmenu: submenu];
             let _: () = msg_send![parent, addItem: container];
@@ -351,7 +351,7 @@ mod macos {
             let submenu = menu("Open Recent");
             add_items(submenu, &recent_items);
             unsafe {
-                let _: () = msg_send![container, setAction: std::ptr::null::<AnyObject>()];
+                let _: () = msg_send![container, setAction: None::<Sel>];
                 let _: () = msg_send![container, setTarget: std::ptr::null::<AnyObject>()];
                 let _: () = msg_send![container, setSubmenu: submenu];
                 let _: () = msg_send![main, addItem: container];

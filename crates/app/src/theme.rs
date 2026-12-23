@@ -2,10 +2,10 @@
 
 use egui::Color32;
 
-pub const TOOLBAR_ICON_SIZE: f32 = 24.0;
+pub const TOOLBAR_ICON_SIZE: f32 = 22.0;
 
 /// Shared window chrome metrics.
-pub const TITLEBAR_HEIGHT: f32 = 52.0;
+pub const TITLEBAR_HEIGHT: f32 = 42.0;
 pub const TRAFFIC_LIGHTS_WIDTH: f32 = 92.0;
 pub const TRAFFIC_LIGHTS_INSET: f32 = 18.0;
 pub const SPLIT_HIT_WIDTH: f32 = 15.0;

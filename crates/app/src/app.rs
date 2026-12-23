@@ -7,7 +7,7 @@
 //! egui canvas, panels and tools can carry the same functionality.
 
 use eframe::App;
-use egui::{Key, KeyboardShortcut, Modifiers, Pos2, Rect, Vec2};
+use egui::{Align2, Color32, FontId, Id, IdSalt, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Sense, Vec2};
 use futures::channel::oneshot;
 use std::path::{Path, PathBuf};
 
@@ -16,13 +16,71 @@ use crate::canvas::ReaderState;
 use crate::inspector::{InspectorPanel, InspectorState};
 use crate::library::{LibraryAction, LibraryState};
 use crate::navigation::NavigationState;
-use crate::pdf_window::{self, PdfIcons, PdfToolbarAction, WorkMode};
+use crate::pdf_toolbar::{self, PdfIcons, PdfToolbarAction, WorkMode};
 use crate::workmode_toolbar::{WorkToolbarAction, WorkToolbarState};
 use crate::dock_reopen;
 use crate::native_glass::NativeSidebarGlass;
 use crate::window_chrome::{self, SplitEdge};
 use crate::theme::{TITLEBAR_HEIGHT, TRAFFIC_LIGHTS_WIDTH};
-use crate::window_state::{WindowFrameKey, WindowFrameSync};
+
+/// Document tab-strip metrics from the old GPUI `TabbedPdfWindow::render_tabs`.
+const TAB_BAR_HEIGHT: f32 = 34.0;
+const TAB_BAR_MARGIN: f32 = 20.0;
+const TAB_HEIGHT: f32 = 26.0;
+const TAB_GAP: f32 = 3.0;
+const TAB_INSET: f32 = 6.0;
+const TAB_PAD_X: f32 = 8.0;
+const TAB_CHILD_GAP: f32 = 6.0;
+const TAB_CLOSE_SIZE: f32 = 18.0;
+const TAB_CLOSE_ICON: f32 = 12.0;
+const TAB_SPACER_WIDTH: f32 = 18.0;
+const TAB_TEXT_SIZE: f32 = 11.0;
+const TAB_TITLE_MAX_CHARS: usize = 30;
+const TAB_CLOSE_SVG: &[u8] = include_bytes!("../../../assets/svg/tab_close.svg");
+
+pub(crate) const SIDEBAR_MIN: f32 = 180.0;
+pub(crate) const SIDEBAR_MAX: f32 = 400.0;
+
+/// Storage key for the persisted sidebar split state.
+const SPLIT_STORAGE_KEY: &str = "arc_pdf_split_state";
+
+/// Left split state shared by the Library and Document views so toggling or
+/// resizing the sidebar in one view carries over to the other.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SplitState {
+    pub open: bool,
+    pub width: f32,
+    #[serde(skip)]
+    pub dragging: bool,
+}
+
+impl Default for SplitState {
+    fn default() -> Self {
+        Self {
+            open: true,
+            width: 220.0,
+            dragging: false,
+        }
+    }
+}
+
+impl SplitState {
+    pub fn width(&self) -> f32 {
+        if self.open {
+            self.width.clamp(SIDEBAR_MIN, SIDEBAR_MAX)
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Active view inside the single native window. `Document` keeps its tabs
+/// alive when switching to `Library` so "Back to App" can return instantly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum View {
+    Library,
+    Document,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
@@ -168,7 +226,6 @@ struct DocumentTab {
     title: String,
     load: TabLoadState,
     reader: Option<ReaderState>,
-    sidebar_open: bool,
     sidebar_mode: SidebarMode,
     ai: crate::ai_panel::AiPanelState,
     work_mode: WorkMode,
@@ -199,7 +256,6 @@ impl DocumentTab {
             title,
             load: TabLoadState::Loading(receiver),
             reader: None,
-            sidebar_open: false,
             sidebar_mode: SidebarMode::Navigation,
             ai: crate::ai_panel::AiPanelState::new(),
             work_mode: WorkMode::Read,
@@ -216,9 +272,8 @@ impl DocumentTab {
     }
 }
 
-/// Root eframe application. It is the replacement host for the old GPUI
-/// `TabbedPdfWindow`; concrete PDF canvas and panels will be mounted here in
-/// later migration phases.
+/// Root eframe application hosting the single native window and switching
+/// between the Library and Document views.
 pub struct ArcPdfApp {
     actions: ActionRegistry,
     target_format: egui_wgpu::wgpu::TextureFormat,
@@ -238,7 +293,8 @@ pub struct ArcPdfApp {
     tools_popover: bool,
     status: String,
     allow_close: bool,
-    window_frames: WindowFrameSync,
+    view: View,
+    split: SplitState,
 }
 
 impl ArcPdfApp {
@@ -254,6 +310,14 @@ impl ArcPdfApp {
         // so ctx.theme() is still the Dark fallback at creation time.
         cc.egui_ctx.set_theme(egui::ThemePreference::System);
         let target_format = crate::paint::install(cc);
+        let split = cc
+            .storage
+            .and_then(|storage| eframe::get_value::<SplitState>(storage, SPLIT_STORAGE_KEY))
+            .map(|mut split| {
+                split.dragging = false;
+                split
+            })
+            .unwrap_or_default();
         let mut app = Self {
             actions: ActionRegistry::new(),
             target_format,
@@ -273,11 +337,12 @@ impl ArcPdfApp {
             tools_popover: false,
             status: "egui shell ready".to_owned(),
             allow_close: false,
-            window_frames: WindowFrameSync::new(if initial_paths.is_empty() {
-                WindowFrameKey::Library
+            view: if initial_paths.is_empty() {
+                View::Library
             } else {
-                WindowFrameKey::Pdf
-            }),
+                View::Document
+            },
+            split,
         };
         app.batch.set_executor(|task, paths| {
             crate::batch_runner::run(task, paths)
@@ -303,6 +368,7 @@ impl ArcPdfApp {
         let actor = PdfiumActor::spawn_thread();
         self.tabs.push(DocumentTab::new(actor, path));
         self.active_tab = Some(self.tabs.len() - 1);
+        self.view = View::Document;
         self.status = "Opening document".to_owned();
     }
 
@@ -329,6 +395,10 @@ impl ArcPdfApp {
             len if index >= len => Some(len - 1),
             _ => Some(index),
         };
+        if self.tabs.is_empty() {
+            self.view = View::Library;
+            self.status = "Library".to_owned();
+        }
     }
 
     fn close_active_tab(&mut self) {
@@ -517,8 +587,7 @@ impl ArcPdfApp {
             Action::NextTab => self.select_next_tab(),
             Action::PreviousTab => self.select_previous_tab(),
             Action::Library => {
-                self.tabs.clear();
-                self.active_tab = None;
+                self.view = View::Library;
                 self.status = "Library".to_owned();
             }
             Action::Settings => self.show_settings = !self.show_settings,
@@ -767,9 +836,7 @@ impl ArcPdfApp {
             }
             MenuAction::Find => {
                 if let Some(index) = self.active_tab {
-                    if !self.tabs[index].sidebar_open {
-                        self.tabs[index].sidebar_open = true;
-                    }
+                    self.split.open = true;
                     self.tabs[index].sidebar_mode = SidebarMode::Navigation;
                     self.tabs[index].nav.select_search_panel();
                 }
@@ -922,11 +989,6 @@ impl ArcPdfApp {
             MenuAction::GoForward => self.perform_action(Action::GoForward, ctx),
             MenuAction::Minimize => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
             MenuAction::ZoomWindow => {
-                let maximized = self
-                    .active_tab
-                    .map(|_| false)
-                    .unwrap_or(false);
-                let _ = maximized;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
             }
             MenuAction::MainWindow | MenuAction::BringAllToFront => {
@@ -936,99 +998,153 @@ impl ArcPdfApp {
         }
     }
 
-    fn top_menu(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx();
-        let open_label = self.actions.menu_label(Action::Open, ctx);
-        let save_label = self.actions.menu_label(Action::Save, ctx);
-        let close_label = self.actions.menu_label(Action::CloseTab, ctx);
-        let quit_label = self.actions.menu_label(Action::Quit, ctx);
-        let undo_label = self.actions.menu_label(Action::Undo, ctx);
-        let redo_label = self.actions.menu_label(Action::Redo, ctx);
-        let library_label = self.actions.menu_label(Action::Library, ctx);
-        let about_label = self.actions.menu_label(Action::About, ctx);
-
-        egui::Panel::top("arc_top_menu").show(ui, |ui| {
-            egui::MenuBar::new().ui(ui, |ui| {
-                ui.menu_button("File", |ui| {
-                    if ui.button(open_label).clicked() {
-                        self.open_file_dialog();
-                    }
-                    if ui.button(save_label).clicked() {
-                        self.perform_action(Action::Save, ui.ctx());
-                    }
-                    ui.separator();
-                    if ui.button(close_label).clicked() {
-                        self.close_active_tab();
-                    }
-                    if ui.button(quit_label).clicked() {
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                });
-                ui.menu_button("Edit", |ui| {
-                    if ui.button(undo_label).clicked() {
-                        self.perform_action(Action::Undo, ui.ctx());
-                    }
-                    if ui.button(redo_label).clicked() {
-                        self.perform_action(Action::Redo, ui.ctx());
-                    }
-                });
-                ui.menu_button("View", |ui| {
-                    if ui.button(library_label).clicked() {
-                        self.status = "Library is shown when no document is open".to_owned();
-                    }
-                });
-                ui.menu_button("Go", |ui| {
-                    for action in [
-                        Action::FirstPage,
-                        Action::PreviousPage,
-                        Action::NextPage,
-                        Action::LastPage,
-                        Action::GoBack,
-                        Action::GoForward,
-                    ] {
-                        if ui.button(action.label()).clicked() {
-                            self.status = format!("{} will be wired with the canvas migration", action.label());
-                            }
-                    }
-                });
-                ui.menu_button("Help", |ui| {
-                    if ui.button(about_label).clicked() {
-                        self.show_about = true;
-                    }
-                });
-            });
-        });
+    /// Middle-truncate to the GPUI character cap, then end-truncate to fit the tab.
+    fn tab_title_text(
+        ui: &egui::Ui,
+        title: &str,
+        max_width: f32,
+        font_id: &FontId,
+        color: Color32,
+    ) -> String {
+        let chars: Vec<char> = title.chars().collect();
+        let mut text = if chars.len() > TAB_TITLE_MAX_CHARS {
+            let keep = TAB_TITLE_MAX_CHARS - 1;
+            let left = keep / 2;
+            let right = keep - left;
+            format!(
+                "{}…{}",
+                chars[..left].iter().collect::<String>(),
+                chars[chars.len() - right..].iter().collect::<String>()
+            )
+        } else {
+            title.to_owned()
+        };
+        while ui
+            .painter()
+            .layout_no_wrap(text.clone(), font_id.clone(), color)
+            .size()
+            .x
+            > max_width
+        {
+            let len = text.chars().count();
+            if len <= 1 {
+                return "…".to_owned();
+            }
+            text = format!("{}…", text.chars().take(len - 1).collect::<String>());
+        }
+        text
     }
 
-    fn tab_strip(&mut self, ui: &mut egui::Ui) {
+    /// Document tab strip, matching the old GPUI `TabbedPdfWindow::render_tabs`.
+    fn tab_strip(&mut self, ui: &mut egui::Ui, rect: Rect) {
         if self.tabs.is_empty() {
             return;
         }
-        let tabs: Vec<(usize, String, bool)> = self
-            .tabs
-            .iter()
-            .enumerate()
-            .map(|(index, tab)| (index, tab.title.clone(), self.active_tab == Some(index)))
-            .collect();
+        let dark = ui.visuals().dark_mode;
+        let (bar_bg, tab_bg, active_text, muted, hover_bg) = if dark {
+            (
+                Color32::from_rgb(0x2C, 0x2E, 0x2D),
+                Color32::from_rgb(0x45, 0x49, 0x47),
+                Color32::from_rgb(0xF2, 0xF3, 0xF2),
+                Color32::from_rgb(0xA8, 0xAB, 0xAA),
+                Color32::from_rgb(0x3A, 0x3D, 0x3B),
+            )
+        } else {
+            (
+                Color32::from_rgb(0xE4, 0xE5, 0xE6),
+                Color32::from_rgb(0xFF, 0xFF, 0xFF),
+                Color32::from_rgb(0x1D, 0x1D, 0x1F),
+                Color32::from_rgb(0x6E, 0x6E, 0x73),
+                Color32::from_rgb(0xF3, 0xF3, 0xF4),
+            )
+        };
+
+        let bar_rect = rect.shrink2(Vec2::new(TAB_BAR_MARGIN, 0.0));
+        ui.painter().rect_filled(bar_rect, 16.0, bar_bg);
+
+        let count = self.tabs.len();
+        let inner = bar_rect.shrink2(Vec2::new(TAB_INSET, 0.0));
+        let tab_width = (inner.width() - (count - 1) as f32 * TAB_GAP) / count as f32;
+        let tab_top = bar_rect.center().y - TAB_HEIGHT * 0.5;
+        let close_icon =
+            crate::icons::white_icon(ui.ctx(), TAB_CLOSE_SVG, "pdf_tab_close", TAB_CLOSE_ICON);
+        let font_id = FontId::proportional(TAB_TEXT_SIZE);
+
         let mut activate = None;
         let mut close = None;
-        let mut add = false;
 
-        egui::Panel::top("arc_document_tabs").show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (index, title, selected) in tabs {
-                    if ui.selectable_label(selected, title).clicked() {
-                        activate = Some(index);
-                    }
-                    if ui.small_button("×").clicked() {
-                        close = Some(index);
-                    }
-                }
-                if ui.small_button("+").clicked() {
-                    add = true;
-                }
-            });
-        });
+        for index in 0..count {
+            let selected = self.active_tab == Some(index);
+            let tab_rect = Rect::from_min_size(
+                Pos2::new(inner.min.x + index as f32 * (tab_width + TAB_GAP), tab_top),
+                Vec2::new(tab_width, TAB_HEIGHT),
+            );
+            let tab_response = ui.interact(
+                tab_rect,
+                Id::unique(IdSalt::new(("pdf-document-tab", index))),
+                Sense::click(),
+            );
+            if tab_response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            let fill = if selected {
+                tab_bg
+            } else if tab_response.hovered() {
+                hover_bg
+            } else {
+                bar_bg
+            };
+            ui.painter().rect_filled(tab_rect, 13.0, fill);
+
+            let text_color = if selected { active_text } else { muted };
+
+            let close_rect = Rect::from_min_size(
+                Pos2::new(
+                    tab_rect.min.x + TAB_PAD_X,
+                    tab_rect.center().y - TAB_CLOSE_SIZE * 0.5,
+                ),
+                Vec2::new(TAB_CLOSE_SIZE, TAB_CLOSE_SIZE),
+            );
+            let close_response = ui.interact(
+                close_rect,
+                Id::unique(IdSalt::new(("pdf-document-tab-close", index))),
+                Sense::click(),
+            );
+            if close_response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if let Some(texture) = &close_icon {
+                let icon_rect =
+                    Rect::from_center_size(close_rect.center(), Vec2::splat(TAB_CLOSE_ICON));
+                ui.painter().image(
+                    texture.id(),
+                    icon_rect,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    text_color,
+                );
+            }
+            if close_response.clicked() {
+                close = Some(index);
+                continue;
+            }
+
+            let title_left = close_rect.max.x + TAB_CHILD_GAP;
+            let title_right = tab_rect.max.x - TAB_PAD_X - TAB_SPACER_WIDTH;
+            let title_width = (title_right - title_left).max(0.0);
+            let title =
+                Self::tab_title_text(ui, &self.tabs[index].title, title_width, &font_id, text_color);
+            ui.painter().text(
+                Pos2::new(title_left + title_width * 0.5, tab_rect.center().y),
+                Align2::CENTER_CENTER,
+                title,
+                font_id.clone(),
+                text_color,
+            );
+
+            if tab_response.clicked() {
+                activate = Some(index);
+            }
+        }
 
         if let Some(index) = activate {
             self.active_tab = Some(index);
@@ -1036,52 +1152,6 @@ impl ArcPdfApp {
         if let Some(index) = close {
             self.close_tab(index);
         }
-        if add {
-            self.open_file_dialog();
-        }
-    }
-
-    fn central_area(&mut self, ui: &mut egui::Ui) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            if let Some(index) = self.active_tab {
-                if let Some(tab) = self.tabs.get_mut(index) {
-                    ui.horizontal(|ui| {
-                        ui.heading(&tab.title);
-                        ui.label(format!("— {}", tab.path.display()));
-                    });
-                    ui.separator();
-                    let ready = matches!(tab.load, TabLoadState::Ready);
-                    match &tab.load {
-                        TabLoadState::Loading(_) => {
-                            ui.horizontal(|ui| {
-                                ui.spinner();
-                                ui.label("Opening PDF…");
-                            });
-                        }
-                        TabLoadState::Ready => {}
-                        TabLoadState::Failed(error) => {
-                            ui.colored_label(egui::Color32::RED, error);
-                        }
-                    }
-                    if ready {
-                        if let Some(reader) = tab.reader.as_mut() {
-                            reader.toolbar(ui, &tab.actor);
-                            ui.separator();
-                            reader.draw(ui, &tab.actor, &tab.path);
-                        }
-                    }
-                }
-            } else {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(ui.available_height() * 0.25);
-                    ui.heading("Arc PDF");
-                    ui.label("Open a PDF to begin.");
-                    if ui.button("Open PDF…").clicked() {
-                        self.open_file_dialog();
-                    }
-                });
-            }
-        });
     }
 
     fn aux_windows(&mut self, ctx: &egui::Context) {
@@ -1137,8 +1207,6 @@ impl ArcPdfApp {
                             if self.theme_preference != previous_theme {
                                 ctx.set_theme(self.theme_preference);
                             }
-                            ui.separator();
-                            ui.label(format!("Window state: {:?}", crate::window_state::path()));
                         }
                         SettingsSection::AiProvider => {
                             ui.heading("AI Provider");
@@ -1294,28 +1362,22 @@ impl ArcPdfApp {
     fn handle_pdf_toolbar_action(&mut self, action: PdfToolbarAction, ctx: &egui::Context) {
         match action {
             PdfToolbarAction::Home => {
-                self.tabs.clear();
-                self.active_tab = None;
-                self.status = "Library".to_owned();
+                self.perform_action(Action::Library, ctx);
             }
             PdfToolbarAction::ToggleSidebar => {
-                if let Some(index) = self.active_tab {
-                    if let Some(tab) = self.tabs.get_mut(index) {
-                        tab.sidebar_open = !tab.sidebar_open;
-                    }
-                }
+                self.split.open = !self.split.open;
             }
             PdfToolbarAction::ToggleAi => {
                 let Some(index) = self.active_tab else {
                     return;
                 };
                 let tab = &mut self.tabs[index];
-                if tab.sidebar_open && tab.sidebar_mode == SidebarMode::Ai {
-                    tab.sidebar_open = false;
+                if self.split.open && tab.sidebar_mode == SidebarMode::Ai {
+                    self.split.open = false;
                     return;
                 }
                 tab.sidebar_mode = SidebarMode::Ai;
-                tab.sidebar_open = true;
+                self.split.open = true;
                 let title = tab.title.clone();
                 let page_count = tab
                     .reader
@@ -1346,9 +1408,10 @@ impl ArcPdfApp {
                 });
                 tab.ai.set_document(document_id, ctx);
                 tab.ai.prefetch_page_texts(&tab.actor, page_count);
-                if tab.nav.width() < 300.0 {
-                    tab.nav.set_width(300.0);
+                if self.split.width < 300.0 {
+                    self.split.width = 300.0;
                 }
+                self.split.open = true;
             }
             PdfToolbarAction::SetWorkMode(mode) => {
                 if let Some(index) = self.active_tab {
@@ -1546,11 +1609,22 @@ impl ArcPdfApp {
         match action {
             LibraryAction::OpenPath(path) => self.open_document(path),
             LibraryAction::OpenFileDialog => self.open_file_dialog(),
+            LibraryAction::BackToApp => self.show_document_view(),
             LibraryAction::BatchProcessing => {
                 self.batch.present(None, Vec::new());
                 self.show_batch = true;
             }
         }
+    }
+
+    /// Return from the Library view to the previously active document tab.
+    fn show_document_view(&mut self) {
+        if self.tabs.is_empty() {
+            return;
+        }
+        self.active_tab = Some(self.active_tab.unwrap_or(0).min(self.tabs.len() - 1));
+        self.view = View::Document;
+        self.status = "Document".to_owned();
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -1581,15 +1655,13 @@ impl ArcPdfApp {
 }
 
 impl ArcPdfApp {
-    /// Library and PDFWindow each remember their own position and size, like
-    /// the old GPUI `window_state.rs`.
-    fn sync_window_frame(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
-        let mode = if self.tabs.is_empty() {
-            WindowFrameKey::Library
-        } else {
-            WindowFrameKey::Pdf
-        };
-        self.window_frames.sync(ctx, frame, mode);
+    /// Persist the sidebar split immediately after a drag so even a forced
+    /// restart remembers the last width without waiting for the autosave timer.
+    fn persist_split(&self, frame: &mut eframe::Frame) {
+        if let Some(storage) = frame.storage_mut() {
+            eframe::set_value(storage, SPLIT_STORAGE_KEY, &self.split);
+            storage.flush();
+        }
     }
 }
 
@@ -1598,12 +1670,14 @@ impl App for ArcPdfApp {
         [0.0, 0.0, 0.0, 0.0]
     }
 
-    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, SPLIT_STORAGE_KEY, &self.split);
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if dock_reopen::take_request() {
+            // Restore the window and its current view/document state.
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            self.tabs.clear();
-            self.active_tab = None;
-            self.status = "Library".to_owned();
         }
         if ctx.input(|input| input.viewport().close_requested()) {
             if !self.allow_close {
@@ -1629,33 +1703,26 @@ impl App for ArcPdfApp {
         }
         self.poll_tabs(ctx);
         self.aux_windows(ctx);
-        self.sync_window_frame(ctx, frame);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         window_chrome::sync_traffic_lights(frame, ui.ctx());
-        if self.tabs.is_empty() {
-            self.sidebar_glass.sync(
-                self.library.sidebar_width(),
-                frame,
-                ui.visuals().dark_mode,
-            );
-            if let Some(action) = self.library.ui(ui) {
+        if self.view == View::Library || self.tabs.is_empty() {
+            self.sidebar_glass
+                .sync(self.split.width(), frame, ui.visuals().dark_mode);
+            let was_dragging = self.split.dragging;
+            if let Some(action) = self.library.ui(ui, &mut self.split, !self.tabs.is_empty()) {
                 self.handle_library_action(action);
+            }
+            if was_dragging && !self.split.dragging {
+                self.persist_split(frame);
             }
             return;
         }
-        if self.tabs.len() > 1 {
-            self.tab_strip(ui);
-        }
         let root = ui.max_rect();
         let index = self.active_tab.expect("PDF branch requires an active tab");
-        let sidebar_open = self.tabs[index].sidebar_open;
-        let sidebar_width = if sidebar_open {
-            self.tabs[index].nav.width()
-        } else {
-            0.0
-        };
+        let sidebar_open = self.split.open;
+        let sidebar_width = self.split.width();
         let inspector_open = self.tabs[index].inspector.is_open();
         let inspector_width = if inspector_open {
             self.tabs[index].inspector.width()
@@ -1677,14 +1744,30 @@ impl App for ArcPdfApp {
             root.min,
             Pos2::new(root.max.x, root.min.y + TITLEBAR_HEIGHT),
         );
-        let content_rect = Rect::from_min_max(
+        // The document tab bar lives below the titlebar toolbar, inside the
+        // content column between the left sidebar and the right inspector.
+        let tab_bar_height = if self.tabs.len() > 1 { TAB_BAR_HEIGHT } else { 0.0 };
+        let tab_bar_rect = Rect::from_min_max(
             Pos2::new(content_min.x, titlebar_rect.max.y),
+            Pos2::new(content_max.x, titlebar_rect.max.y + tab_bar_height),
+        );
+        let content_rect = Rect::from_min_max(
+            Pos2::new(content_min.x, tab_bar_rect.max.y),
             content_max,
         );
         ui.painter()
             .rect_filled(titlebar_rect, 0.0, ui.visuals().panel_fill);
+        // Cover the native glass underlap in the tab-bar row too, otherwise the
+        // 12pt glass rim shows as a seam between the sidebar and the tab strip.
+        if tab_bar_height > 0.0 {
+            ui.painter()
+                .rect_filled(tab_bar_rect, 0.0, ui.visuals().panel_fill);
+        }
         ui.painter()
             .rect_filled(content_rect, 0.0, ui.visuals().panel_fill);
+        if tab_bar_height > 0.0 {
+            self.tab_strip(ui, tab_bar_rect);
+        }
 
         if sidebar_open {
             let sidebar_rect = Rect::from_min_size(
@@ -1707,7 +1790,7 @@ impl App for ArcPdfApp {
                 },
             );
             if self.tabs[index].nav.take_collapse_request() {
-                self.tabs[index].sidebar_open = false;
+                self.split.open = false;
             }
             if let Some((page, annot_index, contents, color)) =
                 self.tabs[index].nav.take_annotation_panel_request()
@@ -1738,11 +1821,11 @@ impl App for ArcPdfApp {
                     .max_rect(window_titlebar_rect)
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 |ui| {
-                    pdf_window::toolbar(
+                    pdf_toolbar::toolbar(
                         ui,
                         icons,
                         &tab.title,
-                        tab.sidebar_open,
+                        sidebar_open,
                         tab.work_mode,
                         left_inset,
                     )
@@ -1894,8 +1977,8 @@ impl App for ArcPdfApp {
         // page textures cover it even though the rect is inside content_rect.
         let work_toolbar_action = if self.tabs[index].work_mode != WorkMode::Read {
             let toolbar_rect = Rect::from_min_max(
-                Pos2::new(content_min.x + 12.0, titlebar_rect.max.y + 10.0),
-                Pos2::new(content_max.x - 12.0, titlebar_rect.max.y + 52.0),
+                Pos2::new(content_min.x + 12.0, content_rect.min.y + 10.0),
+                Pos2::new(content_max.x - 12.0, content_rect.min.y + 52.0),
             );
             let tab = self.tabs.get_mut(index).expect("active tab must exist");
             let clipboard_ready = tab.pages.has_clipboard();
@@ -1919,22 +2002,21 @@ impl App for ArcPdfApp {
         };
 
         if sidebar_open {
-            let mut width = self.tabs[index].nav.width();
-            let mut dragging = self.tabs[index].nav.is_dragging();
+            let was_dragging = self.split.dragging;
             window_chrome::vertical_split(
                 ui,
                 "pdf-sidebar-resize",
                 SplitEdge::Left,
                 root.min.x + sidebar_width,
                 root,
-                &mut dragging,
-                &mut width,
-                crate::navigation::SIDEBAR_MIN,
-                crate::navigation::SIDEBAR_MAX,
+                &mut self.split.dragging,
+                &mut self.split.width,
+                SIDEBAR_MIN,
+                SIDEBAR_MAX,
             );
-            let nav = &mut self.tabs[index].nav;
-            nav.set_dragging(dragging);
-            nav.set_width(width);
+            if was_dragging && !self.split.dragging {
+                self.persist_split(frame);
+            }
         }
 
         if inspector_open {

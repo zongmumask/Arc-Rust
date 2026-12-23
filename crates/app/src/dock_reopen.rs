@@ -3,7 +3,7 @@
 //! eframe/winit 0.30 does not expose `applicationShouldHandleReopen:`.
 //! We add that selector to winit's `WinitApplicationDelegate` so clicking the
 //! Dock icon after hiding the window requests a repaint. The app then shows
-//! the viewport again and returns to Library.
+//! the viewport again, preserving its current view and open documents.
 
 #[cfg(target_os = "macos")]
 mod macos {

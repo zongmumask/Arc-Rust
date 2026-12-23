@@ -3,8 +3,8 @@
 //! that changes the first page or deletes it cannot reuse a stale image.
 
 use arc_pdf_model::PageId;
-use image::imageops::{overlay, resize, FilterType};
-use image::{Rgba, RgbaImage};
+use image::imageops::{resize, FilterType};
+use image::RgbaImage;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -51,6 +51,7 @@ pub fn key_for(path: &Path, kind: ThumbnailKind) -> Option<ThumbnailKey> {
 
 #[derive(Clone, Debug)]
 pub struct GeneratedThumbnail {
+    /// Exact raster dimensions of the rendered page, with no padding canvas.
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
@@ -75,19 +76,11 @@ pub fn generate(path: &Path, kind: ThumbnailKind) -> Option<GeneratedThumbnail> 
     let width = source.width().min(target_width);
     let height = source.height().min(target_height);
     let fitted = resize(&source, width, height, FilterType::Lanczos3);
-    let mut canvas =
-        RgbaImage::from_pixel(target_width, target_height, Rgba([255, 255, 255, 255]));
-    overlay(
-        &mut canvas,
-        &fitted,
-        (target_width - width) as i64 / 2,
-        (target_height - height) as i64 / 2,
-    );
 
     Some(GeneratedThumbnail {
-        width: target_width,
-        height: target_height,
-        rgba: canvas.into_raw(),
+        width,
+        height,
+        rgba: fitted.into_raw(),
     })
 }
 
@@ -107,7 +100,7 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/smoke.pdf");
         let image = generate(&path, ThumbnailKind::List).expect("first-page thumbnail");
         assert_eq!(image.width, 80);
-        assert_eq!(image.height, 112);
-        assert_eq!(image.rgba.len(), 80 * 112 * 4);
+        assert_eq!(image.height, 101);
+        assert_eq!(image.rgba.len(), (image.width * image.height * 4) as usize);
     }
 }

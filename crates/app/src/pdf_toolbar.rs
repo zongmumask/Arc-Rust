@@ -1,4 +1,4 @@
-//! egui replacement for the old GPUI `PdfWindow` titlebar toolbar.
+//! PDF document toolbar in the single Arc PDF window's titlebar row.
 //!
 //! This slice only draws the toolbar and leaves the content column to
 //! `ReaderState`. Left/right panels are intentionally not rendered yet.
@@ -7,7 +7,7 @@ use egui::{Button, Context, Id, IdSalt, Image, Pos2, Rect, Response, TextureHand
 use std::collections::HashMap;
 
 use crate::icons::white_icon;
-use crate::theme::TOOLBAR_ICON_SIZE;
+use crate::theme::{accent_alpha, TOOLBAR_ICON_SIZE};
 
 const HOME_SVG: &[u8] = include_bytes!("../../../assets/svg/toolbar_home.svg");
 const SIDEBAR_SVG: &[u8] = include_bytes!("../../../assets/svg/toolbar_sidebar.svg");
@@ -22,10 +22,8 @@ const TOOLS_SVG: &[u8] = include_bytes!("../../../assets/svg/mode_tools.svg");
 
 /// Uniform toolbar button height so every item shares the same centre line.
 const TOOLBAR_BUTTON_HEIGHT: f32 = 26.0;
-/// Lift the toolbar icons slightly above the title's optical centre line.
-const TOOLBAR_ICON_RISE: f32 = 4.0;
-const END_PILL_WIDTH: f32 = 44.0;
-const END_PILL_RADIUS: f32 = 14.0;
+/// Hit-target width for the leading home and trailing share buttons (no visible border).
+const END_BUTTON_WIDTH: f32 = 44.0;
 const TITLE_WIDTH: f32 = 240.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,20 +88,12 @@ impl PdfIcons {
     }
 }
 
-fn draw_end_pill(ui: &Ui, rect: Rect) {
-    let visuals = ui.visuals();
-    let fill = if visuals.dark_mode {
-        egui::Color32::from_white_alpha(20)
-    } else {
-        egui::Color32::from_white_alpha(225)
-    };
-    ui.painter().rect_filled(rect, END_PILL_RADIUS, fill);
-    ui.painter().rect_stroke(
-        rect,
-        END_PILL_RADIUS,
-        visuals.widgets.noninteractive.bg_stroke,
-        egui::StrokeKind::Inside,
-    );
+fn toolbar_hover_fill<T>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> T) -> T {
+    let previous = ui.visuals().widgets.hovered.weak_bg_fill;
+    ui.visuals_mut().widgets.hovered.weak_bg_fill = accent_alpha(38);
+    let result = add(ui);
+    ui.visuals_mut().widgets.hovered.weak_bg_fill = previous;
+    result
 }
 
 fn icon_button_at(
@@ -114,19 +104,21 @@ fn icon_button_at(
     selected: bool,
     rect: Rect,
 ) -> Response {
-    let response = if let Some(texture) = icons.textures.get(&icon) {
-        let color = if selected {
-            ui.visuals().widgets.active.text_color()
+    let response = toolbar_hover_fill(ui, |ui| {
+        if let Some(texture) = icons.textures.get(&icon) {
+            let color = if selected {
+                ui.visuals().widgets.active.text_color()
+            } else {
+                ui.visuals().text_color()
+            };
+            let image = Image::new(texture)
+                .fit_to_exact_size(Vec2::splat(TOOLBAR_ICON_SIZE))
+                .tint(color);
+            ui.put(rect, Button::new(image).frame(false).min_size(rect.size()))
         } else {
-            ui.visuals().text_color()
-        };
-        let image = Image::new(texture)
-            .fit_to_exact_size(Vec2::splat(TOOLBAR_ICON_SIZE))
-            .tint(color);
-        ui.put(rect, Button::new(image).frame(false).min_size(rect.size()))
-    } else {
-        ui.put(rect, Button::new(hover).frame(false).min_size(rect.size()))
-    };
+            ui.put(rect, Button::new(hover).frame(false).min_size(rect.size()))
+        }
+    });
     response.on_hover_text(hover)
 }
 
@@ -139,20 +131,21 @@ fn icon_button(
 ) -> Response {
     let size = Vec2::new(20.0, TOOLBAR_BUTTON_HEIGHT);
     let (_, allocated) = ui.allocate_space(size);
-    let raised = allocated.translate(Vec2::new(0.0, -TOOLBAR_ICON_RISE));
-    let response = if let Some(texture) = icons.textures.get(&icon) {
-        let color = if selected {
-            ui.visuals().widgets.active.text_color()
+    let response = toolbar_hover_fill(ui, |ui| {
+        if let Some(texture) = icons.textures.get(&icon) {
+            let color = if selected {
+                ui.visuals().widgets.active.text_color()
+            } else {
+                ui.visuals().text_color()
+            };
+            let image = Image::new(texture)
+                .fit_to_exact_size(Vec2::splat(TOOLBAR_ICON_SIZE))
+                .tint(color);
+            ui.put(allocated, Button::new(image).frame(false).min_size(size))
         } else {
-            ui.visuals().text_color()
-        };
-        let image = Image::new(texture)
-            .fit_to_exact_size(Vec2::splat(TOOLBAR_ICON_SIZE))
-            .tint(color);
-        ui.put(raised, Button::new(image).frame(false).min_size(size))
-    } else {
-        ui.put(raised, Button::new(hover).frame(false).min_size(size))
-    };
+            ui.put(allocated, Button::new(hover).frame(false).min_size(size))
+        }
+    });
     response.on_hover_text(hover)
 }
 
@@ -162,7 +155,7 @@ pub struct PdfToolbarOutput {
     pub blank_rects: Vec<Rect>,
 }
 
-/// Draw the PDF document toolbar into the 52pt native titlebar row.
+/// Draw the PDF document toolbar into the native titlebar row.
 pub fn toolbar(
     ui: &mut Ui,
     icons: &PdfIcons,
@@ -173,7 +166,7 @@ pub fn toolbar(
 ) -> PdfToolbarOutput {
     let mut action = None;
     let toolbar_rect = ui.max_rect();
-    let center_y = toolbar_rect.center().y - TOOLBAR_ICON_RISE;
+    let center_y = toolbar_rect.center().y;
     let top = center_y - TOOLBAR_BUTTON_HEIGHT * 0.5;
     let content_start = toolbar_rect.min.x + left_inset;
 
@@ -197,11 +190,11 @@ pub fn toolbar(
 
     let home_rect = Rect::from_min_size(
         Pos2::new(cursor_x, top),
-        Vec2::new(END_PILL_WIDTH, TOOLBAR_BUTTON_HEIGHT),
+        Vec2::new(END_BUTTON_WIDTH, TOOLBAR_BUTTON_HEIGHT),
     );
     let share_rect = Rect::from_min_size(
-        Pos2::new(toolbar_rect.max.x - 16.0 - END_PILL_WIDTH, top),
-        Vec2::new(END_PILL_WIDTH, TOOLBAR_BUTTON_HEIGHT),
+        Pos2::new(toolbar_rect.max.x - 16.0 - END_BUTTON_WIDTH, top),
+        Vec2::new(END_BUTTON_WIDTH, TOOLBAR_BUTTON_HEIGHT),
     );
 
     // Comment → Tools is one group, centred on the content column.
@@ -219,9 +212,6 @@ pub fn toolbar(
         Pos2::new(title_start, top),
         Vec2::new(title_width, TOOLBAR_BUTTON_HEIGHT),
     );
-
-    draw_end_pill(ui, home_rect);
-    draw_end_pill(ui, share_rect);
 
     let inner_size = Vec2::splat(TOOLBAR_ICON_SIZE);
     let home_button_rect = Rect::from_center_size(home_rect.center(), inner_size);

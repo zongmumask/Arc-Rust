@@ -52,10 +52,8 @@ pub struct ReaderState {
         (usize, usize),
         oneshot::Receiver<Result<Option<AnnotationVectorSnapshot>, ActorError>>,
     >,
-    search_query: String,
     search_hits: Vec<TextSearchHit>,
     focused_search_hit: Option<(usize, arc_pdf_model::Rect)>,
-    search_pending: Option<oneshot::Receiver<Result<Vec<TextSearchHit>, ActorError>>>,
     text_selection: Option<TextSelection>,
     selection_drag: Option<SelectionDrag>,
     selection_pending: Option<oneshot::Receiver<Result<Option<TextSelection>, ActorError>>>,
@@ -128,10 +126,8 @@ impl ReaderState {
             annotations_pending: Some(actor.annotations()),
             vector_geometry: HashMap::new(),
             geometry_pending: HashMap::new(),
-            search_query: String::new(),
             search_hits: Vec::new(),
             focused_search_hit: None,
-            search_pending: None,
             text_selection: None,
             selection_drag: None,
             selection_pending: None,
@@ -350,8 +346,6 @@ impl ReaderState {
         self.geometry_pending.clear();
         self.search_hits.clear();
         self.focused_search_hit = None;
-        self.search_pending = None;
-        self.search_query.clear();
         self.text_selection = None;
         self.selection_drag = None;
         self.selection_pending = None;
@@ -411,62 +405,6 @@ impl ReaderState {
                 .push(egui::OutputCommand::CopyText(text.to_owned()))
         });
         true
-    }
-
-    pub fn toolbar(&mut self, ui: &mut Ui, actor: &PdfiumActor) {
-        ui.horizontal(|ui| {
-            if ui.button("−").clicked() {
-                self.zoom_out();
-            }
-            ui.label(format!("{:.0}%", self.last_scale * 100.0));
-            if ui.button("+").clicked() {
-                self.zoom_in();
-            }
-            if ui
-                .selectable_label(self.zoom_mode == ZoomMode::FitWidth, "Fit Width")
-                .clicked()
-            {
-                self.set_zoom_mode(ZoomMode::FitWidth);
-            }
-            if ui
-                .selectable_label(self.zoom_mode == ZoomMode::FitPage, "Fit Page")
-                .clicked()
-            {
-                self.set_zoom_mode(ZoomMode::FitPage);
-            }
-            ui.separator();
-            ui.label(format!("Page {} / {}", self.current_page + 1, self.page_count()));
-            ui.separator();
-            if ui
-                .text_edit_singleline(&mut self.search_query)
-                .lost_focus()
-                && ui.input(|input| input.key_pressed(egui::Key::Enter))
-            {
-                self.search_pending = Some(actor.search(self.search_query.clone()));
-            }
-            if ui.button("Find").clicked() {
-                self.search_pending = Some(actor.search(self.search_query.clone()));
-            }
-            if !self.search_hits.is_empty() {
-                ui.label(format!("{} hits", self.search_hits.len()));
-            }
-        });
-        self.poll_search(ui.ctx());
-    }
-
-    fn poll_search(&mut self, ctx: &Context) {
-        let Some(mut receiver) = self.search_pending.take() else {
-            return;
-        };
-        match receiver.try_recv() {
-            Ok(Some(Ok(hits))) => {
-                self.search_hits = hits;
-                ctx.request_repaint();
-            }
-            Ok(Some(Err(error))) => log::debug!("search failed: {error}"),
-            Ok(None) => self.search_pending = Some(receiver),
-            Err(_) => {}
-        }
     }
 
     fn poll_selection(&mut self, actor: &PdfiumActor, ctx: &Context) {
@@ -1855,9 +1793,10 @@ fn raster_to_color_image(raster: &Raster) -> ColorImage {
             pixels.resize(pixels.len() + raster.width, Color32::WHITE);
             continue;
         }
-        for rgba in raster.pixels[start..end].chunks_exact(4) {
+        // PDFium renders into FPDFBitmap_BGRA; egui ColorImage expects RGBA.
+        for bgra in raster.pixels[start..end].chunks_exact(4) {
             pixels.push(Color32::from_rgba_unmultiplied(
-                rgba[0], rgba[1], rgba[2], rgba[3],
+                bgra[2], bgra[1], bgra[0], bgra[3],
             ));
         }
     }
@@ -1887,8 +1826,9 @@ mod tests {
             width: 2,
             height: 2,
             stride: 12,
+            // BGRA bytes from PDFium: red = [0, 0, 255, 255], blue = [255, 0, 0, 255].
             pixels: vec![
-                255, 0, 0, 255, 0, 255, 0, 255, 9, 9, 9, 9, 0, 0, 255, 255, 255, 255, 255, 255,
+                0, 0, 255, 255, 0, 255, 0, 255, 9, 9, 9, 9, 255, 0, 0, 255, 255, 255, 255, 255,
                 9, 9, 9, 9,
             ],
         };

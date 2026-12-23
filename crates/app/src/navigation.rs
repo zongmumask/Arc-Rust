@@ -19,9 +19,6 @@ use crate::canvas::ReaderState;
 use crate::icons::white_icon;
 use crate::theme::{accent_alpha, ACCENT, TOOLBAR_ICON_SIZE};
 
-pub(crate) const SIDEBAR_MIN: f32 = 180.0;
-pub(crate) const SIDEBAR_MAX: f32 = 400.0;
-const SIDEBAR_WIDTH: f32 = 250.0;
 const HEADER_HEIGHT: f32 = 52.0;
 /// Matches old GPUI thumbnail `ScaleBucket::from_scale(2.0)`.
 const THUMB_SCALE: f32 = 2.0;
@@ -234,8 +231,6 @@ pub struct NavigationState {
     selected: NavPanel,
     tab_indicator_from: f32,
     tab_indicator_started: Option<Instant>,
-    width: f32,
-    dragging: bool,
     collapse_requested: bool,
     toggle_ai_requested: bool,
     page_count: usize,
@@ -288,8 +283,6 @@ impl NavigationState {
             selected: NavPanel::Thumbnail,
             tab_indicator_from: 0.0,
             tab_indicator_started: None,
-            width: SIDEBAR_WIDTH,
-            dragging: false,
             collapse_requested: false,
             toggle_ai_requested: false,
             page_count: 0,
@@ -330,22 +323,6 @@ impl NavigationState {
             thumb_pending: HashSet::new(),
             last_scrolled_page: None,
         }
-    }
-
-    pub fn width(&self) -> f32 {
-        self.width.clamp(SIDEBAR_MIN, SIDEBAR_MAX)
-    }
-
-    pub fn set_width(&mut self, width: f32) {
-        self.width = width.clamp(SIDEBAR_MIN, SIDEBAR_MAX);
-    }
-
-    pub fn set_dragging(&mut self, dragging: bool) {
-        self.dragging = dragging;
-    }
-
-    pub fn is_dragging(&self) -> bool {
-        self.dragging
     }
 
     pub fn select_search_panel(&mut self) {
@@ -1768,6 +1745,7 @@ fn nav_search_field(
         ui.add(
             egui::TextEdit::singleline(query)
                 .frame(egui::Frame::new())
+                .align(egui::Align2::LEFT_CENTER)
                 .hint_text(placeholder)
                 .desired_width(text_rect.width()),
         );
@@ -1868,9 +1846,10 @@ pub(crate) fn raster_image(raster: &Raster) -> ColorImage {
     for y in 0..raster.height {
         let start = y * stride;
         let end = (start + row).min(raster.pixels.len());
-        for rgba in raster.pixels[start..end].chunks_exact(4) {
+        // PDFium renders into FPDFBitmap_BGRA; egui ColorImage expects RGBA.
+        for bgra in raster.pixels[start..end].chunks_exact(4) {
             pixels.push(Color32::from_rgba_unmultiplied(
-                rgba[0], rgba[1], rgba[2], rgba[3],
+                bgra[2], bgra[1], bgra[0], bgra[3],
             ));
         }
     }
