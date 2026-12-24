@@ -137,6 +137,7 @@ pub struct WorkToolbarState {
     fillsign: FillSignTool,
     pages: Option<PagesTool>,
     pages_clipboard: bool,
+    pages_selected: usize,
     tools: Option<ToolsTool>,
     group_menu: Option<WorkGroup>,
     style_popover: bool,
@@ -178,6 +179,10 @@ impl WorkToolbarState {
 
     pub fn set_pages_clipboard(&mut self, available: bool) {
         self.pages_clipboard = available;
+    }
+
+    pub fn set_pages_selected(&mut self, count: usize) {
+        self.pages_selected = count;
     }
 
     fn select_markup(&mut self, tool: MarkupTool) -> Option<WorkToolbarAction> {
@@ -230,6 +235,7 @@ impl Default for WorkToolbarState {
             fillsign: FillSignTool::Selection,
             pages: None,
             pages_clipboard: false,
+            pages_selected: 0,
             tools: None,
             group_menu: None,
             style_popover: false,
@@ -384,6 +390,11 @@ pub fn ui(
 ) -> Option<WorkToolbarAction> {
     let ctx = ui.ctx().clone();
     let icons = state.icons.take().unwrap_or_else(|| IconSet::new(&ctx));
+    if mode == WorkMode::Pages {
+        let action = pages_toolbar_ui(ui, &icons, state);
+        state.icons = Some(icons);
+        return action;
+    }
     let mut action = None;
 
     // ThemeColor.tertiaryColor: 0xEFEFEF (light) / 0x323232 (dark).
@@ -742,6 +753,118 @@ fn fillsign_ui(ui: &mut Ui, icons: &IconSet, state: &mut WorkToolbarState) -> Op
             }
         }
     });
+    action
+}
+
+fn pages_toolbar_ui(
+    ui: &mut Ui,
+    icons: &IconSet,
+    state: &mut WorkToolbarState,
+) -> Option<WorkToolbarAction> {
+    const PILL_H: f32 = 42.0;
+    const WASH_H: f32 = 26.0;
+    const GAP: f32 = 8.0;
+    const INSET: f32 = 8.0;
+    const ICON: f32 = 22.0;
+    const FONT: f32 = 13.0;
+    let dark = ui.visuals().dark_mode;
+    let pill_bg = if dark {
+        Color32::from_rgb(0x32, 0x32, 0x32)
+    } else {
+        Color32::from_rgb(0xEF, 0xEF, 0xEF)
+    };
+    let fg = if dark { Color32::WHITE } else { Color32::BLACK };
+    let muted = if dark {
+        Color32::from_rgb(0x98, 0x98, 0x9D)
+    } else {
+        Color32::from_rgb(0x8E, 0x8E, 0x93)
+    };
+    let hover_bg = if dark {
+        Color32::from_white_alpha(51)
+    } else {
+        Color32::from_black_alpha(51)
+    };
+    let has_selection = state.pages_selected > 0;
+    let items: [(&str, &str, PagesTool, bool); 8] = [
+        ("pages_insert", "Insert Page", PagesTool::Insert, true),
+        ("pages_append", "Append File", PagesTool::Append, true),
+        ("pages_rotate", "Rotate", PagesTool::Rotate, has_selection),
+        ("pages_copy", "Copy", PagesTool::Copy, has_selection),
+        ("pages_paste", "Paste", PagesTool::Paste, state.pages_clipboard),
+        ("pages_extract", "Extract", PagesTool::Extract, has_selection),
+        ("pages_delete", "Delete", PagesTool::Delete, has_selection),
+        ("pages_exit", "Exit", PagesTool::Exit, true),
+    ];
+    let widths: Vec<f32> = items
+        .iter()
+        .map(|(_, title, ..)| {
+            let text_width: f32 = title
+                .chars()
+                .map(|ch| if ch.is_ascii() { 7.0 } else { 13.0 })
+                .sum();
+            49.0 + text_width
+        })
+        .collect();
+    let total_width = widths.iter().sum::<f32>()
+        + GAP * (items.len() - 1) as f32
+        + INSET * 2.0;
+    let pill_rect = Rect::from_center_size(
+        Pos2::new(
+            ui.max_rect().center().x,
+            ui.max_rect().min.y + 10.0 + PILL_H * 0.5,
+        ),
+        Vec2::new(total_width, PILL_H),
+    );
+    ui.painter().rect_filled(pill_rect, 10.0, pill_bg);
+    let mut cursor_x = pill_rect.min.x + INSET;
+    let mut action = None;
+    for ((name, title, tool, enabled), width) in items.into_iter().zip(widths) {
+        let button_rect = Rect::from_min_size(
+            Pos2::new(cursor_x, pill_rect.min.y),
+            Vec2::new(width, PILL_H),
+        );
+        let response = ui.interact(
+            button_rect,
+            ui.make_persistent_id(("pages-toolbar", name)),
+            if enabled {
+                egui::Sense::click()
+            } else {
+                egui::Sense::hover()
+            },
+        );
+        let color = if enabled { fg } else { muted };
+        if response.hovered() && enabled {
+            let wash_rect = Rect::from_center_size(button_rect.center(), Vec2::new(width, WASH_H));
+            ui.painter().rect_filled(wash_rect, 6.0, hover_bg);
+        }
+        if let Some(texture) = icons.0.get(name) {
+            let icon_rect = Rect::from_min_size(
+                Pos2::new(button_rect.min.x + 10.0, button_rect.center().y - ICON * 0.5),
+                Vec2::splat(ICON),
+            );
+            ui.painter().image(
+                texture.id(),
+                icon_rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                color,
+            );
+        }
+        ui.painter().text(
+            Pos2::new(
+                button_rect.min.x + 10.0 + ICON + 5.0,
+                button_rect.center().y,
+            ),
+            egui::Align2::LEFT_CENTER,
+            title,
+            egui::FontId::proportional(FONT),
+            color,
+        );
+        if response.clicked() && enabled {
+            state.pages = Some(tool);
+            action = Some(WorkToolbarAction::Pages(tool));
+        }
+        cursor_x += width + GAP;
+    }
     action
 }
 

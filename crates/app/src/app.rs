@@ -288,6 +288,7 @@ pub struct ArcPdfApp {
     tools_popover: bool,
     status: String,
     allow_close: bool,
+    pending_close_tab: Option<usize>,
     view: View,
     split: SplitState,
 }
@@ -301,6 +302,45 @@ impl ArcPdfApp {
         cc.egui_ctx.all_styles_mut(|style| {
             style.spacing.scroll.fade.strength = 0.0;
         });
+        for (theme, dark) in [(egui::Theme::Dark, true), (egui::Theme::Light, false)] {
+            let mut visuals = if dark {
+                egui::Visuals::dark()
+            } else {
+                egui::Visuals::light()
+            };
+            visuals.panel_fill = if dark {
+                Color32::from_rgb(0x1C, 0x1C, 0x1C)
+            } else {
+                Color32::WHITE
+            };
+            visuals.window_fill = visuals.panel_fill;
+            visuals.extreme_bg_color = if dark {
+                Color32::from_rgb(0x1C, 0x1C, 0x1E)
+            } else {
+                Color32::from_rgb(0xF7, 0xF7, 0xF7)
+            };
+            visuals.override_text_color = Some(if dark {
+                Color32::from_rgb(0xE7, 0xE7, 0xE7)
+            } else {
+                Color32::from_rgb(0x1D, 0x1D, 0x1F)
+            });
+            visuals.weak_text_color = Some(if dark {
+                Color32::from_rgb(0x98, 0x98, 0x9D)
+            } else {
+                Color32::from_rgb(0x6E, 0x6E, 0x73)
+            });
+            cc.egui_ctx.set_visuals_of(theme, visuals);
+        }
+        if let Ok(bytes) = std::fs::read("/Library/Fonts/SF-Pro-Text-Semibold.otf") {
+            cc.egui_ctx.add_font(egui::FontInsert {
+                name: "ArcTitleSemibold".to_owned(),
+                data: egui::FontData::from_owned(bytes),
+                families: vec![egui::InsertFontFamily {
+                    family: egui::FontFamily::Name("ArcTitleSemibold".into()),
+                    priority: egui::FontPriority::Highest,
+                }],
+            });
+        }
         // eframe feeds RawInput::system_theme into egui only on the first pass,
         // so ctx.theme() is still the Dark fallback at creation time.
         cc.egui_ctx.set_theme(egui::ThemePreference::System);
@@ -332,6 +372,7 @@ impl ArcPdfApp {
             tools_popover: false,
             status: "egui shell ready".to_owned(),
             allow_close: false,
+            pending_close_tab: None,
             view: if initial_paths.is_empty() {
                 View::Library
             } else {
@@ -355,6 +396,7 @@ impl ArcPdfApp {
             return;
         };
         log::info!("open_document: path={}", path.display());
+        self.persist_reading_position();
         arc_pdf_library::record(&path);
         if let Some(index) = self.tabs.iter().position(|tab| tab.path == path) {
             self.active_tab = Some(index);
@@ -379,6 +421,9 @@ impl ArcPdfApp {
     fn close_tab(&mut self, index: usize) {
         if index >= self.tabs.len() {
             return;
+        }
+        if self.active_tab == Some(index) {
+            self.persist_reading_position();
         }
         let actor = self.tabs[index].actor.clone();
         if let Some(session) = self.tabs[index].text_session.as_mut() {
@@ -526,7 +571,12 @@ impl ArcPdfApp {
                     info.page_sizes.first()
                 );
                 tab.nav.set_document(info.page_count, info.page_sizes.clone(), info.generation.0);
-                tab.reader = Some(ReaderState::new(info, &tab.actor, target_format));
+                let mut reader = ReaderState::new(info, &tab.actor, target_format);
+                if let Some((page, offset)) = arc_pdf_library::reading_position(&tab.path) {
+                    reader.restore_reading_position(page, offset);
+                    arc_pdf_library::touch_last_opened_at(&tab.path);
+                }
+                tab.reader = Some(reader);
                 tab.load = TabLoadState::Ready;
                 status = Some(format!("Loaded {}", tab.title));
             } else if let Some(error) = failure {
@@ -582,6 +632,7 @@ impl ArcPdfApp {
             Action::NextTab => self.select_next_tab(),
             Action::PreviousTab => self.select_previous_tab(),
             Action::Library => {
+                self.persist_reading_position();
                 self.view = View::Library;
                 self.status = "Library".to_owned();
             }
@@ -715,6 +766,7 @@ impl ArcPdfApp {
                 }
             }
             Action::Quit => {
+                crate::request_quit();
                 self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -786,6 +838,7 @@ impl ArcPdfApp {
             MenuAction::HideApp => ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false)),
             MenuAction::HideOthers | MenuAction::ShowAll => {}
             MenuAction::Quit => {
+                crate::request_quit();
                 self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -1143,7 +1196,7 @@ impl ArcPdfApp {
             self.active_tab = Some(index);
         }
         if let Some(index) = close {
-            self.close_tab(index);
+            self.pending_close_tab = Some(index);
         }
     }
 
@@ -1406,9 +1459,14 @@ impl ArcPdfApp {
                 }
                 self.split.open = true;
             }
-            PdfToolbarAction::SetWorkMode(mode) => {
+            PdfToolbarAction::SetWorkMode(requested) => {
                 if let Some(index) = self.active_tab {
                     if let Some(tab) = self.tabs.get_mut(index) {
+                        let mode = if tab.work_mode == requested {
+                            WorkMode::Read
+                        } else {
+                            requested
+                        };
                         tab.work_mode = mode;
                         self.tools_popover = mode == WorkMode::Tools;
                         if mode == WorkMode::Pages {
@@ -1619,31 +1677,17 @@ impl ArcPdfApp {
         self.status = "Document".to_owned();
     }
 
-    fn status_bar(&mut self, ui: &mut egui::Ui) {
-        let page_label = self
-            .active_tab
-            .and_then(|index| self.tabs.get(index))
-            .and_then(|tab| tab.reader.as_ref())
-            .map(|reader| format!("Page {} / {}", reader.current_page() + 1, reader.page_count()))
-            .unwrap_or_default();
-        egui::Panel::bottom("arc_status").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(&self.status);
-                let dirty = self
-                    .active_tab
-                    .and_then(|index| self.tabs.get(index))
-                    .and_then(|tab| tab.text_session.as_ref())
-                    .is_some_and(|session| session.is_dirty());
-                if dirty {
-                    ui.label("•");
+    fn persist_reading_position(&self) {
+        if let Some(index) = self.active_tab {
+            if let Some(tab) = self.tabs.get(index) {
+                if let Some(reader) = tab.reader.as_ref() {
+                    let (page, offset) = reader.reading_position();
+                    arc_pdf_library::update_reading_position(&tab.path, page, offset);
                 }
-                ui.label(page_label);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(format!("wgpu backend: {:?}", self.target_format));
-                });
-            });
-        });
+            }
+        }
     }
+
 }
 
 impl ArcPdfApp {
@@ -1661,21 +1705,19 @@ impl App for ArcPdfApp {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.persist_reading_position();
         eframe::set_value(storage, SPLIT_STORAGE_KEY, &self.split);
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if dock_reopen::take_request() {
-            // Restore the window and its current view/document state.
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        crate::dock_reopen::clear_request();
+        if let Some(index) = self.pending_close_tab.take() {
+            self.close_tab(index);
         }
         if ctx.input(|input| input.viewport().close_requested()) {
-            if !self.allow_close {
-                // macOS convention: close the window, keep the app resident so
-                // the Dock icon remains. Quit actions use `allow_close`.
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            }
+            self.persist_reading_position();
+            #[cfg(not(target_os = "macos"))]
+            crate::request_quit();
         }
         for action in self.actions.consume(ctx) {
             self.perform_action(action, ctx);
@@ -1712,6 +1754,17 @@ impl App for ArcPdfApp {
         }
         let root = ui.max_rect();
         let index = self.active_tab.expect("PDF branch requires an active tab");
+        let pages_active = self.tabs[index].pages.is_active();
+        let pages_bg = crate::pages_view::pages_background(ui.visuals().dark_mode);
+        const PAGES_TOOLBAR_HEIGHT: f32 = 62.0;
+        let pages_toolbar_rect = Rect::from_min_max(
+            Pos2::new(root.min.x, root.min.y + TITLEBAR_HEIGHT),
+            Pos2::new(root.max.x, root.min.y + TITLEBAR_HEIGHT + PAGES_TOOLBAR_HEIGHT),
+        );
+        let pages_grid_rect = Rect::from_min_max(
+            Pos2::new(root.min.x, pages_toolbar_rect.max.y),
+            root.max,
+        );
         let sidebar_open = self.split.open;
         let sidebar_width = self.split.animated_width(ui.ctx());
         let inspector_open = self.tabs[index].inspector.is_open();
@@ -1734,8 +1787,9 @@ impl App for ArcPdfApp {
         // The document tab bar lives below the titlebar toolbar, inside the
         // content column between the left sidebar and the right inspector.
         let tab_bar_height = if self.tabs.len() > 1 { TAB_BAR_HEIGHT } else { 0.0 };
+        let tab_bar_left = content_min.x.max(root.min.x + TRAFFIC_LIGHTS_WIDTH);
         let tab_bar_rect = Rect::from_min_max(
-            Pos2::new(content_min.x, titlebar_rect.max.y),
+            Pos2::new(tab_bar_left, titlebar_rect.max.y),
             Pos2::new(content_max.x, titlebar_rect.max.y + tab_bar_height),
         );
         let content_rect = Rect::from_min_max(
@@ -1743,20 +1797,22 @@ impl App for ArcPdfApp {
             content_max,
         );
         ui.painter()
-            .rect_filled(titlebar_rect, 0.0, ui.visuals().panel_fill);
-        // Cover the native glass underlap in the tab-bar row too, otherwise the
-        // 12pt glass rim shows as a seam between the sidebar and the tab strip.
-        if tab_bar_height > 0.0 {
-            ui.painter()
-                .rect_filled(tab_bar_rect, 0.0, ui.visuals().panel_fill);
-        }
-        ui.painter()
             .rect_filled(content_rect, 0.0, ui.visuals().panel_fill);
-        if tab_bar_height > 0.0 {
-            self.tab_strip(ui, tab_bar_rect);
+        if pages_active {
+            let mut pages_painter = ui.painter().clone();
+            pages_painter.set_opacity(self.tabs[index].pages.overlay_opacity());
+            pages_painter.rect_filled(root, 0.0, pages_bg);
+        } else {
+            ui.painter()
+                .rect_filled(titlebar_rect, 0.0, ui.visuals().panel_fill);
+            if tab_bar_height > 0.0 {
+                ui.painter()
+                    .rect_filled(tab_bar_rect, 0.0, ui.visuals().panel_fill);
+                self.tab_strip(ui, tab_bar_rect);
+            }
         }
 
-        if sidebar_width > 0.5 {
+        if !pages_active && sidebar_width > 0.5 {
             let sidebar_rect = Rect::from_min_size(
                 root.min,
                 Vec2::new(sidebar_width, root.height()),
@@ -1825,7 +1881,7 @@ impl App for ArcPdfApp {
         );
         ui.advance_cursor_after_rect(titlebar_rect);
 
-        if inspector_width > 0.5 {
+        if !pages_active && inspector_width > 0.5 {
             let inspector_rect = Rect::from_min_size(
                 Pos2::new(content_max.x, root.min.y),
                 Vec2::new(inspector_width, root.height()),
@@ -1863,7 +1919,7 @@ impl App for ArcPdfApp {
             if needs_show {
                 if let Some(reader) = tab.reader.as_ref() {
                     tab.pages
-                        .center_grid_on(reader.current_page(), content_rect, page_count);
+                        .center_grid_on(reader.current_page(), pages_grid_rect, page_count);
                 }
                 let sources = tab
                     .reader
@@ -1871,7 +1927,7 @@ impl App for ArcPdfApp {
                     .map(|reader| reader.visible_flight_sources())
                     .unwrap_or_default();
                 let nav = &tab.nav;
-                tab.pages.begin_show(&ctx, sources, content_rect, page_count, |page| {
+                tab.pages.begin_show(&ctx, sources, pages_grid_rect, page_count, |page| {
                     nav.thumbnail(page)
                 });
             } else if needs_dismiss {
@@ -1881,13 +1937,13 @@ impl App for ArcPdfApp {
                     .map(|reader| reader.visible_flight_sources())
                     .unwrap_or_default();
                 let nav = &tab.nav;
-                tab.pages.begin_dismiss(&ctx, sources, content_rect, page_count, |page| {
+                tab.pages.begin_dismiss(&ctx, sources, pages_grid_rect, page_count, |page| {
                     nav.thumbnail(page)
                 });
             }
             tab.pages.poll(&ctx);
             let pages_visible = tab.pages.is_active();
-            let draw_reader = !pages_visible || tab.pages.dismissing();
+            let draw_reader = !pages_active || tab.pages.dismissing();
             if draw_reader {
                 if let Some(reader) = tab.reader.as_mut() {
                     reader.set_edit_mode(edit_active, edit_hint);
@@ -1915,17 +1971,33 @@ impl App for ArcPdfApp {
                 }
             }
             if pages_visible {
-                let nav = &tab.nav;
                 let page_count = tab
                     .reader
                     .as_ref()
                     .map(|reader| reader.page_count())
                     .unwrap_or(0);
-                let output = tab.pages.ui(ui, content_rect, page_count, |page| {
-                    nav.thumbnail(page)
-                });
+                let visible = crate::pages_view::visible_page_range(
+                    pages_grid_rect,
+                    tab.pages.scroll_offset(),
+                    page_count,
+                );
+                tab.nav.request_thumbnails(&tab.actor, visible);
+                let nav = &tab.nav;
+                let output = ui
+                    .scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(pages_grid_rect)
+                            .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                        |ui| {
+                            tab.pages.ui(ui, pages_grid_rect, page_count, |page| {
+                                nav.thumbnail(page)
+                            })
+                        },
+                    )
+                    .inner;
                 if output.exit {
                     tab.pages.request_dismiss();
+                    tab.work_mode = WorkMode::Read;
                 }
                 if let Some((from, to)) = output.drag_commit {
                     let actor = tab.actor.clone();
@@ -1959,13 +2031,19 @@ impl App for ArcPdfApp {
         // Paint the floating work-mode toolbar after the pages, otherwise the
         // page textures cover it even though the rect is inside content_rect.
         let work_toolbar_action = if self.tabs[index].work_mode != WorkMode::Read {
-            let toolbar_rect = Rect::from_min_max(
-                Pos2::new(content_min.x + 12.0, content_rect.min.y + 10.0),
-                Pos2::new(content_max.x - 12.0, content_rect.min.y + 52.0),
-            );
+            let toolbar_rect = if pages_active {
+                pages_toolbar_rect
+            } else {
+                Rect::from_min_max(
+                    Pos2::new(content_min.x + 12.0, content_rect.min.y + 10.0),
+                    Pos2::new(content_max.x - 12.0, content_rect.min.y + 52.0),
+                )
+            };
             let tab = self.tabs.get_mut(index).expect("active tab must exist");
             let clipboard_ready = tab.pages.has_clipboard();
             tab.work_toolbar.set_pages_clipboard(clipboard_ready);
+            tab.work_toolbar
+                .set_pages_selected(tab.pages.selected_indices().len());
             ui.scope_builder(
                 egui::UiBuilder::new()
                     .max_rect(toolbar_rect)
@@ -1984,7 +2062,7 @@ impl App for ArcPdfApp {
             None
         };
 
-        if sidebar_open {
+        if !pages_active && sidebar_open {
             let was_dragging = self.split.dragging;
             window_chrome::vertical_split(
                 ui,
@@ -2002,7 +2080,7 @@ impl App for ArcPdfApp {
             }
         }
 
-        if inspector_open {
+        if !pages_active && inspector_open {
             let mut width = self.tabs[index].inspector.width();
             let mut dragging = self.tabs[index].inspector.is_dragging();
             window_chrome::vertical_split(
@@ -2027,7 +2105,6 @@ impl App for ArcPdfApp {
         if let Some(action) = toolbar_output.action {
             self.handle_pdf_toolbar_action(action, ui.ctx());
         }
-        self.status_bar(ui);
     }
 }
 

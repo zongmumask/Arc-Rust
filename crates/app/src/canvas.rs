@@ -21,7 +21,7 @@ const MAX_TILE_TEXTURES: usize = 128;
 const MAX_WHOLE_PAGE_PX: f32 = 8064.0;
 const MAX_TEXTURE_DIM: usize = 8192;
 const TILE_PX: f32 = 1024.0;
-const PAGE_GAP_PT: f32 = 14.0;
+const PAGE_GAP_PT: f32 = 8.0;
 const MIN_SCALE: f32 = 0.1;
 const MAX_SCALE: f32 = 8.0;
 const PAGE_INDICATOR_WIDTH: f32 = 80.0;
@@ -30,8 +30,8 @@ const PAGE_INDICATOR_INSET_X: f32 = 50.0;
 const PAGE_INDICATOR_INSET_Y: f32 = 30.0;
 const PAGE_INDICATOR_RADIUS: f32 = 8.0;
 const PAGE_INDICATOR_HOLD: Duration = Duration::from_millis(1500);
-const PAGE_INDICATOR_FADE_IN: Duration = Duration::from_millis(200);
-const PAGE_INDICATOR_FADE_OUT: Duration = Duration::from_millis(300);
+const PAGE_INDICATOR_FADE_IN: Duration = Duration::from_millis(180);
+const PAGE_INDICATOR_FADE_OUT: Duration = Duration::from_millis(220);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ZoomMode {
@@ -75,6 +75,7 @@ pub struct ReaderState {
     page_indicator_page: usize,
     pending_go_to_page: Option<usize>,
     pending_go_to_offset: Option<f32>,
+    pending_restore: Option<(usize, f32)>,
     edit_mode_active: bool,
     inspector_hint: Option<crate::inspector::InspectorPanel>,
     pending_inspector_panel: Option<crate::inspector::InspectorPanel>,
@@ -138,7 +139,8 @@ impl PageIndicatorState {
         if holding || self.alpha != target {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
-        self.alpha
+        let t = self.alpha.clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
     }
 }
 
@@ -234,6 +236,7 @@ impl ReaderState {
             page_indicator_page: 0,
             pending_go_to_page: None,
             pending_go_to_offset: None,
+            pending_restore: None,
             edit_mode_active: false,
             inspector_hint: None,
             pending_inspector_panel: None,
@@ -329,6 +332,26 @@ impl ReaderState {
         self.current_page = page.min(self.page_count().saturating_sub(1));
         self.page_indicator_page = self.current_page;
         self.page_indicator.show();
+    }
+
+    pub fn reading_position(&self) -> (usize, f32) {
+        let scale = self.current_scale().max(f32::EPSILON);
+        let mut y = self.scroll_offset;
+        for (page, size) in self.info.page_sizes.iter().enumerate() {
+            let height = size.height * scale;
+            if y < height + PAGE_GAP_PT * 0.5 {
+                return (page, (y.max(0.0) / scale).min(size.height));
+            }
+            y -= height + PAGE_GAP_PT;
+        }
+        (self.page_count().saturating_sub(1), 0.0)
+    }
+
+    pub fn restore_reading_position(&mut self, page: usize, y_offset: f32) {
+        self.pending_go_to_page = None;
+        self.pending_go_to_offset = None;
+        self.pending_restore = Some((page, y_offset));
+        self.current_page = page.min(self.page_count().saturating_sub(1));
     }
 
     pub fn visible_flight_sources(&self) -> Vec<(usize, TextureHandle, Rect)> {
@@ -444,6 +467,7 @@ impl ReaderState {
         self.hover_pending = None;
         self.pending_go_to_page = None;
         self.pending_go_to_offset = None;
+        self.pending_restore = None;
         self.visible_page_rects.clear();
         self.pending_text_click = None;
         self.markup_draft = None;
@@ -1294,6 +1318,19 @@ impl ReaderState {
         let mut first_visible = self.page_count();
         let go_to_page = self.pending_go_to_page.take();
         let go_to_offset = self.pending_go_to_offset.take();
+        if let Some((page, y_offset)) = self.pending_restore.take() {
+            let mut target = 0.0;
+            for index in 0..page.min(self.page_count()) {
+                let size = self
+                    .info
+                    .page_sizes
+                    .get(index)
+                    .copied()
+                    .unwrap_or(arc_pdf_model::Size::new(612.0, 792.0));
+                target += size.height * scale + PAGE_GAP_PT;
+            }
+            scroll_override = Some(target + y_offset * scale);
+        }
         let mut area = crate::scrollbar::ArcScrollArea::both()
             .id_salt("pdf_reader_pages")
             .auto_shrink([false, false]);
@@ -1592,10 +1629,19 @@ impl ReaderState {
             ),
             Vec2::new(PAGE_INDICATOR_WIDTH, PAGE_INDICATOR_HEIGHT),
         );
-        let fill = if dark {
-            Color32::from_rgb(0x2C, 0x2C, 0x2E)
+        let over_page = self
+            .visible_page_rects
+            .iter()
+            .any(|(_, page_rect)| page_rect.contains(rect.center()));
+        let backdrop = if over_page {
+            if dark { Color32::BLACK } else { Color32::WHITE }
         } else {
-            Color32::from_rgb(0xF6, 0xF6, 0xF6)
+            ui.visuals().panel_fill
+        };
+        let fill = if dark {
+            Color32::from_rgb(0x1C, 0x1C, 0x1E)
+        } else {
+            Color32::WHITE
         };
         let muted = if dark {
             Color32::from_rgb(0x98, 0x98, 0x9D)
@@ -1603,13 +1649,21 @@ impl ReaderState {
             Color32::from_rgb(0x6E, 0x6E, 0x73)
         };
         let fade = |color: Color32| {
-            Color32::from_rgba_unmultiplied(
-                color.r(),
-                color.g(),
-                color.b(),
-                (color.a() as f32 * alpha) as u8,
+            let blend = 1.0 - alpha;
+            Color32::from_rgb(
+                (color.r() as f32 * alpha + backdrop.r() as f32 * blend) as u8,
+                (color.g() as f32 * alpha + backdrop.g() as f32 * blend) as u8,
+                (color.b() as f32 * alpha + backdrop.b() as f32 * blend) as u8,
             )
         };
+        let shadow = egui::epaint::Shadow {
+            offset: [0, 1],
+            blur: 6,
+            spread: 0,
+            color: Color32::from_rgba_unmultiplied(0x03, 0x0E, 0x1A, (52.0 * alpha) as u8),
+        };
+        let shadow_radius = (PAGE_INDICATOR_RADIUS - shadow.blur as f32 * 0.5).max(0.0);
+        ui.painter().add(shadow.as_shape(rect, shadow_radius));
         ui.scope_builder(
             egui::UiBuilder::new()
                 .max_rect(rect)
@@ -1618,12 +1672,6 @@ impl ReaderState {
                 egui::Frame::default()
                     .fill(fade(fill))
                     .corner_radius(PAGE_INDICATOR_RADIUS)
-                    .shadow(egui::epaint::Shadow {
-                        offset: [0, -2],
-                        blur: 8,
-                        spread: 0,
-                        color: Color32::from_black_alpha((51.0 * alpha) as u8),
-                    })
                     .show(ui, |ui| {
                         ui.centered_and_justified(|ui| {
                             ui.label(
@@ -1819,8 +1867,19 @@ impl ReaderState {
         raster_scale: f32,
     ) {
         let painter = ui.painter();
-        let placeholder = ui.visuals().extreme_bg_color;
-        painter.rect_filled(rect, 0.0, placeholder);
+        let page_bg = if ui.visuals().dark_mode {
+            Color32::BLACK
+        } else {
+            Color32::WHITE
+        };
+        let shadow = egui::Shadow {
+            offset: [0, 1],
+            blur: 6,
+            spread: 0,
+            color: Color32::from_rgba_unmultiplied(0x03, 0x0E, 0x1A, 52),
+        };
+        painter.add(shadow.as_shape(rect, 0.0));
+        painter.rect_filled(rect, 0.0, page_bg);
 
         let Some(entry) = self.cache.pages.get_mut(&page) else {
             painter.text(

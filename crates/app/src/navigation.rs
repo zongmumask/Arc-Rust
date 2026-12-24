@@ -42,8 +42,8 @@ const OUTLINE_LIST_PAD_X: f32 = 10.0;
 const OUTLINE_ROW_PAD_X: f32 = 6.0;
 const OUTLINE_CHEVRON_W: f32 = 14.0;
 const OUTLINE_DEPTH_STEP: f32 = 13.0;
-const OUTLINE_SEARCH_H: f32 = 32.0;
-const OUTLINE_SEARCH_RADIUS: f32 = 16.0;
+const OUTLINE_SEARCH_H: f32 = 26.0;
+const OUTLINE_SEARCH_RADIUS: f32 = 13.0;
 
 const NAV_THUMBNAIL_SVG: &[u8] = include_bytes!("../../../assets/svg/nav_thumbnail.svg");
 const NAV_OUTLINE_SVG: &[u8] = include_bytes!("../../../assets/svg/nav_outline.svg");
@@ -268,6 +268,8 @@ pub struct NavigationState {
     thumb_rx: HashMap<usize, oneshot::Receiver<Result<Raster, ActorError>>>,
     thumb_pending: HashSet<usize>,
     last_scrolled_page: Option<usize>,
+    pending_instant_scroll: bool,
+    empty_area: Rect,
 }
 
 impl NavigationState {
@@ -315,6 +317,8 @@ impl NavigationState {
             thumb_rx: HashMap::new(),
             thumb_pending: HashSet::new(),
             last_scrolled_page: None,
+            pending_instant_scroll: false,
+            empty_area: Rect::ZERO,
         }
     }
 
@@ -367,6 +371,12 @@ impl NavigationState {
         self.thumbs.get(&page).cloned()
     }
 
+    pub fn request_thumbnails(&mut self, actor: &PdfiumActor, pages: impl IntoIterator<Item = usize>) {
+        for page in pages {
+            self.request_thumb(actor, page);
+        }
+    }
+
     pub fn take_collapse_request(&mut self) -> bool {
         std::mem::take(&mut self.collapse_requested)
     }
@@ -410,6 +420,8 @@ impl NavigationState {
         self.thumbs.clear();
         self.thumb_rx.clear();
         self.thumb_pending.clear();
+        self.last_scrolled_page = None;
+        self.pending_instant_scroll = true;
     }
 
     pub fn reload_after_page_move(
@@ -482,6 +494,10 @@ impl NavigationState {
         }
 
         self.tab_strip(ui);
+        self.empty_area = Rect::from_min_max(
+            Pos2::new(ui.max_rect().min.x, ui.cursor().min.y),
+            ui.max_rect().max,
+        );
         crate::scrollbar::ArcScrollArea::vertical()
             .id_salt("pdf_navigation")
             .show(ui, |ui| match self.selected {
@@ -865,7 +881,16 @@ impl NavigationState {
                 } else {
                     Align::Center
                 };
-                ui.scroll_to_rect(row, Some(align));
+                if self.pending_instant_scroll {
+                    ui.scroll_to_rect_animation(
+                        row,
+                        Some(align),
+                        egui::style::ScrollAnimation::none(),
+                    );
+                    self.pending_instant_scroll = false;
+                } else {
+                    ui.scroll_to_rect(row, Some(align));
+                }
                 self.last_scrolled_page = Some(page);
             }
             if response.clicked() {
@@ -904,10 +929,7 @@ impl NavigationState {
             } else {
                 "No Matches"
             };
-            ui.add_space(60.0);
-            ui.horizontal_centered(|ui| {
-                ui.label(egui::RichText::new(message).size(15.0).color(muted));
-            });
+            nav_empty_state(ui, self.empty_area, message, muted);
             return;
         }
 
@@ -1067,10 +1089,7 @@ impl NavigationState {
             } else {
                 "No Matches"
             };
-            ui.add_space(60.0);
-            ui.horizontal_centered(|ui| {
-                ui.label(egui::RichText::new(message).size(15.0).color(muted));
-            });
+            nav_empty_state(ui, self.empty_area, message, muted);
             return;
         }
 
@@ -1127,14 +1146,7 @@ impl NavigationState {
 
     fn layers_panel(&mut self, ui: &mut Ui, actor: &PdfiumActor) {
         if self.layers.is_empty() {
-            ui.add_space(60.0);
-            ui.horizontal_centered(|ui| {
-                ui.label(
-                    egui::RichText::new("No layers yet")
-                        .size(15.0)
-                        .color(ui.visuals().weak_text_color()),
-                );
-            });
+            nav_empty_state(ui, self.empty_area, "No layers yet", ui.visuals().weak_text_color());
             return;
         }
         let dark = ui.visuals().dark_mode;
@@ -1228,18 +1240,16 @@ impl NavigationState {
         }
 
         if groups.is_empty() {
-            ui.add_space(60.0);
-            ui.horizontal_centered(|ui| {
-                ui.label(
-                    egui::RichText::new(if self.annotation_query.trim().is_empty() {
-                        "No Annotations"
-                    } else {
-                        "No Matches"
-                    })
-                    .size(15.0)
-                    .color(muted),
-                );
-            });
+            nav_empty_state(
+                ui,
+                self.empty_area,
+                if self.annotation_query.trim().is_empty() {
+                    "No Annotations"
+                } else {
+                    "No Matches"
+                },
+                muted,
+            );
             self.draw_annotation_export(ui, &icons, muted);
             return;
         }
@@ -1613,14 +1623,7 @@ impl NavigationState {
         }
 
         if self.hits.is_empty() {
-            ui.add_space(60.0);
-            ui.horizontal_centered(|ui| {
-                ui.label(
-                    egui::RichText::new("No Results Found")
-                        .size(15.0)
-                        .color(muted),
-                );
-            });
+            nav_empty_state(ui, self.empty_area, "No Results Found", muted);
             return;
         }
 
@@ -1676,6 +1679,21 @@ impl NavigationState {
     }
 }
 
+fn nav_empty_state(ui: &mut Ui, area: Rect, message: &str, color: Color32) {
+    let center = area.center();
+    ui.painter().text(
+        center,
+        egui::Align2::CENTER_CENTER,
+        message,
+        egui::FontId::proportional(15.0),
+        color,
+    );
+    ui.advance_cursor_after_rect(Rect::from_min_max(
+        Pos2::new(area.min.x, center.y - 8.0),
+        Pos2::new(area.max.x, center.y + 8.0),
+    ));
+}
+
 fn nav_search_field(
     ui: &mut Ui,
     icons: &IconSet,
@@ -1724,16 +1742,16 @@ fn nav_search_field(
         ui.painter().image(
             texture.id(),
             Rect::from_center_size(
-                Pos2::new(field_rect.min.x + 12.0 + 9.0, field_rect.center().y),
-                Vec2::splat(18.0),
+                Pos2::new(field_rect.min.x + 12.0 + 8.0, field_rect.center().y),
+                Vec2::splat(16.0),
             ),
             Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
             field_icon,
         );
     }
     let text_rect = Rect::from_min_max(
-        Pos2::new(field_rect.min.x + 12.0 + 18.0 + 8.0, field_rect.min.y + 6.0),
-        Pos2::new(field_rect.max.x - 12.0, field_rect.max.y - 6.0),
+        Pos2::new(field_rect.min.x + 12.0 + 16.0 + 6.0, field_rect.min.y + 3.0),
+        Pos2::new(field_rect.max.x - 12.0, field_rect.max.y - 3.0),
     );
     ui.scope_builder(UiBuilder::new().max_rect(text_rect), |ui| {
         ui.add(

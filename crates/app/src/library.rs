@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use crate::theme::{
-    accent_alpha, ACCENT, TITLEBAR_HEIGHT, TRAFFIC_LIGHTS_WIDTH, TOOLBAR_ICON_SIZE,
+    accent_alpha, ACCENT, ACCENT_RGB, TITLEBAR_HEIGHT, TRAFFIC_LIGHTS_WIDTH, TOOLBAR_ICON_SIZE,
 };
 use crate::icons::white_icon;
 use crate::app::{SplitState, SIDEBAR_MAX, SIDEBAR_MIN};
@@ -21,6 +21,8 @@ use crate::app::{SplitState, SIDEBAR_MAX, SIDEBAR_MIN};
 // `itemWidth = 180`, `itemHeight = 180 * 1.5`.
 const CONTENT_MARGIN: f32 = 36.0;
 const LIST_MARGIN: f32 = 26.0;
+const LIST_LEFT_MARGIN: f32 = 20.0;
+const LIST_ROW_CONTENT_INSET: f32 = 12.0;
 const LIST_ROW_GAP: f32 = 2.0;
 const SIDEBAR_BG_INSET: f32 = 10.0;
 const SIDEBAR_ITEM_PAD_X: f32 = 8.0;
@@ -34,8 +36,10 @@ const LIBRARY_STARRED_SVG: &[u8] = include_bytes!("../../../assets/svg/library_s
 const LIBRARY_FOLDER_SVG: &[u8] = include_bytes!("../../../assets/svg/library_folder.svg");
 const LIBRARY_SORT_SVG: &[u8] = include_bytes!("../../../assets/svg/library_sort_arrows.svg");
 const LIBRARY_SIDEBAR_SVG: &[u8] = include_bytes!("../../../assets/svg/library_sidebar.svg");
+const LIBRARY_BACK_SVG: &[u8] = include_bytes!("../../../assets/svg/library_back.svg");
 const MODE_PAGES_SVG: &[u8] = include_bytes!("../../../assets/svg/mode_pages.svg");
 const LIST_BULLET_SVG: &[u8] = include_bytes!("../../../assets/svg/list_bullet.svg");
+const PDF_SIDEBAR_SVG: &[u8] = include_bytes!("../../../assets/svg/toolbar_sidebar.svg");
 const TOOLS_BATCH_SVG: &[u8] = include_bytes!("../../../assets/svg/tools_batch.svg");
 const STAR_SVG: &[u8] = include_bytes!("../../../assets/svg/star.svg");
 const STAR_FILL_SVG: &[u8] = include_bytes!("../../../assets/svg/star_fill.svg");
@@ -99,6 +103,8 @@ enum Icon {
     Folder,
     Sort,
     Sidebar,
+    Back,
+    PdfSidebar,
     Gallery,
     List,
     Batch,
@@ -126,6 +132,8 @@ impl IconSet {
             (Icon::Folder, LIBRARY_FOLDER_SVG, "lib_folder"),
             (Icon::Sort, LIBRARY_SORT_SVG, "lib_sort"),
             (Icon::Sidebar, LIBRARY_SIDEBAR_SVG, "lib_sidebar"),
+            (Icon::Back, LIBRARY_BACK_SVG, "lib_back"),
+            (Icon::PdfSidebar, PDF_SIDEBAR_SVG, "lib_pdf_sidebar"),
             (Icon::Gallery, MODE_PAGES_SVG, "lib_gallery"),
             (Icon::List, LIST_BULLET_SVG, "lib_list"),
             (Icon::Batch, TOOLS_BATCH_SVG, "lib_batch"),
@@ -172,6 +180,7 @@ pub struct LibraryState {
     thumbnail_rx: Receiver<(ThumbnailKey, GeneratedThumbnail)>,
     icons: Option<IconSet>,
     missing_icon: Option<TextureHandle>,
+    has_documents: bool,
 }
 
 impl Default for LibraryState {
@@ -189,6 +198,7 @@ impl Default for LibraryState {
             thumbnail_rx,
             icons: None,
             missing_icon: None,
+            has_documents: false,
         }
     }
 }
@@ -201,6 +211,7 @@ impl LibraryState {
         has_documents: bool,
     ) -> Option<LibraryAction> {
         let ctx = ui.ctx().clone();
+        self.has_documents = has_documents;
         let icons = self.icons.get_or_insert_with(|| IconSet::new(&ctx));
         let _ = icons;
         let missing_icon = self.missing_icon.get_or_insert_with(|| {
@@ -285,9 +296,7 @@ impl LibraryState {
                     Vec2::new(sidebar_width, ui.available_height()),
                     egui::Layout::top_down(egui::Align::LEFT),
                     |ui| {
-                        if let Some(selected) = self.sidebar_ui(ui, has_documents) {
-                            action = Some(selected);
-                        }
+                        self.sidebar_ui(ui);
                     },
                 );
             }
@@ -353,48 +362,11 @@ impl LibraryState {
         action
     }
 
-    fn sidebar_ui(&mut self, ui: &mut Ui, has_documents: bool) -> Option<LibraryAction> {
-        let icons = self.icons.as_ref()?;
+    fn sidebar_ui(&mut self, ui: &mut Ui) {
+        let Some(icons) = self.icons.as_ref() else {
+            return;
+        };
         ui.add_space(4.0);
-        let mut action = None;
-
-        if has_documents {
-            let rect = ui.available_rect_before_wrap();
-            let row_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 28.0));
-            let response = ui.interact(
-                row_rect,
-                Id::unique(IdSalt::new("library-back-to-app")),
-                Sense::click(),
-            );
-            let bg_rect = Rect::from_min_max(
-                Pos2::new(row_rect.min.x + SIDEBAR_BG_INSET, row_rect.min.y),
-                Pos2::new(row_rect.max.x - SIDEBAR_BG_INSET, row_rect.max.y),
-            );
-            if response.hovered() {
-                ui.painter().rect_filled(bg_rect, 6.0, accent_alpha(18));
-            }
-            let content_left = bg_rect.min.x + SIDEBAR_ITEM_PAD_X;
-            let fg = ui.visuals().text_color();
-            ui.painter().text(
-                Pos2::new(content_left, row_rect.center().y),
-                egui::Align2::LEFT_CENTER,
-                "←",
-                egui::FontId::proportional(15.0),
-                fg,
-            );
-            ui.painter().text(
-                Pos2::new(content_left + 24.0, row_rect.center().y),
-                egui::Align2::LEFT_CENTER,
-                "Back to App",
-                egui::FontId::proportional(13.0),
-                fg,
-            );
-            ui.advance_cursor_after_rect(row_rect);
-            ui.add_space(4.0);
-            if response.clicked() {
-                action = Some(LibraryAction::BackToApp);
-            }
-        }
 
         let starred_count = self.entries.iter().filter(|entry| entry.starred).count();
         for (source, label, count, icon) in [
@@ -451,7 +423,6 @@ impl LibraryState {
             }
         }
 
-        action
     }
 
     fn titlebar_ui(&mut self, ui: &mut Ui, split: &mut SplitState) -> Option<LibraryAction> {
@@ -459,11 +430,27 @@ impl LibraryState {
         let mut action = None;
         let mut sort = self.sort;
         let mut toggle_style = false;
+        let titlebar_y = ui.max_rect().min.y;
 
         ui.horizontal(|ui| {
-            // Reserve the native traffic-light zone (close/min/zoom, x ≈ 18..78).
-            // Track the animated sidebar edge so the toggle rides the boundary.
-            ui.add_space((split.animated_width(ui.ctx()) - 36.0).max(TRAFFIC_LIGHTS_WIDTH));
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let sidebar_width = split.animated_width(ui.ctx());
+            let toggle_x = if sidebar_width >= 80.0 {
+                sidebar_width - 36.0
+            } else if self.has_documents {
+                TRAFFIC_LIGHTS_WIDTH + 30.0 + 8.0
+            } else {
+                TRAFFIC_LIGHTS_WIDTH
+            };
+            if self.has_documents {
+                let back_x = (toggle_x - 30.0 - 8.0).max(TRAFFIC_LIGHTS_WIDTH);
+                ui.add_space((back_x - ui.cursor().min.x).max(0.0));
+                if Self::toolbar_icon_button(icons, ui, Icon::Back, "Back to App").clicked() {
+                    action = Some(LibraryAction::BackToApp);
+                }
+                ui.add_space(8.0);
+            }
+            ui.add_space((toggle_x - ui.cursor().min.x).max(0.0));
             let toggle_hint = if split.open {
                 "Hide Sidebar (⌘⌥B)"
             } else {
@@ -472,20 +459,28 @@ impl LibraryState {
             if Self::toolbar_icon_button(icons, ui, Icon::Sidebar, toggle_hint).clicked() {
                 split.open = !split.open;
             }
-            ui.add_space(12.0);
-            ui.label(egui::RichText::new(self.source.title()).size(15.0).strong());
+            let title_x = (split.animated_width(ui.ctx()) + 20.0)
+                .max(TRAFFIC_LIGHTS_WIDTH + TOOLBAR_ICON_SIZE + 8.0 + 20.0);
+            ui.add_space((title_x - ui.cursor().min.x).max(0.0));
+            ui.label(
+                egui::RichText::new(self.source.title())
+                    .font(egui::FontId::new(
+                        15.0,
+                        egui::FontFamily::Name("ArcTitleSemibold".into()),
+                    ))
+                    .color(ui.visuals().text_color()),
+            );
 
             // Right-aligned cluster. In a right-to-left layout the first widget
             // added ends up rightmost: search, view toggle, sort, open file.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // Fixed-size search box placed explicitly: `Frame::show` inside
-                // a right-to-left layout stretches to the right edge and covers
-                // the other toolbar buttons.
-                const SEARCH_WIDTH: f32 = 200.0;
+                ui.spacing_mut().item_spacing.x = 0.0;
+                const SEARCH_WIDTH: f32 = 180.0;
                 const SEARCH_HEIGHT: f32 = 26.0;
-                const SEARCH_RIGHT_MARGIN: f32 = 16.0;
+                const SEARCH_RIGHT_MARGIN: f32 = 10.0;
+                const TOOLBAR_GAP: f32 = 8.0;
                 let right_x = ui.max_rect().max.x - SEARCH_RIGHT_MARGIN;
-                let center_y = ui.max_rect().center().y;
+                let center_y = titlebar_y + TITLEBAR_HEIGHT * 0.5;
                 let search_rect = Rect::from_center_size(
                     Pos2::new(right_x - SEARCH_WIDTH * 0.5, center_y),
                     Vec2::new(SEARCH_WIDTH, SEARCH_HEIGHT),
@@ -499,53 +494,45 @@ impl LibraryState {
                     ui.visuals().widgets.noninteractive.bg_stroke,
                     egui::StrokeKind::Inside,
                 );
-                let search_inner = search_rect.shrink2(Vec2::new(10.0, 3.0));
+                let search_inner = search_rect.shrink2(Vec2::new(12.0, 2.0));
                 ui.scope_builder(
                     egui::UiBuilder::new()
                         .max_rect(search_inner)
                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                     |ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.spacing_mut().item_spacing.x = 8.0;
                         let search_image = icons
                             .textures
                             .get(&Icon::Search)
                             .map(|texture| {
                                 Image::new(texture)
-                                    .fit_to_exact_size(Vec2::splat(16.0))
+                                    .fit_to_exact_size(Vec2::splat(18.0))
                                     .tint(ui.visuals().weak_text_color())
                             })
                             .expect("search icon");
                         ui.add(search_image);
                         ui.add(
                             egui::TextEdit::singleline(&mut self.search)
+                                .font(egui::FontId::proportional(14.0))
                                 .frame(egui::Frame::new())
                                 .align(egui::Align2::LEFT_CENTER)
                                 .hint_text("Search Documents")
-                                .desired_width((search_inner.width() - 22.0).max(60.0)),
+                                .desired_width((search_inner.width() - 26.0).max(60.0)),
                         );
                     },
                 );
-                ui.add_space(12.0);
+                ui.add_space(SEARCH_RIGHT_MARGIN + TOOLBAR_GAP);
                 let view_icon = if self.style == ViewStyle::Gallery {
                     Icon::Gallery
                 } else {
-                    Icon::List
+                    Icon::PdfSidebar
                 };
                 if Self::toolbar_icon_button(icons, ui, view_icon, "Switch View").clicked() {
                     toggle_style = true;
                 }
-                ui.add_space(8.0);
-                let sort_image = icons
-                    .textures
-                    .get(&Icon::Sort)
-                    .map(|texture| {
-                        Image::new(texture)
-                            .fit_to_exact_size(Vec2::splat(TOOLBAR_ICON_SIZE))
-                            .tint(ui.visuals().text_color())
-                    })
-                    .expect("sort icon");
-                let sort_button = Button::new(sort_image).frame(false);
-                egui::menu::MenuButton::from_button(sort_button).ui(ui, |ui| {
+                ui.add_space(TOOLBAR_GAP);
+                let sort_button = Button::new("").frame(false).min_size(Vec2::splat(30.0));
+                let sort_response = egui::menu::MenuButton::from_button(sort_button).ui(ui, |ui| {
                     for option in SortOption::ALL {
                         let label = if sort == option {
                             format!("✓  {}", option.title())
@@ -557,7 +544,14 @@ impl LibraryState {
                         }
                     }
                 });
-                ui.add_space(8.0);
+                Self::paint_toolbar_icon(
+                    icons,
+                    ui,
+                    Icon::Sort,
+                    sort_response.0.rect,
+                    sort_response.0.hovered(),
+                );
+                ui.add_space(TOOLBAR_GAP);
                 if Self::toolbar_icon_button(icons, ui, Icon::Folder, "Open File (⌘O)")
                     .clicked()
                 {
@@ -582,17 +576,44 @@ impl LibraryState {
         icon: Icon,
         hover: &str,
     ) -> Response {
-        let Some(texture) = icons.textures.get(&icon) else {
+        if !icons.textures.contains_key(&icon) {
             return ui.button(hover);
-        };
-        let old_hover = ui.visuals().widgets.hovered.weak_bg_fill;
-        ui.visuals_mut().widgets.hovered.weak_bg_fill = accent_alpha(38);
-        let image = Image::new(texture)
-            .fit_to_exact_size(Vec2::splat(TOOLBAR_ICON_SIZE))
-            .tint(ui.visuals().text_color());
-        let response = ui.add(Button::new(image).frame(false)).on_hover_text(hover);
-        ui.visuals_mut().widgets.hovered.weak_bg_fill = old_hover;
+        }
+        let response = ui
+            .add_sized([30.0, 30.0], Button::new("").frame(false))
+            .on_hover_text(hover);
+        Self::paint_toolbar_icon(icons, ui, icon, response.rect, response.hovered());
         response
+    }
+
+    fn paint_toolbar_icon(
+        icons: &IconSet,
+        ui: &mut Ui,
+        icon: Icon,
+        button_rect: Rect,
+        hovered: bool,
+    ) {
+        let Some(texture) = icons.textures.get(&icon) else {
+            return;
+        };
+        let icon_rect = Rect::from_min_size(
+            Pos2::new(
+                button_rect.center().x - TOOLBAR_ICON_SIZE * 0.5,
+                crate::theme::TOOLBAR_ICON_TOP_INSET,
+            ),
+            Vec2::splat(TOOLBAR_ICON_SIZE),
+        );
+        if hovered {
+            let hover_rect =
+                Rect::from_center_size(icon_rect.center(), Vec2::splat(30.0));
+            ui.painter().rect_filled(hover_rect, 6.0, accent_alpha(38));
+        }
+        ui.painter().image(
+            texture.id(),
+            icon_rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            ui.visuals().text_color(),
+        );
     }
 
     fn gallery_columns_and_gap(browser_width: f32) -> (usize, f32) {
@@ -666,17 +687,22 @@ impl LibraryState {
                 ui.add_space(LIST_MARGIN);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.add_space(LIST_MARGIN);
-                    ui.vertical(|ui| {
-                        for (index, entry) in entries.iter().enumerate() {
-                            if index > 0 {
-                                ui.add_space(LIST_ROW_GAP);
+                    ui.add_space(LIST_LEFT_MARGIN);
+                    let list_width = (ui.available_width() - LIST_MARGIN).max(0.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(list_width, ui.available_height()),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            for (index, entry) in entries.iter().enumerate() {
+                                if index > 0 {
+                                    ui.add_space(LIST_ROW_GAP);
+                                }
+                                if let Some(selected) = self.list_row(ui, entry) {
+                                    action = Some(selected);
+                                }
                             }
-                            if let Some(selected) = self.list_row(ui, entry) {
-                                action = Some(selected);
-                            }
-                        }
-                    });
+                        },
+                    );
                     ui.add_space(LIST_MARGIN);
                 });
                 ui.add_space(LIST_MARGIN);
@@ -694,13 +720,13 @@ impl LibraryState {
         // Exact constants from DocumentCollectionItem.swift Layout.
         const COVER_TOP_INSET: f32 = 10.0;
         const COVER_HORIZONTAL_INSET: f32 = 16.0;
-        const FILE_NAME_TOP_GAP: f32 = 5.0;
-        const INFO_ROW_TOP_GAP: f32 = 8.0;
+        const FILE_NAME_TOP_GAP: f32 = 8.0;
+        const INFO_ROW_TOP_GAP: f32 = 2.0;
         const DIVIDER_WIDTH: f32 = 1.0;
         const DIVIDER_HEIGHT: f32 = 12.0;
         const DIVIDER_SPACING: f32 = 5.0;
         const STAR_BUTTON_SIZE: f32 = 24.0;
-        const STAR_TRAILING_INSET: f32 = 15.0;
+        const STAR_TRAILING_INSET: f32 = 16.0;
 
         let rect = ui.available_rect_before_wrap();
         let card_rect = Rect::from_min_size(rect.min, Vec2::new(item_w, CARD_HEIGHT));
@@ -757,7 +783,7 @@ impl LibraryState {
         ui.painter().rect_filled(
             divider_rect,
             0.0,
-            Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), 128),
+            Color32::from_rgba_unmultiplied(ACCENT_RGB.0, ACCENT_RGB.1, ACCENT_RGB.2, 128),
         );
 
         let metadata = std::fs::metadata(&entry.path).ok();
@@ -794,19 +820,20 @@ impl LibraryState {
         if response.hovered() {
             ui.painter().rect_filled(row_rect, 4.0, accent_alpha(18));
         }
+        let content_x = row_rect.min.x + LIST_ROW_CONTENT_INSET;
         let cover_rect = Rect::from_min_size(
-            Pos2::new(row_rect.min.x + 6.0, row_rect.min.y + 8.0),
+            Pos2::new(content_x, row_rect.min.y + 8.0),
             Vec2::new(40.0, 40.0),
         );
         self.paint_cover(ui, entry, cover_rect, ThumbnailKind::List);
         let star_rect = Rect::from_min_size(
-            Pos2::new(row_rect.min.x + 52.0, row_rect.min.y + 18.0),
+            Pos2::new(content_x + 46.0, row_rect.min.y + 18.0),
             Vec2::splat(20.0),
         );
         let star_clicked = self.star_button(ui, entry, star_rect);
         let metadata = std::fs::metadata(&entry.path).ok();
         ui.painter().text(
-            Pos2::new(row_rect.min.x + 80.0, row_rect.center().y),
+            Pos2::new(content_x + 74.0, row_rect.center().y),
             egui::Align2::LEFT_CENTER,
             truncate_label(&file_name(entry), row_rect.width() - 180.0, 13.0),
             egui::FontId::proportional(13.0),
@@ -844,7 +871,8 @@ impl LibraryState {
         } else {
             ui.visuals().weak_text_color()
         };
-        IconSet::paint(icons, ui, icon, rect, color);
+        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(14.0));
+        IconSet::paint(icons, ui, icon, icon_rect, color);
         if response.clicked() {
             let path = entry.path.clone();
             if let Some(target) = self.entries.iter_mut().find(|candidate| candidate.path == path) {
@@ -859,22 +887,29 @@ impl LibraryState {
     fn paint_cover(&mut self, ui: &mut Ui, entry: &RecentEntry, rect: Rect, kind: ThumbnailKind) {
         let gallery = kind == ThumbnailKind::Gallery;
         let rounding = if gallery { 5.0 } else { 3.0 };
+        let a4 = 210.0 / 297.0;
+        let cover_rect = if gallery {
+            rect
+        } else {
+            let width = (rect.height() * a4).min(rect.width());
+            Rect::from_center_size(rect.center(), Vec2::new(width, width / a4))
+        };
         let missing = std::fs::metadata(&entry.path).is_err();
         if let Some(key) = library::key_for(&entry.path, kind) {
             self.request_thumbnail(&entry.path, kind, key.clone());
             if let Some(cached) = self.thumbnails.get(&key) {
-                let fit = (rect.width() / cached.size.x)
-                    .min(rect.height() / cached.size.y)
+                let fit = (cover_rect.width() / cached.size.x)
+                    .min(cover_rect.height() / cached.size.y)
                     .min(1.0);
-                let content_rect = Rect::from_center_size(rect.center(), cached.size * fit);
-                if gallery {
-                    // egui adds `0.5 * blur` to the shadow's corner radius, so
-                    // compensate to keep the shadow's corners aligned with the
-                    // image's 5pt corners instead of being tucked behind them.
-                    let shadow_radius = (rounding - thumbnail_shadow().blur as f32 * 0.5).max(0.0);
-                    ui.painter()
-                        .add(thumbnail_shadow().as_shape(content_rect, shadow_radius));
-                }
+                let content_rect = Rect::from_center_size(cover_rect.center(), cached.size * fit);
+                let shadow = if gallery {
+                    thumbnail_shadow()
+                } else {
+                    list_thumbnail_shadow()
+                };
+                let shadow_radius = (rounding - shadow.blur as f32 * 0.5).max(0.0);
+                ui.painter()
+                    .add(shadow.as_shape(content_rect, shadow_radius));
                 let image = Image::from_texture(egui::load::SizedTexture::new(
                     cached.texture.id(),
                     cached.size,
@@ -886,18 +921,22 @@ impl LibraryState {
                 return;
             }
         }
-        // Placeholder SVG unchanged: full-cover white background and shadow.
         if gallery {
-            ui.painter().add(small_shadow().as_shape(rect, rounding));
-            ui.painter().rect_filled(rect, rounding, Color32::WHITE);
+            ui.painter().add(small_shadow().as_shape(cover_rect, rounding));
+        } else {
+            let shadow = list_thumbnail_shadow();
+            let shadow_radius = (rounding - shadow.blur as f32 * 0.5).max(0.0);
+            ui.painter()
+                .add(shadow.as_shape(cover_rect, shadow_radius));
         }
+        ui.painter().rect_filled(cover_rect, rounding, Color32::WHITE);
         if missing {
             let side = if gallery {
-                (rect.width() * 0.5).max(24.0)
+                (cover_rect.width() * 0.5).max(24.0)
             } else {
-                rect.width()
+                (cover_rect.width() * 0.6).max(16.0)
             };
-            let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(side));
+            let icon_rect = Rect::from_center_size(cover_rect.center(), Vec2::splat(side));
             if let Some(texture) = &self.missing_icon {
                 ui.painter().image(
                     texture.id(),
@@ -1010,6 +1049,15 @@ fn thumbnail_shadow() -> egui::epaint::Shadow {
     }
 }
 
+fn list_thumbnail_shadow() -> egui::epaint::Shadow {
+    egui::epaint::Shadow {
+        offset: [0, 1],
+        blur: 4,
+        spread: 0,
+        color: Color32::from_rgba_unmultiplied(0x03, 0x0E, 0x1A, 52),
+    }
+}
+
 fn file_name(entry: &RecentEntry) -> String {
     entry
         .path
@@ -1054,6 +1102,21 @@ fn truncate_label(text: &str, max_width: f32, font_size: f32) -> String {
 mod tests {
     use super::*;
 
+    fn icon_mesh_rect(mesh: &egui::Mesh) -> Option<Rect> {
+        let Some(first) = mesh.vertices.first() else {
+            return None;
+        };
+        let mut min = first.pos;
+        let mut max = first.pos;
+        for vertex in &mesh.vertices {
+            min.x = min.x.min(vertex.pos.x);
+            min.y = min.y.min(vertex.pos.y);
+            max.x = max.x.max(vertex.pos.x);
+            max.y = max.y.max(vertex.pos.y);
+        }
+        Some(Rect::from_min_max(min, max))
+    }
+
     #[test]
     fn titlebar_search_does_not_cover_other_buttons() {
         let ctx = Context::default();
@@ -1081,13 +1144,20 @@ mod tests {
                 .find(|(_, stroked)| *stroked)
                 .map(|(rect, _)| *rect)
                 .expect("search field background");
-            assert!((search.width() - 200.0).abs() < 1.0);
-            assert!((width - search.max.x - 16.0).abs() < 1.0);
-            let buttons_left_of_search = rects
+            assert!((search.width() - 180.0).abs() < 1.0);
+            assert!((width - search.max.x - 10.0).abs() < 1.0);
+            let icons_left_of_search = output
+                .shapes
                 .iter()
-                .filter(|(rect, _)| rect.max.x < search.min.x && (rect.width() - TOOLBAR_ICON_SIZE).abs() < 1.0)
+                .filter(|clipped| match &clipped.shape {
+                    egui::Shape::Mesh(mesh) => icon_mesh_rect(mesh).is_some_and(|rect| {
+                        rect.max.x < search.min.x
+                            && (rect.width() - TOOLBAR_ICON_SIZE).abs() < 1.0
+                    }),
+                    _ => false,
+                })
                 .count();
-            assert!(buttons_left_of_search >= 6, "buttons left of search at width {width}");
+            assert!(icons_left_of_search >= 4, "toolbar icons left of search at width {width}");
             output.textures_delta.clear();
         }
     }
@@ -1117,12 +1187,8 @@ mod tests {
             .shapes
             .iter()
             .filter_map(|clipped| match &clipped.shape {
-                egui::Shape::Rect(r)
-                    if r.rect.size() == Vec2::splat(TOOLBAR_ICON_SIZE)
-                        && r.fill != egui::Color32::TRANSPARENT =>
-                {
-                    Some(r.rect)
-                }
+                egui::Shape::Mesh(mesh) => icon_mesh_rect(mesh)
+                    .filter(|rect| rect.size() == Vec2::splat(TOOLBAR_ICON_SIZE)),
                 _ => None,
             })
             .collect();

@@ -41,11 +41,6 @@ impl TextEditSession {
         self.before.page
     }
 
-    pub fn is_dirty(&self) -> bool {
-        self.current.semantic_string() != self.before.semantic_string()
-            || self.current.characters != self.before.characters
-    }
-
     pub fn begin(&mut self, actor: &PdfiumActor) {
         let command = EditCommand::EditText(Box::new(TextEdit {
             before: self.before.clone(),

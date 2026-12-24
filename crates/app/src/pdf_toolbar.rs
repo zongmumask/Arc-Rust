@@ -122,7 +122,7 @@ fn icon_button(
     hover: &str,
     selected: bool,
 ) -> Response {
-    let size = Vec2::new(20.0, TOOLBAR_BUTTON_HEIGHT);
+    let size = Vec2::new(30.0, TOOLBAR_BUTTON_HEIGHT);
     let (_, allocated) = ui.allocate_space(size);
     let response = toolbar_hover_fill(ui, |ui| {
         if let Some(texture) = icons.textures.get(&icon) {
@@ -189,7 +189,7 @@ pub fn toolbar(
     );
 
     // Comment → Tools is one group, centred on the content column.
-    let group_width = 5.0 * 18.0 + 4.0 * 8.0;
+    let group_width = 5.0 * 30.0 + 4.0 * 8.0;
     let group_center = (content_start + share_rect.min.x) * 0.5;
     let group_rect = Rect::from_center_size(
         Pos2::new(group_center, center_y),
@@ -275,6 +275,7 @@ pub fn toolbar(
                 .max_rect(group_rect)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
             |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
                 let mut group_action = None;
                 for (index, (icon, mode, hover)) in modes.iter().enumerate() {
                     if index > 0 {

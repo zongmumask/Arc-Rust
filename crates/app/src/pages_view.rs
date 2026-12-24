@@ -15,6 +15,14 @@ const INSET_X: f32 = 40.0;
 const INSET_Y: f32 = 20.0;
 const LABEL_H: f32 = 30.0;
 const ASPECT: f32 = 1.414;
+
+pub fn pages_background(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(0x1C, 0x1C, 0x1E)
+    } else {
+        Color32::from_rgb(0xF7, 0xF7, 0xF7)
+    }
+}
 const FLIGHT_DURATION: Duration = Duration::from_millis(300);
 const CROSSFADE_DURATION: Duration = Duration::from_millis(80);
 
@@ -189,6 +197,27 @@ impl PagesViewState {
 
     pub fn dismissing(&self) -> bool {
         self.pending_dismiss || matches!(self.transition, Some((Kind::Dismiss, _, _)))
+    }
+
+    pub fn scroll_offset(&self) -> f32 {
+        self.scroll_offset
+    }
+
+    pub fn overlay_opacity(&self) -> f32 {
+        let Some((kind, started, flights)) = self.transition.as_ref() else {
+            return 1.0;
+        };
+        let duration = if flights.is_empty() {
+            0.15
+        } else {
+            FLIGHT_DURATION.as_secs_f32() + CROSSFADE_DURATION.as_secs_f32()
+        };
+        let t = (started.elapsed().as_secs_f32() / duration).clamp(0.0, 1.0);
+        let eased = t * t * (3.0 - 2.0 * t);
+        match kind {
+            Kind::Show => eased,
+            Kind::Dismiss => 1.0 - eased,
+        }
     }
 
     pub fn request_show(&mut self) {
@@ -570,12 +599,11 @@ impl PagesViewState {
         thumbnails: impl Fn(usize) -> Option<TextureHandle>,
     ) -> PageUiOutput {
         let dark = ui.visuals().dark_mode;
-        let bg = if dark {
-            Color32::from_rgb(0x1C, 0x1C, 0x1E)
-        } else {
-            Color32::from_rgb(0xF7, 0xF7, 0xF7)
-        };
-        ui.painter().rect_filled(rect, 0.0, bg);
+        let mut painter = ui.painter().clone();
+        painter.set_opacity(self.overlay_opacity());
+        if self.transition.is_none() {
+            painter.rect_filled(rect, 0.0, pages_background(dark));
+        }
         let text_color = if dark {
             Color32::from_rgb(0xF5, 0xF5, 0xF7)
         } else {
@@ -655,45 +683,47 @@ impl PagesViewState {
 
             let selected = self.selected.contains(&page);
             let dragging_source = self.drag.is_some_and(|(source, _)| source == page);
+            let shadow = small_shadow();
+            let shadow_radius = (4.0 - shadow.blur as f32 * 0.5).max(0.0);
+            painter.add(shadow.as_shape(thumb_rect, shadow_radius));
+            painter.rect_filled(
+                thumb_rect,
+                4.0,
+                if dark {
+                    Color32::from_rgb(0x2C, 0x2C, 0x2E)
+                } else {
+                    Color32::WHITE
+                },
+            );
             if let Some(texture) = thumbnails(page) {
+                let fit = (thumb_rect.width() / texture.resolution_vec2().x.max(1.0))
+                    .min(thumb_rect.height() / texture.resolution_vec2().y.max(1.0))
+                    .min(1.0);
+                let image_rect = Rect::from_center_size(
+                    thumb_rect.center(),
+                    texture.resolution_vec2() * fit,
+                );
                 let tint = if dragging_source {
                     Color32::from_white_alpha(90)
                 } else {
                     Color32::WHITE
                 };
-                ui.painter().image(
+                painter.image(
                     texture.id(),
-                    thumb_rect,
+                    image_rect,
                     Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                     tint,
                 );
-            } else {
-                ui.painter().rect_filled(
-                    thumb_rect,
-                    4.0,
-                    if dark {
-                        Color32::from_rgb(0x2C, 0x2C, 0x2E)
-                    } else {
-                        Color32::WHITE
-                    },
-                );
-                ui.painter().text(
-                    thumb_rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    format!("{}\nPage", page + 1),
-                    egui::FontId::proportional(11.0),
-                    muted,
-                );
             }
             if selected {
-                ui.painter().rect_stroke(
+                painter.rect_stroke(
                     thumb_rect.shrink(1.5),
                     4.0,
                     egui::Stroke::new(3.0, ACCENT),
                     egui::StrokeKind::Middle,
                 );
             }
-            ui.painter().text(
+            painter.text(
                 Pos2::new(thumb_rect.center().x, thumb_rect.max.y + 15.0),
                 egui::Align2::CENTER_CENTER,
                 format!("{}", page + 1),
@@ -713,7 +743,7 @@ impl PagesViewState {
         {
             exit = true;
         }
-        ui.painter().text(
+        painter.text(
             exit_rect.center(),
             egui::Align2::CENTER_CENTER,
             "✕",
@@ -728,7 +758,7 @@ impl PagesViewState {
                 Pos2::new(rect.center().x - text.size().x * 0.5 - 10.0, rect.min.y + 60.0),
                 Vec2::new(text.size().x + 20.0, 28.0),
             );
-            ui.painter().rect_filled(
+            painter.rect_filled(
                 banner,
                 6.0,
                 if dark {
@@ -737,9 +767,9 @@ impl PagesViewState {
                     Color32::from_rgb(0xFD, 0xEC, 0xEC)
                 },
             );
-            ui.painter().galley(banner.min + Vec2::new(10.0, 5.0), text, text_color);
+            painter.galley(banner.min + Vec2::new(10.0, 5.0), text, text_color);
         }
-        self.paint_flights(ui);
+        self.paint_flights(ui.painter());
         PageUiOutput { exit, drag_commit }
     }
 
@@ -754,31 +784,16 @@ impl PagesViewState {
         order
     }
 
-    fn paint_flights(&self, ui: &Ui) {
-        let Some((kind, started, flights)) = self.transition.as_ref() else {
+    fn paint_flights(&self, painter: &egui::Painter) {
+        let Some((_, started, flights)) = self.transition.as_ref() else {
             return;
         };
         if flights.is_empty() {
-            // Background fade only; the grid itself is already painted.
-            let t = (started.elapsed().as_secs_f32() / 0.15).clamp(0.0, 1.0);
-            let alpha = match kind {
-                Kind::Show => t,
-                Kind::Dismiss => 1.0 - t,
-            };
-            ui.painter().rect_filled(
-                ui.max_rect(),
-                0.0,
-                Color32::from_white_alpha((alpha * 40.0) as u8),
-            );
             return;
         }
         let t = (started.elapsed().as_secs_f32() / FLIGHT_DURATION.as_secs_f32()).clamp(0.0, 1.0);
-        let eased = 1.0 - (1.0 - t).powi(3);
-        let fade = if eased < 0.8 {
-            1.0
-        } else {
-            1.0 - ((eased - 0.8) / 0.2).clamp(0.0, 1.0)
-        };
+        let eased = t * t * (3.0 - 2.0 * t);
+        let fade = 1.0 - ((t - 0.78) / 0.22).clamp(0.0, 1.0);
         for flight in flights {
             let rect = Rect::from_min_max(
                 Pos2::new(
@@ -790,7 +805,7 @@ impl PagesViewState {
                     flight.from.max.y + (flight.to.max.y - flight.from.max.y) * eased,
                 ),
             );
-            ui.painter().image(
+            painter.image(
                 flight.texture.id(),
                 rect,
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
@@ -798,6 +813,23 @@ impl PagesViewState {
             );
         }
     }
+}
+
+fn small_shadow() -> egui::Shadow {
+    egui::Shadow {
+        offset: [0, 0],
+        blur: 10,
+        spread: 0,
+        color: Color32::from_black_alpha(38),
+    }
+}
+
+pub fn visible_page_range(rect: Rect, scroll_y: f32, page_count: usize) -> std::ops::Range<usize> {
+    let (_, item_height) = grid_metrics(rect.width());
+    let stride = item_height + GAP;
+    let first_row = (scroll_y / stride).floor().max(0.0) as usize;
+    let rows = (rect.height() / stride).ceil() as usize + 2;
+    (first_row * COLUMNS).min(page_count)..((first_row + rows) * COLUMNS).min(page_count)
 }
 
 fn grid_metrics(width: f32) -> (f32, f32) {
