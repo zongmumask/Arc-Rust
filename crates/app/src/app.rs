@@ -2101,6 +2101,21 @@ impl App for ArcPdfApp {
                     Pos2::new(content_max.x - 12.0, content_rect.min.y + 52.0),
                 )
             };
+            let blur_source = self.tabs[index]
+                .reader
+                .as_ref()
+                .and_then(|reader| {
+                    reader
+                        .visible_page_texture_at(Pos2::new(
+                            (content_min.x + content_max.x) * 0.5,
+                            content_rect.min.y + 90.0,
+                        ))
+                        .map(|(handle, rect)| (handle.id(), rect))
+                });
+            if let Some((texture_id, _)) = blur_source {
+                crate::paint::cache_blur_source(texture_id);
+            }
+            let target_format = self.target_format;
             let tab = self.tabs.get_mut(index).expect("active tab must exist");
             let clipboard_ready = tab.pages.has_clipboard();
             tab.work_toolbar.set_pages_clipboard(clipboard_ready);
@@ -2116,6 +2131,8 @@ impl App for ArcPdfApp {
                         toolbar_rect,
                         tab.work_mode,
                         &mut tab.work_toolbar,
+                        blur_source,
+                        target_format,
                     )
                 },
             )

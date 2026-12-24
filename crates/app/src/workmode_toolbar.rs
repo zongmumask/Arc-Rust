@@ -609,6 +609,8 @@ pub fn ui(
     rect: Rect,
     mode: WorkMode,
     state: &mut WorkToolbarState,
+    blur_source: Option<(egui::TextureId, Rect)>,
+    target_format: crate::paint::TextureFormat,
 ) -> Option<WorkToolbarAction> {
     let ctx = ui.ctx().clone();
     let icons = state.icons.take().unwrap_or_else(|| IconSet::new(&ctx));
@@ -678,7 +680,7 @@ pub fn ui(
         if let Some(menu_action) = draw_group_menu(ui, &icons, state, pill_rect) {
             action = Some(menu_action);
         }
-        draw_property_popover(ui, state, pill_rect);
+        draw_property_popover(ui, state, pill_rect, blur_source, target_format);
     }
     state.icons = Some(icons);
     action
@@ -775,11 +777,12 @@ fn markup_ui(
 }
 
 fn with_alpha(color: Color32, reveal: f32) -> Color32 {
+    let [r, g, b, a] = color.to_srgba_unmultiplied();
     Color32::from_rgba_unmultiplied(
-        color.r(),
-        color.g(),
-        color.b(),
-        ((color.a() as f32) * reveal.clamp(0.0, 1.0)).round() as u8,
+        r,
+        g,
+        b,
+        ((a as f32) * reveal.clamp(0.0, 1.0)).round() as u8,
     )
 }
 
@@ -847,7 +850,7 @@ fn paint_title_row(
     let label = if dark {
         Color32::from_rgb(0x99, 0x99, 0x99)
     } else {
-        Color32::from_rgb(0x6E, 0x6E, 0x73)
+        Color32::from_rgb(0x8E, 0x8E, 0x93)
     };
     let value_color = if dark { Color32::WHITE } else { Color32::BLACK };
     let row = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, POPOVER_TITLE_H));
@@ -1018,7 +1021,7 @@ fn paint_color_row(
                 ui.painter().circle_filled(
                     center,
                     POPOVER_SWATCH_SIZE * 0.5 + 3.0,
-                    with_alpha(Color32::from_rgba_unmultiplied(170, 170, 170, 128), reveal),
+                    with_alpha(Color32::from_black_alpha(38), reveal),
                 );
             }
             ui.painter().circle_filled(
@@ -1159,7 +1162,13 @@ fn draw_group_menu(
     action
 }
 
-fn draw_property_popover(ui: &mut Ui, state: &mut WorkToolbarState, pill_rect: Rect) {
+fn draw_property_popover(
+    ui: &mut Ui,
+    state: &mut WorkToolbarState,
+    pill_rect: Rect,
+    blur_source: Option<(egui::TextureId, Rect)>,
+    target_format: crate::paint::TextureFormat,
+) {
     let Some(kind) = state.popover else {
         return;
     };
@@ -1193,17 +1202,29 @@ fn draw_property_popover(ui: &mut Ui, state: &mut WorkToolbarState, pill_rect: R
     let separator = if dark {
         Color32::from_white_alpha(51)
     } else {
-        Color32::from_black_alpha(51)
+        Color32::from_black_alpha(26)
     };
     let bg = if dark {
-        Color32::from_rgba_unmultiplied(46, 46, 46, 209)
+        Color32::from_rgba_unmultiplied(58, 58, 60, 194)
     } else {
-        Color32::from_white_alpha(219)
+        Color32::from_rgba_unmultiplied(250, 250, 250, 184)
     };
     paint_soft_shadow(ui, popover, 12.0, reveal);
+    if let Some((_, source_rect)) = blur_source {
+        crate::paint::paint_backdrop_blur(
+            ui,
+            popover,
+            source_rect,
+            12.0,
+            with_alpha(bg, reveal),
+            reveal,
+            target_format,
+        );
+    } else {
+        ui.painter()
+            .rect_filled(popover, 12.0, with_alpha(bg, reveal));
+    }
     paint_popover_arrow(ui, popover.center().x, popover.min.y - 6.0, dark, reveal);
-    ui.painter()
-        .rect_filled(popover, 12.0, with_alpha(bg, reveal));
     ui.painter().rect_stroke(
         popover,
         12.0,

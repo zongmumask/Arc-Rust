@@ -569,6 +569,33 @@ impl ReaderState {
         self.current_page = page.min(self.page_count().saturating_sub(1));
     }
 
+    pub fn visible_page_texture_at(
+        &self,
+        point: Pos2,
+    ) -> Option<(TextureHandle, Rect)> {
+        self.visible_page_rects
+            .iter()
+            .filter(|(_, rect)| rect.contains(point))
+            .find_map(|(page, rect)| {
+                self.cache
+                    .pages
+                    .get(page)
+                    .and_then(|entry| entry.handle.clone())
+                    .map(|handle| (handle, *rect))
+            })
+            .or_else(|| {
+                self.visible_page_rects
+                    .iter()
+                    .find_map(|(page, rect)| {
+                        self.cache
+                            .pages
+                            .get(page)
+                            .and_then(|entry| entry.handle.clone())
+                            .map(|handle| (handle, *rect))
+                    })
+            })
+    }
+
     pub fn visible_flight_sources(&self) -> Vec<(usize, TextureHandle, Rect)> {
         self.visible_page_rects
             .iter()

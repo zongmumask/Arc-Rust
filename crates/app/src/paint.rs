@@ -9,7 +9,8 @@ use egui_wgpu::{Callback, CallbackResources, CallbackTrait, ScreenDescriptor};
 use wgpu::util::DeviceExt as _;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use egui::mutex::RwLock;
+use std::sync::{Arc, OnceLock};
 
 pub use egui_wgpu::wgpu::TextureFormat;
 
@@ -295,10 +296,20 @@ struct Pipelines {
     sampler: wgpu::Sampler,
 }
 
+struct WgpuContext {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    renderer: Arc<RwLock<egui_wgpu::Renderer>>,
+}
+
+static WGPU_CONTEXT: OnceLock<WgpuContext> = OnceLock::new();
+
 struct PaintResources {
     pipelines: HashMap<TextureFormat, Pipelines>,
     batches: HashMap<u64, PreparedBatch>,
     textures: HashMap<u64, (wgpu::Texture, wgpu::BindGroup)>,
+    blur: Option<BlurResources>,
+    blur_source: Option<(wgpu::Texture, [u32; 2])>,
 }
 
 impl PaintResources {
@@ -334,6 +345,8 @@ impl PaintResources {
             pipelines: HashMap::new(),
             batches: HashMap::new(),
             textures: HashMap::new(),
+            blur: None,
+            blur_source: None,
         }
         .with_device(device, format, &bind_group_layout, &sampler)
     }
@@ -733,7 +746,35 @@ pub fn install(cc: &eframe::CreationContext<'_>) -> TextureFormat {
     let format = state.target_format;
     let resources = PaintResources::new(&state.device, format);
     state.renderer.write().callback_resources.insert(resources);
+    let _ = WGPU_CONTEXT.set(WgpuContext {
+        device: state.device.clone(),
+        queue: state.queue.clone(),
+        renderer: state.renderer.clone(),
+    });
     format
+}
+
+/// Caches the wgpu texture behind an egui `TextureId` so the blur callback can
+/// sample it without holding the egui renderer lock during `prepare`.
+pub fn cache_blur_source(texture_id: egui::TextureId) -> bool {
+    let Some(ctx) = WGPU_CONTEXT.get() else {
+        return false;
+    };
+    let Some(texture) = ctx
+        .renderer
+        .read()
+        .texture(&texture_id)
+        .and_then(|t| t.texture.clone())
+    else {
+        return false;
+    };
+    let size = texture.size();
+    let mut renderer = ctx.renderer.write();
+    let Some(resources) = renderer.callback_resources.get_mut::<PaintResources>() else {
+        return false;
+    };
+    resources.blur_source = Some((texture, [size.width, size.height]));
+    true
 }
 
 pub fn paint_batch(
@@ -749,6 +790,617 @@ pub fn paint_batch(
     }
     let callback = BatchCallback::new(id.value(), rect, batch, target_format, tag);
     ui.painter().add(Callback::new_paint_callback(rect, callback));
+}
+
+/// Downsampled separable Gaussian blur for popover backdrops. Pass 0 performs
+/// a low-pass box downsample + horizontal Gaussian into a quarter-resolution
+/// target; pass 1 runs the vertical Gaussian. Pre-filtering before sparse
+/// sampling avoids the periodic grid aliasing of thin PDF text.
+const BLUR_PASS_SHADER: &str = r#"
+struct BlurUniforms {
+  tint: vec4<f32>,
+  src_origin_px: vec2<f32>,
+  src_size_px: vec2<f32>,
+  blur_origin_px: vec2<f32>,
+  blur_size_px: vec2<f32>,
+  popover_origin_px: vec2<f32>,
+  popover_size_px: vec2<f32>,
+  direction: vec2<f32>,
+  sigma: f32,
+  radius_px: f32,
+  reveal: f32,
+  _pad0: f32,
+  _pad1: f32,
+  _pad2: f32,
+};
+
+@group(0) @binding(0) var src_tex: texture_2d<f32>;
+@group(0) @binding(1) var src_samp: sampler;
+@group(0) @binding(2) var<uniform> u: BlurUniforms;
+
+@vertex
+fn vs_main(@builtin(vertex_index) idx: u32) -> @builtin(position) vec4<f32> {
+  var pos = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>(3.0, -1.0),
+    vec2<f32>(-1.0, 3.0)
+  );
+  return vec4<f32>(pos[idx], 0.0, 1.0);
+}
+
+@fragment
+fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+  let uv = pos.xy / max(u.blur_size_px * 0.25, vec2<f32>(1.0));
+  let screen_px = u.blur_origin_px + uv * u.blur_size_px;
+  let step = u.sigma * 0.25;
+  var sum = vec4<f32>(0.0);
+  var total = 0.0;
+  for (var k = -6; k <= 6; k = k + 1) {
+    let fk = f32(k);
+    let w = exp(-0.03125 * fk * fk);
+    let offset = u.direction * fk * step;
+    var sample_uv: vec2<f32>;
+    if (u.direction.x > 0.5) {
+      // Vertical 2-tap box pre-filter suppresses text lines before the
+      // horizontal Gaussian, which is the source of the grid aliasing.
+      let base = vec2<f32>(screen_px.x + offset.x, screen_px.y) - u.src_origin_px;
+      let s0 = (base + vec2<f32>(0.0, -step * 0.5)) / max(u.src_size_px, vec2<f32>(1.0));
+      let s1 = (base + vec2<f32>(0.0, step * 0.5)) / max(u.src_size_px, vec2<f32>(1.0));
+      let a = textureSample(src_tex, src_samp, clamp(s0, vec2<f32>(0.0), vec2<f32>(1.0)));
+      let b = textureSample(src_tex, src_samp, clamp(s1, vec2<f32>(0.0), vec2<f32>(1.0)));
+      sum = sum + (a + b) * (0.5 * w);
+    } else {
+      sample_uv = uv + offset / max(u.blur_size_px, vec2<f32>(1.0));
+      sum = sum + textureSample(src_tex, src_samp, clamp(sample_uv, vec2<f32>(0.0), vec2<f32>(1.0))) * w;
+    }
+    total = total + w;
+  }
+  return sum / total;
+}
+"#;
+
+const BLUR_COMPOSITE_SHADER: &str = r#"
+struct BlurUniforms {
+  tint: vec4<f32>,
+  src_origin_px: vec2<f32>,
+  src_size_px: vec2<f32>,
+  blur_origin_px: vec2<f32>,
+  blur_size_px: vec2<f32>,
+  popover_origin_px: vec2<f32>,
+  popover_size_px: vec2<f32>,
+  direction: vec2<f32>,
+  sigma: f32,
+  radius_px: f32,
+  reveal: f32,
+  _pad0: f32,
+  _pad1: f32,
+  _pad2: f32,
+};
+
+struct VertexInput {
+  @location(0) position: vec2<f32>,
+  @location(1) screen_px: vec2<f32>,
+};
+
+struct VertexOutput {
+  @builtin(position) position: vec4<f32>,
+  @location(0) screen_px: vec2<f32>,
+};
+
+@group(0) @binding(0) var blur_tex: texture_2d<f32>;
+@group(0) @binding(1) var blur_samp: sampler;
+@group(0) @binding(2) var<uniform> u: BlurUniforms;
+
+@vertex
+fn vs_main(in: VertexInput) -> VertexOutput {
+  var out: VertexOutput;
+  out.position = vec4<f32>(in.position, 0.0, 1.0);
+  out.screen_px = in.screen_px;
+  return out;
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+  let half = u.popover_size_px * 0.5;
+  let p = abs(in.screen_px - (u.popover_origin_px + half)) - (half - vec2<f32>(u.radius_px));
+  let dist = length(max(p, vec2<f32>(0.0))) + min(max(p.x, p.y), 0.0) - u.radius_px;
+  let coverage = clamp(0.5 - dist, 0.0, 1.0);
+  let uv = (in.screen_px - u.blur_origin_px) / max(u.blur_size_px, vec2<f32>(1.0));
+  let blurred = textureSample(blur_tex, blur_samp, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)));
+  // macOS NSPopover vibrancy: lower backdrop saturation, lift luminance toward
+  // the material, then overlay the translucent tint.
+  let luma = dot(blurred.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+  let desat = mix(vec3<f32>(luma), blurred.rgb, 0.35);
+  let lifted = mix(desat, vec3<f32>(1.0), u.tint.a * 0.24);
+  let rgb = mix(lifted, u.tint.rgb, u.tint.a);
+  let dither = (fract(sin(dot(in.screen_px, vec2<f32>(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
+  return vec4<f32>(rgb + vec3<f32>(dither), coverage * u.reveal);
+}
+"#;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct BlurUniforms {
+    tint: [f32; 4],
+    src_origin_px: [f32; 2],
+    src_size_px: [f32; 2],
+    blur_origin_px: [f32; 2],
+    blur_size_px: [f32; 2],
+    popover_origin_px: [f32; 2],
+    popover_size_px: [f32; 2],
+    direction: [f32; 2],
+    sigma: f32,
+    radius_px: f32,
+    reveal: f32,
+    _pad: [f32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct BlurVertex {
+    position: [f32; 2],
+    screen_px: [f32; 2],
+}
+
+struct BlurPass {
+    pipeline: wgpu::RenderPipeline,
+    bind_group_layout: wgpu::BindGroupLayout,
+}
+
+struct BlurResources {
+    pass_pipeline: BlurPass,
+    composite_pipeline: wgpu::RenderPipeline,
+    composite_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    uniforms_h: wgpu::Buffer,
+    uniforms_v: wgpu::Buffer,
+    vertices: wgpu::Buffer,
+    targets: Option<([u32; 2], wgpu::Texture, wgpu::Texture, wgpu::BindGroup)>,
+    composite_bg: Option<wgpu::BindGroup>,
+}
+
+impl BlurResources {
+    fn new(device: &wgpu::Device, format: TextureFormat) -> Self {
+        let pass_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("arc_pdf_blur_pass"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(BLUR_PASS_SHADER)),
+        });
+        let composite_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("arc_pdf_blur_composite"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(BLUR_COMPOSITE_SHADER)),
+        });
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("arc_pdf_blur_bind_layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("arc_pdf_blur_pipeline_layout"),
+            bind_group_layouts: &[Some(&bind_group_layout)],
+            immediate_size: 0,
+        });
+        let pass_pipeline = BlurPass {
+            pipeline: device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("arc_pdf_blur_separable"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &pass_module,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &pass_module,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: TextureFormat::Rgba8Unorm,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            }),
+            bind_group_layout: bind_group_layout.clone(),
+        };
+        let composite_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("arc_pdf_blur_composite"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &composite_module,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<BlurVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &[
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x2,
+                            offset: 0,
+                            shader_location: 0,
+                        },
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x2,
+                            offset: std::mem::size_of::<[f32; 2]>() as u64,
+                            shader_location: 1,
+                        },
+                    ],
+                })],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &composite_module,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(alpha_blend()),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("arc_pdf_blur_sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
+        let uniform_usage = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
+        let uniforms_h = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("arc_pdf_blur_uniforms_h"),
+            size: std::mem::size_of::<BlurUniforms>() as u64,
+            usage: uniform_usage,
+            mapped_at_creation: false,
+        });
+        let uniforms_v = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("arc_pdf_blur_uniforms_v"),
+            size: std::mem::size_of::<BlurUniforms>() as u64,
+            usage: uniform_usage,
+            mapped_at_creation: false,
+        });
+        let vertices = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("arc_pdf_blur_vertices"),
+            size: (std::mem::size_of::<BlurVertex>() * 6) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self {
+            pass_pipeline,
+            composite_pipeline,
+            composite_layout: bind_group_layout,
+            sampler,
+            uniforms_h,
+            uniforms_v,
+            vertices,
+            targets: None,
+            composite_bg: None,
+        }
+    }
+}
+
+struct BackdropBlurCallback {
+    popover: Rect,
+    source_rect: Rect,
+    rounding: f32,
+    tint: Color32,
+    reveal: f32,
+    target_format: TextureFormat,
+}
+
+impl CallbackTrait for BackdropBlurCallback {
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        screen_descriptor: &egui_wgpu::ScreenDescriptor,
+        encoder: &mut wgpu::CommandEncoder,
+        callback_resources: &mut CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        let ppp = screen_descriptor.pixels_per_point.max(1.0);
+        let screen_px = [
+            screen_descriptor.size_in_pixels[0] as f32,
+            screen_descriptor.size_in_pixels[1] as f32,
+        ];
+        let to_px = |p: Pos2| [p.x * ppp, p.y * ppp];
+        let popover_origin = to_px(self.popover.min);
+        let popover_size = [self.popover.width() * ppp, self.popover.height() * ppp];
+        let src_origin = to_px(self.source_rect.min);
+        let src_size = [
+            self.source_rect.width() * ppp,
+            self.source_rect.height() * ppp,
+        ];
+        let sigma = 12.0 * ppp;
+        let pad = (sigma * 3.5).ceil();
+        let blur_origin = [
+            (popover_origin[0] - pad).max(0.0),
+            (popover_origin[1] - pad).max(0.0),
+        ];
+        let blur_max = [
+            (src_origin[0] + src_size[0]).min(screen_px[0]),
+            (src_origin[1] + src_size[1]).min(screen_px[1]),
+        ];
+        let blur_size = [
+            (((popover_origin[0] + popover_size[0] + pad).min(blur_max[0]) - blur_origin[0])
+                .max(4.0) / 4.0)
+                .ceil()
+                * 4.0,
+            (((popover_origin[1] + popover_size[1] + pad).min(blur_max[1]) - blur_origin[1])
+                .max(4.0) / 4.0)
+                .ceil()
+                * 4.0,
+        ];
+        let target_size = [
+            (blur_size[0] * 0.25) as u32,
+            (blur_size[1] * 0.25) as u32,
+        ];
+
+        let resources = callback_resources
+            .entry::<PaintResources>()
+            .or_insert_with(|| PaintResources::new(device, self.target_format));
+        let blur = resources
+            .blur
+            .get_or_insert_with(|| BlurResources::new(device, self.target_format));
+        let Some((source, _)) = resources.blur_source.as_ref() else {
+            return Vec::new();
+        };
+
+        if blur
+            .targets
+            .as_ref()
+            .is_none_or(|(size, ..)| *size != target_size)
+        {
+            let make_target = |label: &'static str| {
+                device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width: target_size[0].max(1),
+                        height: target_size[1].max(1),
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                })
+            };
+            let a = make_target("arc_pdf_blur_h");
+            let b = make_target("arc_pdf_blur_v");
+            let av = a.create_view(&wgpu::TextureViewDescriptor::default());
+            let bv = b.create_view(&wgpu::TextureViewDescriptor::default());
+            let bg = |view: &wgpu::TextureView,
+                      uniform: &wgpu::Buffer,
+                      layout: &wgpu::BindGroupLayout| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("arc_pdf_blur_bg"),
+                    layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&blur.sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Buffer(
+                                uniform.as_entire_buffer_binding(),
+                            ),
+                        },
+                    ],
+                })
+            };
+            let bg_a = bg(&av, &blur.uniforms_v, &blur.pass_pipeline.bind_group_layout);
+            let composite_bg = bg(&bv, &blur.uniforms_v, &blur.composite_layout);
+            blur.targets = Some((target_size, a, b, bg_a));
+            blur.composite_bg = Some(composite_bg);
+        }
+
+        let [tr, tg, tb, ta] = self.tint.to_srgba_unmultiplied();
+        let tint = [
+            tr as f32 / 255.0,
+            tg as f32 / 255.0,
+            tb as f32 / 255.0,
+            ta as f32 / 255.0,
+        ];
+        let make_uniform = |direction: [f32; 2]| BlurUniforms {
+            tint,
+            src_origin_px: src_origin,
+            src_size_px: src_size,
+            blur_origin_px: blur_origin,
+            blur_size_px: blur_size,
+            popover_origin_px: popover_origin,
+            popover_size_px: popover_size,
+            direction,
+            sigma,
+            radius_px: self.rounding * ppp,
+            reveal: self.reveal,
+            _pad: [0.0; 3],
+        };
+        queue.write_buffer(
+            &blur.uniforms_h,
+            0,
+            bytemuck::bytes_of(&make_uniform([1.0, 0.0])),
+        );
+        queue.write_buffer(
+            &blur.uniforms_v,
+            0,
+            bytemuck::bytes_of(&make_uniform([0.0, 1.0])),
+        );
+
+        let corners = [
+            self.popover.min,
+            Pos2::new(self.popover.max.x, self.popover.min.y),
+            self.popover.max,
+            self.popover.min,
+            self.popover.max,
+            Pos2::new(self.popover.min.x, self.popover.max.y),
+        ];
+        let vertices: Vec<BlurVertex> = corners
+            .iter()
+            .map(|point| BlurVertex {
+                position: to_ndc(*point, Vec2::new(screen_px[0] / ppp, screen_px[1] / ppp)),
+                screen_px: to_px(*point),
+            })
+            .collect();
+        queue.write_buffer(&blur.vertices, 0, bytemuck::cast_slice(&vertices));
+
+        let Some((_, a, b, bg_a)) = blur.targets.as_ref() else {
+            return Vec::new();
+        };
+        let source_view = source.create_view(&wgpu::TextureViewDescriptor::default());
+        let source_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("arc_pdf_blur_source_bg"),
+            layout: &blur.pass_pipeline.bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&source_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&blur.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Buffer(
+                        blur.uniforms_h.as_entire_buffer_binding(),
+                    ),
+                },
+            ],
+        });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("arc_pdf_blur_pass_h"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &a.create_view(&wgpu::TextureViewDescriptor::default()),
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&blur.pass_pipeline.pipeline);
+        pass.set_bind_group(0, &source_bg, &[]);
+        pass.draw(0..3, 0..1);
+        drop(pass);
+
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("arc_pdf_blur_pass_v"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &b.create_view(&wgpu::TextureViewDescriptor::default()),
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&blur.pass_pipeline.pipeline);
+        pass.set_bind_group(0, bg_a, &[]);
+        pass.draw(0..3, 0..1);
+        Vec::new()
+    }
+
+    fn paint(
+        &self,
+        info: PaintCallbackInfo,
+        render_pass: &mut wgpu::RenderPass<'static>,
+        callback_resources: &CallbackResources,
+    ) {
+        render_pass.set_viewport(
+            0.0,
+            0.0,
+            info.screen_size_px[0] as f32,
+            info.screen_size_px[1] as f32,
+            0.0,
+            1.0,
+        );
+        let Some(resources) = callback_resources.get::<PaintResources>() else {
+            return;
+        };
+        let Some(blur) = resources.blur.as_ref() else {
+            return;
+        };
+        let Some(composite_bg) = blur.composite_bg.as_ref() else {
+            return;
+        };
+        render_pass.set_pipeline(&blur.composite_pipeline);
+        render_pass.set_bind_group(0, composite_bg, &[]);
+        render_pass.set_vertex_buffer(0, blur.vertices.slice(..));
+        render_pass.draw(0..6, 0..1);
+    }
+}
+
+pub fn paint_backdrop_blur(
+    ui: &mut egui::Ui,
+    popover: Rect,
+    source_rect: Rect,
+    rounding: f32,
+    tint: Color32,
+    reveal: f32,
+    target_format: TextureFormat,
+) {
+    let callback = BackdropBlurCallback {
+        popover,
+        source_rect,
+        rounding,
+        tint,
+        reveal,
+        target_format,
+    };
+    ui.painter()
+        .add(Callback::new_paint_callback(popover, callback));
 }
 
 fn alpha_blend() -> wgpu::BlendState {
