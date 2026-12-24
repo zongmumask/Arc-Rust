@@ -1865,11 +1865,26 @@ impl App for ArcPdfApp {
             root.max,
         );
         let sidebar_open = self.split.open;
-        let sidebar_width = self.split.animated_width(ui.ctx());
+        // `sidebar_width` is the animated column width (content column follows
+        // it). The panel itself keeps its full width and slides in/out from the
+        // left edge so its content translates horizontally without resizing.
+        let sidebar_full_width = self.split.width.clamp(SIDEBAR_MIN, SIDEBAR_MAX);
+        // Snap the animated boundary to whole physical pixels so the sliding
+        // panel keeps a constant subpixel phase across frames; otherwise egui
+        // text/textures and the native glass view snap independently and jitter.
+        let ppp = ui.ctx().pixels_per_point();
+        let sidebar_width = ((self.split.animated_width(ui.ctx()) * ppp).round() / ppp)
+            .clamp(0.0, sidebar_full_width);
+        let sidebar_x = root.min.x + sidebar_width - sidebar_full_width;
         let inspector_open = self.tabs[index].inspector.is_open();
         let inspector_width = self.tabs[index].inspector.animated_width(ui.ctx());
-        self.sidebar_glass
-            .sync(sidebar_width, frame, ui.visuals().dark_mode);
+        self.sidebar_glass.sync_at(
+            sidebar_width,
+            sidebar_full_width,
+            sidebar_x - root.min.x,
+            frame,
+            ui.visuals().dark_mode,
+        );
         self.inspector_glass
             .sync(inspector_width, frame, ui.visuals().dark_mode);
 
@@ -1898,6 +1913,15 @@ impl App for ArcPdfApp {
         let content_rect = Rect::from_min_max(
             Pos2::new(content_min.x, tab_bar_rect.max.y),
             content_max,
+        );
+        crate::logger::layout_log_throttled(
+            "pdf-layout",
+            8,
+            format_args!(
+                "sidebar_open={sidebar_open} sidebar_w={sidebar_width:.3} sidebar_x={sidebar_x:.3} phys_x={:.3} panel_w={sidebar_full_width:.3} ppp={ppp:.2} content={content_rect:?} size={:?}",
+                sidebar_x * ppp,
+                content_rect.size()
+            ),
         );
         if pages_active {
             // Avoid a seam between the closed sidebar column (native window
@@ -2090,14 +2114,21 @@ impl App for ArcPdfApp {
         // grid during fly-out instead of popping in only after the transition.
         if (!pages_active || pages_dismissing) && sidebar_width > 0.5 {
             let sidebar_rect = Rect::from_min_size(
-                root.min,
-                Vec2::new(sidebar_width, root.height()),
+                Pos2::new(sidebar_x, root.min.y),
+                Vec2::new(sidebar_full_width, root.height()),
             );
             let sidebar_opacity = if pages_dismissing {
                 1.0 - self.tabs[index].pages.overlay_opacity()
             } else {
                 1.0
             };
+            crate::logger::layout_log_throttled(
+                "sidebar-rect",
+                8,
+                format_args!(
+                    "rect={sidebar_rect:?} opacity={sidebar_opacity:.3} pages_dismissing={pages_dismissing}"
+                ),
+            );
             let tab = self.tabs.get_mut(index).expect("active tab must exist");
             let ai_mode = tab.sidebar_mode == SidebarMode::Ai;
             ui.scope_builder(
@@ -2106,8 +2137,13 @@ impl App for ArcPdfApp {
                     .layout(egui::Layout::top_down(egui::Align::LEFT)),
                 |ui| {
                     ui.set_opacity(sidebar_opacity);
-                    ui.painter()
-                        .rect_filled(sidebar_rect, 0.0, ui.visuals().panel_fill);
+                    if pages_dismissing {
+                        // Fade an opaque backdrop over the Pages grid only
+                        // while the sidebar returns; otherwise keep the area
+                        // transparent so the native glass shows through.
+                        ui.painter()
+                            .rect_filled(sidebar_rect, 0.0, ui.visuals().panel_fill);
+                    }
                     if ai_mode {
                         let ctx = ui.ctx().clone();
                         tab.ai.ui(ui, &ctx);

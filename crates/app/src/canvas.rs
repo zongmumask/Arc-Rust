@@ -654,6 +654,10 @@ impl ReaderState {
 
     pub fn set_zoom_mode(&mut self, mode: ZoomMode) {
         self.wheel_zoom.stop();
+        crate::logger::layout_log(format_args!(
+            "zoom_mode {:?} -> {mode:?} scroll={:.2}",
+            self.zoom_mode, self.scroll_offset
+        ));
         self.zoom_mode = mode;
     }
 
@@ -676,6 +680,10 @@ impl ReaderState {
     }
 
     fn set_absolute_scale(&mut self, scale: f32) {
+        crate::logger::layout_log(format_args!(
+            "set_absolute_scale {:.5} (was {:?} {:.5}) scroll={:.2}",
+            scale, self.zoom_mode, self.zoom, self.scroll_offset
+        ));
         self.zoom_mode = ZoomMode::Absolute;
         self.zoom = scale;
         // Scale changes are handled by PageTextureCache::ensure_page via
@@ -1925,6 +1933,41 @@ impl ReaderState {
         let zoom_hold = self.wheel_zoom.owes() || (wheel_factor - 1.0).abs() > 1e-9;
         let available = viewport.size();
         let scale = self.scale_for(available);
+        crate::logger::layout_log_throttled(
+            "reader-before",
+            16,
+            format_args!(
+                "viewport={available:?} zoom={:?} scale={scale:.5} last_scale={:.5} scroll_before={:.2} override={scroll_override:?} pending_restore={:?}",
+                self.zoom_mode,
+                self.last_scale,
+                self.scroll_offset,
+                self.pending_restore
+            ),
+        );
+        // Sidebar/inspector width changes alter FitWidth/FitPage scale even
+        // without a zoom gesture. Keep the document point at the top of the
+        // viewport anchored so the PDF page does not jump vertically.
+        if scroll_override.is_none()
+            && self.initialized
+            && self.last_scale > f32::EPSILON
+            && (scale - self.last_scale).abs() > 1e-5
+        {
+            let gap = PAGE_GAP_PT + ui.spacing().item_spacing.y;
+            let anchored = self.anchored_scroll_offset(
+                self.scroll_offset,
+                0.0,
+                self.last_scale,
+                scale,
+                gap,
+            );
+            let max_scroll = (self.content_height(scale, gap) - viewport.height()).max(0.0);
+            let adjusted = anchored.clamp(0.0, max_scroll);
+            crate::logger::layout_log(format_args!(
+                "fit-width anchor: scale {:.5}->{:.5} scroll {:.2}->{:.2} (clamped {:.2})",
+                self.last_scale, scale, self.scroll_offset, anchored, adjusted
+            ));
+            scroll_override = Some(adjusted);
+        }
         let pixels_per_point = ui.ctx().pixels_per_point();
         // pdfcraft: page rasters are rendered at device scale, so one raster
         // texel maps to one physical screen pixel instead of one egui point.
@@ -2277,6 +2320,18 @@ impl ReaderState {
             }
         });
         let scroll_offset = scroll_output.state.clamped_offset().y;
+        crate::logger::layout_log_throttled(
+            "reader-after",
+            16,
+            format_args!(
+                "unclamped={:.2} clamped={:.2} vel={:.2} viewport_h={:.2} content_h={:.2} scale={scale:.5}",
+                scroll_output.state.unclamped_offset().y,
+                scroll_offset,
+                scroll_output.state.velocity().y,
+                viewport.height(),
+                self.content_height(scale, PAGE_GAP_PT + ui.spacing().item_spacing.y),
+            ),
+        );
         let scrolled = (scroll_offset - self.scroll_offset).abs() > 0.5;
         self.scroll_offset = scroll_offset;
         self.horizontal_scroll_offset = scroll_output.state.clamped_offset().x;

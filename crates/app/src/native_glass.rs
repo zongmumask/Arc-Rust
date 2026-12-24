@@ -45,6 +45,20 @@ mod macos {
         }
 
         pub fn sync(&mut self, width: f32, frame: &eframe::Frame, dark: bool) {
+            self.sync_at(width, width, 0.0, frame, dark);
+        }
+
+        /// Sync a sliding panel: `visible_width` controls visibility, while
+        /// `panel_width` and `x_offset` keep the glass at constant width and
+        /// translate it with the panel.
+        pub fn sync_at(
+            &mut self,
+            visible_width: f32,
+            panel_width: f32,
+            x_offset: f32,
+            frame: &eframe::Frame,
+            dark: bool,
+        ) {
             if objc2::runtime::AnyClass::get("NSGlassEffectView").is_none() {
                 return;
             }
@@ -74,9 +88,13 @@ mod macos {
                     return;
                 }
                 let base: NSRect = msg_send![egui_view, frame];
-                let shown_width = if width > 0.5 { width as f64 + UNDERLAP } else { 0.0 };
+                let shown_width = if visible_width > 0.5 {
+                    panel_width as f64 + UNDERLAP
+                } else {
+                    0.0
+                };
                 let x = match self.edge {
-                    GlassEdge::Left => base.origin.x,
+                    GlassEdge::Left => base.origin.x + x_offset as f64,
                     GlassEdge::Right => base.origin.x + base.size.width - shown_width,
                 };
                 let frame = Frame {
@@ -86,7 +104,7 @@ mod macos {
                     height: base.size.height,
                 };
 
-                if self.slot.is_none() && width > 0.5 {
+                if self.slot.is_none() && visible_width > 0.5 {
                     let cls = objc2::class!(NSGlassEffectView);
                     let allocated: *mut AnyObject = msg_send![cls, alloc];
                     let rect = NSRect::new(
@@ -108,6 +126,14 @@ mod macos {
                     return;
                 };
                 if glass.frame != frame {
+                    crate::logger::layout_log_throttled(
+                        "glass-frame",
+                        8,
+                        format_args!(
+                            "x={:.3} w={:.3} visible={:.3} x_offset={:.3} panel_w={:.3}",
+                            frame.x, frame.width, visible_width, x_offset, panel_width
+                        ),
+                    );
                     let rect = NSRect::new(
                         NSPoint::new(frame.x, frame.y),
                         NSSize::new(frame.width, frame.height),
@@ -128,7 +154,7 @@ mod macos {
                     let _: () = msg_send![glass.view, setAppearance:appearance];
                     glass.dark = Some(dark);
                 }
-                let hidden = width <= 0.5;
+                let hidden = visible_width <= 0.5;
                 if hidden != glass.hidden {
                     let _: () = msg_send![glass.view, setHidden:hidden];
                     glass.hidden = hidden;

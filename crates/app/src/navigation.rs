@@ -497,9 +497,10 @@ impl NavigationState {
             Pos2::new(ui.max_rect().min.x, ui.cursor().min.y),
             ui.max_rect().max,
         );
-        crate::scrollbar::ArcScrollArea::vertical()
+        let current_page = reader.as_ref().map(|reader| reader.current_page());
+        let output = crate::scrollbar::ArcScrollArea::vertical()
             .id_salt("pdf_navigation")
-            .show(ui, |ui| match self.selected {
+            .show_output(ui, |ui| match self.selected {
             NavPanel::Thumbnail => self.thumbnail_panel(ui, actor, reader),
             NavPanel::Outline => self.outline_panel(ui, reader),
             NavPanel::Bookmark => self.bookmark_panel(ui, actor, reader),
@@ -507,6 +508,19 @@ impl NavigationState {
             NavPanel::Annotations => self.annotation_panel(ui, actor, reader),
             NavPanel::Search => self.search_panel(ui, actor, reader),
         });
+        crate::logger::layout_log_throttled(
+            "nav-thumb",
+            8,
+            format_args!(
+                "max_rect={:?} clip={:?} offset={:.3} vel={:.3} current_page={:?} last_scrolled_page={:?}",
+                ui.max_rect(),
+                ui.clip_rect(),
+                output.state.clamped_offset().y,
+                output.state.velocity().y,
+                current_page,
+                self.last_scrolled_page
+            ),
+        );
     }
 
     fn tab_strip(&mut self, ui: &mut Ui) {

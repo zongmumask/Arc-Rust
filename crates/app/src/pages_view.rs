@@ -25,6 +25,9 @@ pub fn pages_background(dark: bool) -> Color32 {
 }
 const FLIGHT_DURATION: Duration = Duration::from_millis(300);
 const CROSSFADE_DURATION: Duration = Duration::from_millis(80);
+const REFLOW_TAU: f32 = 0.045; // ~130ms for other pages to slide into place
+const DROP_DURATION: Duration = Duration::from_millis(260);
+const LIFT_SCALE: f32 = 1.04;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -37,6 +40,29 @@ struct Flight {
     texture: TextureHandle,
     from: Rect,
     to: Rect,
+}
+
+enum DragPhase {
+    Dragging,
+    Dropping {
+        started: Instant,
+        from: Rect,
+        to: Rect,
+        texture: Option<TextureHandle>,
+    },
+}
+
+struct DragState {
+    page: usize,
+    target: usize,
+    pointer: Pos2,
+    /// Animated grid cell (col, row) for each page while the grid reflows.
+    cells: Vec<Vec2>,
+    /// Frozen preview order so an async document reload cannot shift the grid
+    /// while the drop flight is still landing.
+    order: Vec<usize>,
+    last_tick: Instant,
+    phase: DragPhase,
 }
 
 #[derive(Clone, Debug)]
@@ -163,7 +189,7 @@ pub struct PagesViewState {
     reader_sources: Vec<(usize, TextureHandle, Rect)>,
     selected: BTreeSet<usize>,
     anchor: Option<usize>,
-    drag: Option<(usize, usize)>,
+    drag: Option<DragState>,
     clipboard: Option<(Vec<u8>, usize)>,
     error: Option<String>,
     tasks: Vec<PageTask>,
@@ -277,6 +303,7 @@ impl PagesViewState {
         self.active = true;
         self.shown = false;
         self.error = None;
+        self.drag = None;
         self.reader_sources = sources.clone();
         self.token = self.token.wrapping_add(1);
         let flights = self.build_flights(Kind::Show, sources, rect, page_count, thumbnails);
@@ -293,6 +320,7 @@ impl PagesViewState {
         thumbnails: impl Fn(usize) -> Option<TextureHandle>,
     ) {
         self.token = self.token.wrapping_add(1);
+        self.drag = None;
         let sources = if sources.is_empty() {
             self.reader_sources.clone()
         } else {
@@ -413,7 +441,13 @@ impl PagesViewState {
                 self.anchor = self.selected.iter().next_back().copied();
             }
         }
-        self.drag = None;
+        if self
+            .drag
+            .as_ref()
+            .is_some_and(|drag| drag.page >= page_count || drag.target >= page_count)
+        {
+            self.drag = None;
+        }
     }
 
     pub fn action_anchor(&self, page_count: usize) -> usize {
@@ -662,15 +696,76 @@ impl PagesViewState {
             });
         self.scroll_offset = output.state.clamped_offset().y;
 
-        let display_order = self.display_order(page_count);
-        let (item_width, item_height) = grid_metrics(rect.width());
-        let stride_x = item_width + GAP;
-        let stride_y = item_height + GAP;
+        let (item_width, _) = grid_metrics(rect.width());
+        let placeholder_fill = if dark {
+            Color32::from_rgb(0x2C, 0x2C, 0x2E)
+        } else {
+            Color32::WHITE
+        };
         let mut drag_commit = None;
+        let mut drag_started_this_frame = false;
 
-        for (slot, &page) in display_order.iter().enumerate() {
-            let Some(thumb_rect) = slot_rect(slot, rect, self.scroll_offset) else {
+        // Finish a drop flight once the floating page has reached its slot, and
+        // advance the smooth reflow of all non-dragged pages.
+        if let Some(drag) = self.drag.as_ref() {
+            if let DragPhase::Dropping { started, .. } = drag.phase {
+                if started.elapsed() >= DROP_DURATION {
+                    self.drag = None;
+                }
+            }
+        }
+        let mut reflow_moving = false;
+        if let Some(drag) = self.drag.as_mut() {
+            let now = Instant::now();
+            let dt = (now - drag.last_tick).as_secs_f32().clamp(0.0, 0.05);
+            drag.last_tick = now;
+            for (slot, page) in drag.order.iter().enumerate() {
+                if slot == drag.target || *page == drag.page {
+                    continue;
+                }
+                if let Some(cell) = drag.cells.get_mut(*page) {
+                    let target_cell = grid_cell(slot);
+                    *cell = reflow_step(*cell, target_cell, dt);
+                    if *cell != target_cell {
+                        reflow_moving = true;
+                    }
+                }
+            }
+            if reflow_moving || matches!(drag.phase, DragPhase::Dropping { .. }) {
+                ui.ctx().request_repaint();
+            }
+        }
+
+        let slot_pages: Vec<Option<usize>> = match self.drag.as_ref() {
+            Some(drag) => {
+                let mut slots = vec![None; page_count];
+                let mut pages = drag
+                    .order
+                    .iter()
+                    .copied()
+                    .filter(|&page| page != drag.page);
+                for (slot, entry) in slots.iter_mut().enumerate() {
+                    if slot == drag.target {
+                        continue; // completely blank hole for the dragged page
+                    }
+                    *entry = pages.next();
+                }
+                slots
+            }
+            None => (0..page_count).map(Some).collect(),
+        };
+
+        for (slot, page_opt) in slot_pages.iter().enumerate() {
+            let Some(page) = *page_opt else {
                 continue;
+            };
+            let thumb_rect = match self.drag.as_ref() {
+                Some(drag) => slot_rect_at_cell(
+                    drag.cells.get(page).copied().unwrap_or_else(|| grid_cell(slot)),
+                    rect,
+                    self.scroll_offset,
+                ),
+                None => slot_rect(slot, rect, self.scroll_offset),
             };
             let label_rect = Rect::from_min_size(
                 Pos2::new(thumb_rect.min.x, thumb_rect.max.y),
@@ -696,31 +791,17 @@ impl PagesViewState {
                     self.select_single(page);
                 }
             }
-            if response.drag_started() {
-                self.drag = Some((page, page));
-            }
-            if response.dragged() || response.drag_stopped() {
-                if let Some((source, _)) = self.drag {
-                    if let Some(pointer) = ui.input(|input| input.pointer.interact_pos()) {
-                        let x = (pointer.x - rect.min.x) - INSET_X;
-                        let y = (pointer.y - rect.min.y + self.scroll_offset) - INSET_Y;
-                        let col = (x / stride_x).floor().max(0.0) as usize;
-                        let row = (y / stride_y).floor().max(0.0) as usize;
-                        let target = (row * COLUMNS + col).min(page_count.saturating_sub(1));
-                        self.drag = Some((source, target));
-                    }
-                }
-            }
-            if response.drag_stopped() {
-                if let Some((from, to)) = self.drag.take() {
-                    if from != to {
-                        drag_commit = Some((from, to));
-                    }
-                }
+            if response.drag_started() && self.drag.is_none() {
+                let pointer = ui
+                    .input(|input| input.pointer.interact_pos())
+                    .unwrap_or(thumb_rect.center());
+                self.drag = Some(DragState::new(page, pointer, page_count));
+                drag_started_this_frame = true;
+                ui.ctx().request_repaint();
+                continue; // lifted out of the slot on the first drag frame
             }
 
             let selected = self.selected.contains(&page);
-            let dragging_source = self.drag.is_some_and(|(source, _)| source == page);
             let mut slot_painter = painter.clone();
             let slot_opacity = if dismiss_flight {
                 // No placeholder background, shadow or label during fly-out.
@@ -736,15 +817,7 @@ impl PagesViewState {
             let shadow = small_shadow();
             let shadow_radius = (4.0 - shadow.blur as f32 * 0.5).max(0.0);
             slot_painter.add(shadow.as_shape(thumb_rect, shadow_radius));
-            slot_painter.rect_filled(
-                thumb_rect,
-                4.0,
-                if dark {
-                    Color32::from_rgb(0x2C, 0x2C, 0x2E)
-                } else {
-                    Color32::WHITE
-                },
-            );
+            slot_painter.rect_filled(thumb_rect, 4.0, placeholder_fill);
             if let Some(texture) = thumbnails(page) {
                 let fit = (thumb_rect.width() / texture.resolution_vec2().x.max(1.0))
                     .min(thumb_rect.height() / texture.resolution_vec2().y.max(1.0))
@@ -753,16 +826,11 @@ impl PagesViewState {
                     thumb_rect.center(),
                     texture.resolution_vec2() * fit,
                 );
-                let tint = if dragging_source {
-                    Color32::from_white_alpha(90)
-                } else {
-                    Color32::WHITE
-                };
                 slot_painter.image(
                     texture.id(),
                     image_rect,
                     Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                    tint,
+                    Color32::WHITE,
                 );
             }
             if selected {
@@ -780,6 +848,48 @@ impl PagesViewState {
                 egui::FontId::proportional(13.0),
                 if selected { text_color } else { muted },
             );
+        }
+
+        // Keep the drag gesture registered on the lifted page so egui reports
+        // `dragged` / `drag_stopped` even after the page leaves its slot.
+        if !drag_started_this_frame {
+            if let Some(drag) = self.drag.as_ref() {
+                let dragging = matches!(drag.phase, DragPhase::Dragging);
+                let drag_rect = drag
+                    .floating_rect(rect, self.scroll_offset)
+                    .intersect(rect);
+                let drag_id = ui.make_persistent_id(("pages-page", drag.page));
+                let response = ui.interact(drag_rect, drag_id, egui::Sense::click_and_drag());
+                if dragging && (response.dragged() || response.drag_stopped()) {
+                    if let Some(pointer) = ui.input(|input| input.pointer.interact_pos()) {
+                        let target =
+                            slot_from_pointer(pointer, rect, self.scroll_offset, page_count);
+                        if let Some(drag) = self.drag.as_mut() {
+                            if drag.target != target {
+                                drag.target = target;
+                                drag.order = drag.preview_order(page_count);
+                            }
+                            drag.pointer = pointer;
+                        }
+                    }
+                }
+                if dragging && response.drag_stopped() {
+                    if let Some(drag) = self.drag.as_mut() {
+                        let from = lifted_rect(drag.pointer, rect, self.scroll_offset);
+                        let to = slot_rect(drag.target, rect, self.scroll_offset);
+                        drag.phase = DragPhase::Dropping {
+                            started: Instant::now(),
+                            from,
+                            to,
+                            texture: thumbnails(drag.page),
+                        };
+                        if drag.page != drag.target {
+                            drag_commit = Some((drag.page, drag.target));
+                        }
+                    }
+                    ui.ctx().request_repaint();
+                }
+            }
         }
 
         let mut exit = false;
@@ -819,20 +929,42 @@ impl PagesViewState {
             );
             painter.galley(banner.min + Vec2::new(10.0, 5.0), text, text_color);
         }
+        // Draw the lifted page above the grid and the empty hole, then fly it
+        // into the hole on release.
+        if let Some(drag) = self.drag.as_ref() {
+            let float_rect = drag.floating_rect(rect, self.scroll_offset);
+            let float_shadow = egui::Shadow {
+                offset: [0, 8],
+                blur: 24,
+                spread: 0,
+                color: Color32::from_black_alpha(72),
+            };
+            painter.add(float_shadow.as_shape(float_rect, 6.0));
+            painter.rect_filled(float_rect, 6.0, placeholder_fill);
+            let texture = match &drag.phase {
+                DragPhase::Dropping { texture, .. } => texture.clone(),
+                DragPhase::Dragging => thumbnails(drag.page),
+            };
+            if let Some(texture) = texture {
+                let fit = (float_rect.width() / texture.resolution_vec2().x.max(1.0))
+                    .min(float_rect.height() / texture.resolution_vec2().y.max(1.0))
+                    .min(1.0);
+                let image_rect = Rect::from_center_size(
+                    float_rect.center(),
+                    texture.resolution_vec2() * fit,
+                );
+                painter.image(
+                    texture.id(),
+                    image_rect,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+        }
         self.paint_flights(ui.painter());
         PageUiOutput { exit, drag_commit }
     }
 
-    fn display_order(&self, page_count: usize) -> Vec<usize> {
-        let mut order: Vec<usize> = (0..page_count).collect();
-        if let Some((source, target)) = self.drag {
-            if source < order.len() && target < order.len() {
-                let page = order.remove(source);
-                order.insert(target, page);
-            }
-        }
-        order
-    }
 
     fn paint_flights(&self, painter: &egui::Painter) {
         let Some((_, started, flights)) = self.transition.as_ref() else {
@@ -909,24 +1041,104 @@ fn grid_height(width: f32, page_count: usize) -> f32 {
     INSET_Y * 2.0 + rows as f32 * (item_height + GAP)
 }
 
-fn slot_rect(slot: usize, rect: Rect, scroll_y: f32) -> Option<Rect> {
+impl DragState {
+    fn new(page: usize, pointer: Pos2, page_count: usize) -> Self {
+        let mut drag = Self {
+            page,
+            target: page,
+            pointer,
+            cells: (0..page_count).map(grid_cell).collect(),
+            order: Vec::new(),
+            last_tick: Instant::now(),
+            phase: DragPhase::Dragging,
+        };
+        drag.order = drag.preview_order(page_count);
+        drag
+    }
+
+    /// Reordered page indices with the dragged page inserted at `target`.
+    fn preview_order(&self, page_count: usize) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..page_count).collect();
+        if self.page < order.len() && self.target < order.len() {
+            let page = order.remove(self.page);
+            order.insert(self.target, page);
+        }
+        order
+    }
+
+    /// Rect of the lifted page: follows the pointer while dragging and flies
+    /// into the target slot on release.
+    fn floating_rect(&self, rect: Rect, scroll_y: f32) -> Rect {
+        match self.phase {
+            DragPhase::Dragging => lifted_rect(self.pointer, rect, scroll_y),
+            DragPhase::Dropping { started, from, to, .. } => {
+                let t = (started.elapsed().as_secs_f32() / DROP_DURATION.as_secs_f32())
+                    .clamp(0.0, 1.0);
+                let eased = 1.0 - (1.0 - t).powi(3);
+                Rect::from_min_max(
+                    Pos2::new(
+                        from.min.x + (to.min.x - from.min.x) * eased,
+                        from.min.y + (to.min.y - from.min.y) * eased,
+                    ),
+                    Pos2::new(
+                        from.max.x + (to.max.x - from.max.x) * eased,
+                        from.max.y + (to.max.y - from.max.y) * eased,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+fn grid_cell(slot: usize) -> Vec2 {
+    Vec2::new((slot % COLUMNS) as f32, (slot / COLUMNS) as f32)
+}
+
+fn slot_rect_at_cell(cell: Vec2, rect: Rect, scroll_y: f32) -> Rect {
     let (item_width, item_height) = grid_metrics(rect.width());
-    let col = slot % COLUMNS;
-    let row = slot / COLUMNS;
-    Some(Rect::from_min_size(
+    Rect::from_min_size(
         Pos2::new(
-            rect.min.x + INSET_X + col as f32 * (item_width + GAP),
-            rect.min.y + INSET_Y + row as f32 * (item_height + GAP) - scroll_y,
+            rect.min.x + INSET_X + cell.x * (item_width + GAP),
+            rect.min.y + INSET_Y + cell.y * (item_height + GAP) - scroll_y,
         ),
         Vec2::new(item_width, item_width * ASPECT),
-    ))
+    )
+}
+
+fn slot_rect(slot: usize, rect: Rect, scroll_y: f32) -> Rect {
+    slot_rect_at_cell(grid_cell(slot), rect, scroll_y)
+}
+
+fn lifted_rect(pointer: Pos2, rect: Rect, scroll_y: f32) -> Rect {
+    Rect::from_center_size(pointer, slot_rect(0, rect, scroll_y).size() * LIFT_SCALE)
+}
+
+fn slot_from_pointer(pointer: Pos2, rect: Rect, scroll_y: f32, page_count: usize) -> usize {
+    let (item_width, item_height) = grid_metrics(rect.width());
+    let x = (pointer.x - rect.min.x) - INSET_X;
+    let y = (pointer.y - rect.min.y + scroll_y) - INSET_Y;
+    let col = (x / (item_width + GAP)).floor().max(0.0) as usize;
+    let row = (y / (item_height + GAP)).floor().max(0.0) as usize;
+    (row * COLUMNS + col).min(page_count.saturating_sub(1))
+}
+
+/// Frame-rate-independent step toward a page's target grid cell, snapping once
+/// close enough so the reflow settles cleanly.
+fn reflow_step(current: Vec2, target: Vec2, dt: f32) -> Vec2 {
+    let factor = 1.0 - (-dt / REFLOW_TAU).exp();
+    let next = current + (target - current) * factor;
+    if (next - target).length() < 0.01 {
+        target
+    } else {
+        next
+    }
 }
 
 fn thumbnail_rect(page: usize, rect: Rect, scroll_y: f32, page_count: usize) -> Option<Rect> {
     if page >= page_count {
         return None;
     }
-    slot_rect(page, rect, scroll_y)
+    Some(slot_rect(page, rect, scroll_y))
 }
 
 #[cfg(test)]
@@ -997,6 +1209,43 @@ mod tests {
             !matches!(&clipped.shape, egui::Shape::Rect(r)
                 if r.fill == Color32::WHITE || r.fill == placeholder)
         }));
+    }
+
+    #[test]
+    fn drag_reflow_and_hole_follow_pointer() {
+        let rect = Rect::from_min_size(Pos2::new(0.0, 104.0), Vec2::new(1280.0, 756.0));
+        let mut drag = DragState::new(0, Pos2::ZERO, 10);
+        assert_eq!(drag.preview_order(10), (0..10).collect::<Vec<_>>());
+        drag.target = 3;
+        assert_eq!(drag.preview_order(10), vec![1, 2, 3, 0, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(slot_from_pointer(slot_rect(7, rect, 0.0).center(), rect, 0.0, 10), 7);
+        assert_eq!(slot_from_pointer(Pos2::new(-100.0, -100.0), rect, 0.0, 10), 0);
+        assert_eq!(slot_from_pointer(Pos2::new(5000.0, 5000.0), rect, 0.0, 10), 9);
+    }
+
+    #[test]
+    fn reflow_step_eases_toward_target_and_snaps() {
+        let start = Vec2::new(0.0, 0.0);
+        let target = Vec2::new(2.0, 1.0);
+        let mid = reflow_step(start, target, 0.05);
+        assert!(mid.x > 0.0 && mid.x < target.x);
+        assert!(mid.y > 0.0 && mid.y < target.y);
+        assert_eq!(reflow_step(mid, target, 1.0), target);
+    }
+
+    #[test]
+    fn drag_drop_flight_lands_on_target_slot() {
+        let rect = Rect::from_min_size(Pos2::new(0.0, 104.0), Vec2::new(1280.0, 756.0));
+        let from = lifted_rect(Pos2::new(200.0, 300.0), rect, 0.0);
+        let to = slot_rect(4, rect, 0.0);
+        let mut drag = DragState::new(0, Pos2::new(200.0, 300.0), 10);
+        drag.phase = DragPhase::Dropping {
+            started: Instant::now() - DROP_DURATION,
+            from,
+            to,
+            texture: None,
+        };
+        assert_eq!(drag.floating_rect(rect, 0.0), to);
     }
 
     #[test]
