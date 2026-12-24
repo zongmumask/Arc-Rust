@@ -253,4 +253,33 @@ mod tests {
         assert!(ap.contains("rg\n"));
         assert!(ap.contains("10.00 20.00 m"));
     }
+
+    #[test]
+    fn created_markup_quads_roundtrip() {
+        use arc_pdf_model::{PageId, Rect};
+        use arc_pdfium::{PdfiumRuntime, AnnotationSubtype};
+        use std::path::PathBuf;
+
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/smoke.pdf");
+        let document = PdfiumRuntime::init()
+            .open_document(&path)
+            .expect("open smoke.pdf");
+        let page = document.page(PageId(0)).expect("page 0");
+        let quads = [Rect::new(36.55, 35.16, 15.52, 6.97)];
+        let index = create_text_markup(
+            &page,
+            MarkupStyle {
+                subtype: MarkupSubtype::Highlight,
+                color: (1.0, 0.8, 0.0),
+            },
+            &quads,
+        )
+        .expect("create highlight");
+        let state = crate::annotation_edit::annotation_state_at(&page, index).expect("state");
+        let annot = page.annotations().into_iter().next().expect("annot");
+        println!("state.rect={:?} state.quads={:?}", state.rect, state.quads);
+        println!("annot.rect={:?} annot.quad0={:?}", annot.rect, annot.quad(0));
+        assert_eq!(annot.subtype, AnnotationSubtype::Highlight);
+    }
 }

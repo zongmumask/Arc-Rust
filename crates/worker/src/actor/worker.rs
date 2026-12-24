@@ -208,6 +208,18 @@ fn handle(
                 .map(|document| arc_pdfium::link_snapshots_for_pages(document, &pages));
             let _ = reply.send(result);
         }
+        Request::CropBoxOffset { page, reply } => {
+            let result: Result<(f32, f32), ActorError> = doc
+                .as_ref()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|document| {
+                    let handle = document
+                        .page(page)
+                        .map_err(|error| ActorError::Engine(error.to_string()))?;
+                    Ok(handle.crop_box_offset())
+                });
+            let _ = reply.send(result);
+        }
         Request::ExtractText { page, reply } => {
             let result = doc
                 .as_ref()

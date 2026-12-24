@@ -110,6 +110,17 @@ impl PdfiumActor {
         receiver
     }
 
+    pub fn crop_box_offset(
+        &self,
+        page: PageId,
+    ) -> oneshot::Receiver<Result<(f32, f32), ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self
+            .sender
+            .unbounded_send(Request::CropBoxOffset { page, reply });
+        receiver
+    }
+
     pub fn extract_text(
         &self,
         page: PageId,

@@ -164,6 +164,12 @@ impl ArcScrollArea {
         self
     }
 
+    /// The exact `egui::ScrollArea` id: `egui::ScrollArea::id_salt` hashes its
+    /// argument once more, so this is `IdSalt::new(self.salt)`, not `self.salt`.
+    pub fn scroll_area_id(&self, ui: &Ui) -> Id {
+        ui.make_persistent_id(IdSalt::new(self.salt))
+    }
+
     pub fn show<R>(self, ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
         self.show_output(ui, add_contents).inner
     }

@@ -3,7 +3,7 @@ use arc_pdf_worker::{ActorError, PdfiumActor};
 use egui::{Color32, Context, FontId, Pos2, Rect as EguiRect, TextureHandle, Ui, Vec2 as EguiVec2};
 use futures::channel::oneshot;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum OverlayAction {
     Lookup,
     Translate,
@@ -15,6 +15,9 @@ pub enum OverlayAction {
     ShowInFinder,
     Share,
     SinglePage,
+    /// Link navigation (macOS `ReadToolController.handleLinkIfNeeded`).
+    OpenUri(String),
+    GoToDestination { page: usize, y: f32 },
 }
 
 const BUTTON_W: f32 = 30.0;
@@ -120,6 +123,14 @@ impl OverlayState {
 
     pub fn dismiss_markup(&mut self) {
         self.markup = None;
+    }
+
+    /// Currently open annotation editor, used to suppress the hover outline on
+    /// the already-selected annotation (macOS `showHoverDashedOutline` guard).
+    pub fn selected_annotation(&self) -> Option<(usize, usize)> {
+        self.annotation
+            .as_ref()
+            .map(|(_, page, index, _, _)| (*page, *index))
     }
 
     pub fn take_markup_created(&mut self) -> bool {

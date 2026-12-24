@@ -826,6 +826,37 @@ impl ArcPdfApp {
             OverlayAction::SinglePage => {
                 self.status = "Single page continuous".to_owned();
             }
+            OverlayAction::OpenUri(url) => {
+                let _ = std::process::Command::new("open").arg(&url).status();
+            }
+            OverlayAction::GoToDestination { page, y } => {
+                let tab = &mut self.tabs[index];
+                let Some(reader) = tab.reader.as_mut() else {
+                    return;
+                };
+                let count = reader.page_count();
+                if count == 0 {
+                    return;
+                }
+                let page = page.min(count - 1);
+                // Link destinations carry PDF bottom-left y; the reader scroll
+                // offset is measured from the page top (macOS DocumentView.go).
+                let page_height = reader
+                    .page_size(page)
+                    .map(|size| size.height)
+                    .unwrap_or(792.0);
+                let top_offset = (page_height - y).max(0.0);
+                let source = reader.current_page();
+                let source_offset = reader.reading_position().1;
+                tab.page_history.truncate(tab.page_history_index + 1);
+                if tab.page_history.last().map(|entry| entry.0) != Some(source) {
+                    tab.page_history.push((source, source_offset));
+                }
+                tab.page_history
+                    .push((page, top_offset));
+                tab.page_history_index = tab.page_history.len().saturating_sub(1);
+                reader.go_to_page_with_offset(page, top_offset);
+            }
         }
     }
 
@@ -1699,7 +1730,37 @@ impl ArcPdfApp {
     }
 }
 
+/// Cmd+wheel (and trackpad pinch) must zoom only. macOS can deliver a
+/// pinch/zoom gesture together with stray or momentum `MouseWheel` events that
+/// carry no modifiers; egui would otherwise scroll the reader at the same time
+/// as zooming it. Keep zoom-modifier wheel events (egui derives `zoom_delta`
+/// from them) and drop everything else on zoom frames.
+fn filter_zoom_scroll_events(raw_input: &mut egui::RawInput) {
+    use egui::Event;
+    let zoom_modifier = |modifiers: Modifiers| modifiers.command || modifiers.ctrl;
+    let has_zoom_event = raw_input
+        .events
+        .iter()
+        .any(|event| matches!(event, Event::Zoom(_)));
+    let zoom_active = has_zoom_event
+        || raw_input.events.iter().any(|event| match event {
+            Event::ModifiersChanged(modifiers) => zoom_modifier(*modifiers),
+            Event::MouseWheel { modifiers, .. } => zoom_modifier(*modifiers),
+            _ => false,
+        });
+    if zoom_active {
+        raw_input.events.retain(|event| match event {
+            Event::MouseWheel { modifiers, .. } => !has_zoom_event && zoom_modifier(*modifiers),
+            _ => true,
+        });
+    }
+}
+
 impl App for ArcPdfApp {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        filter_zoom_scroll_events(raw_input);
+    }
+
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0, 0.0, 0.0, 0.0]
     }
@@ -1946,6 +2007,7 @@ impl App for ArcPdfApp {
             let draw_reader = !pages_active || tab.pages.dismissing();
             if draw_reader {
                 if let Some(reader) = tab.reader.as_mut() {
+                    reader.set_work_mode(tab.work_mode);
                     reader.set_edit_mode(edit_active, edit_hint);
                     if tab.work_mode == WorkMode::Markup {
                         reader.set_markup_style(
@@ -2135,6 +2197,57 @@ fn canonical_pdf_path(path: PathBuf) -> Option<PathBuf> {
 fn is_pdf_argument(path: &Path) -> bool {
     path.extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, MouseWheelSource, MouseWheelUnit, TouchPhase};
+
+    fn wheel(modifiers: Modifiers) -> Event {
+        Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -12.0),
+            phase: TouchPhase::Move,
+            source: MouseWheelSource::Trackpad,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn cmd_wheel_drops_momentum_scroll_but_keeps_zoom_wheel() {
+        let mut input = egui::RawInput {
+            events: vec![
+                Event::ModifiersChanged(Modifiers::COMMAND),
+                wheel(Modifiers::COMMAND),
+                wheel(Modifiers::NONE),
+            ],
+            ..Default::default()
+        };
+        filter_zoom_scroll_events(&mut input);
+        assert_eq!(input.events.len(), 2);
+        assert!(matches!(input.events[1], Event::MouseWheel { modifiers, .. } if modifiers.command));
+    }
+
+    #[test]
+    fn pinch_zoom_drops_all_wheel_events() {
+        let mut input = egui::RawInput {
+            events: vec![Event::Zoom(1.1), wheel(Modifiers::NONE)],
+            ..Default::default()
+        };
+        filter_zoom_scroll_events(&mut input);
+        assert_eq!(input.events, vec![Event::Zoom(1.1)]);
+    }
+
+    #[test]
+    fn plain_scroll_is_untouched() {
+        let mut input = egui::RawInput {
+            events: vec![wheel(Modifiers::NONE)],
+            ..Default::default()
+        };
+        filter_zoom_scroll_events(&mut input);
+        assert_eq!(input.events.len(), 1);
+    }
 }
 
 pub fn initial_pdf_paths() -> Vec<PathBuf> {

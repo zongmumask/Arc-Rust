@@ -268,6 +268,7 @@ to_chars_result to_chars(char* first, char* last, double value, chars_format fmt
         "fpdf_ppo.h",
         "fpdf_save.h",
         "fpdf_catalog.h",
+        "fpdf_transformpage.h",
     ] {
         println!(
             "cargo:rerun-if-changed={}",
@@ -295,6 +296,8 @@ to_chars_result to_chars(char* first, char* last, double value, chars_format fmt
         .clang_arg(include_dir.join("fpdf_save.h").to_string_lossy())
         .clang_arg("-include")
         .clang_arg(include_dir.join("fpdf_catalog.h").to_string_lossy())
+        .clang_arg("-include")
+        .clang_arg(include_dir.join("fpdf_transformpage.h").to_string_lossy())
         .clang_arg(format!("-I{}", include_dir.display()))
         .allowlist_function("FPDF.*")
         .allowlist_function("FORM_.*")

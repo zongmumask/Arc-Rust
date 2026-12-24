@@ -2,11 +2,12 @@ use arc_pdf_model::{ContentGeneration, PageId, TextSelection};
 use arc_pdf_search::TextSearchHit;
 use arc_pdf_worker::{ActorError, DocumentInfo, PdfiumActor, RenderGuard};
 use arc_pdfium::{
-    AnnotationSnapshot, AnnotationSubtype, AnnotationVectorSnapshot, Raster, Rgb, VectorGeometry,
+    AnnotationSnapshot, AnnotationSubtype, AnnotationVectorSnapshot, LinkSnapshot, Raster, Rgb,
+    VectorGeometry,
 };
 use egui::{
-    Color32, ColorImage, Context, Id, IdSalt, Pos2, Rect, Sense, TextureHandle, TextureOptions,
-    Ui, Vec2,
+    Color32, ColorImage, Context, CursorIcon, FontId, Id, IdSalt, Pos2, Rect, Sense, Shape,
+    Stroke, TextureHandle, TextureOptions, Ui, Vec2,
 };
 use futures::channel::oneshot;
 use std::collections::{HashMap, HashSet};
@@ -22,6 +23,10 @@ const MAX_WHOLE_PAGE_PX: f32 = 8064.0;
 const MAX_TEXTURE_DIM: usize = 8192;
 const TILE_PX: f32 = 1024.0;
 const PAGE_GAP_PT: f32 = 8.0;
+/// egui's default `item_spacing.y` in the reader's vertical layout. Every page
+/// advances the cursor by `PAGE_GAP_PT + item_spacing.y`, so save/restore must
+/// use the same value as the layout.
+const DEFAULT_ITEM_SPACING_Y: f32 = 4.0;
 const MIN_SCALE: f32 = 0.1;
 const MAX_SCALE: f32 = 8.0;
 const PAGE_INDICATOR_WIDTH: f32 = 80.0;
@@ -32,6 +37,16 @@ const PAGE_INDICATOR_RADIUS: f32 = 8.0;
 const PAGE_INDICATOR_HOLD: Duration = Duration::from_millis(1500);
 const PAGE_INDICATOR_FADE_IN: Duration = Duration::from_millis(180);
 const PAGE_INDICATOR_FADE_OUT: Duration = Duration::from_millis(220);
+// macOS Constants: hover dashed outline + note bubble (PageView.showHoverDashedOutline).
+const HOVER_DASH: [f32; 2] = [4.0, 2.0];
+const HOVER_BORDER_WIDTH: f32 = 0.6;
+const HOVER_CORNER_RADIUS: f32 = 3.0;
+const HOVER_ANNOT_MARGIN: f32 = 5.0;
+const HOVER_STAMP_INSET: f32 = 6.0;
+const HOVER_BUBBLE_PAD: f32 = 6.0;
+const HOVER_BUBBLE_TAIL: f32 = 4.0;
+const HOVER_BUBBLE_GAP: f32 = 1.0;
+const HOVER_BUBBLE_MAX_WIDTH: f32 = 300.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ZoomMode {
@@ -42,6 +57,10 @@ pub enum ZoomMode {
 
 pub struct ReaderState {
     info: DocumentInfo,
+    /// Cumulative raw page heights in f64, so page y offsets are computed by
+    /// one multiplication instead of accumulating f32 cursor drift over 1000+
+    /// pages (which makes zoom jitter and breaks save/restore round-trips).
+    page_prefix_height: Vec<f64>,
     cache: PageTextureCache,
     zoom_mode: ZoomMode,
     zoom: f32,
@@ -52,6 +71,16 @@ pub struct ReaderState {
     target_format: TextureFormat,
     annotations: Vec<AnnotationSnapshot>,
     annotations_pending: Option<oneshot::Receiver<Result<Vec<AnnotationSnapshot>, ActorError>>>,
+    /// Web links + /Link annotations, loaded only for visible pages.
+    links: Vec<LinkSnapshot>,
+    links_pending: HashMap<usize, oneshot::Receiver<Result<Vec<LinkSnapshot>, ActorError>>>,
+    linked_pages: HashSet<usize>,
+    /// Per-page `cropBoxOffset` (macOS `Page.cropBoxOffset`), loaded on demand.
+    crop_offsets: HashMap<usize, (f32, f32)>,
+    crop_offset_pending: HashMap<usize, oneshot::Receiver<Result<(f32, f32), ActorError>>>,
+    /// Single hover hit-test cache, mirroring macOS `ReadToolController.cachedElement`.
+    cached_element: HoverElement,
+    cached_element_point: Option<(usize, arc_pdf_model::Vec2)>,
     vector_geometry: HashMap<(usize, usize), AnnotationVectorSnapshot>,
     geometry_pending: HashMap<
         (usize, usize),
@@ -61,16 +90,15 @@ pub struct ReaderState {
     focused_search_hit: Option<(usize, arc_pdf_model::Rect)>,
     selection: SelectionState,
     selection_pending: Option<SelectionRequest>,
-    hover_text: bool,
     hover_token: u64,
     last_hover_point: Option<(usize, i32, i32)>,
-    hover_pending: Option<oneshot::Receiver<Result<Option<usize>, ActorError>>>,
+    hover_pending: Option<(u64, oneshot::Receiver<Result<Option<usize>, ActorError>>)>,
     current_page: usize,
-    last_scale_logged: f32,
-    last_raster_scale_logged: f32,
     last_visible_log: String,
     scroll_offset: f32,
     horizontal_scroll_offset: f32,
+    /// Command/Control+wheel zoom owed over the next few frames (pdfcraft's `WheelZoomEase`).
+    wheel_zoom: WheelZoomEase,
     page_indicator: PageIndicatorState,
     page_indicator_page: usize,
     pending_go_to_page: Option<usize>,
@@ -93,6 +121,7 @@ pub struct ReaderState {
         arc_pdf_model::FillSignTool,
         String,
     )>,
+    work_mode: crate::pdf_toolbar::WorkMode,
     pub objects: crate::edit_objects::ObjectEditState,
     pub last_status: Option<String>,
     pub overlays: crate::overlays::OverlayState,
@@ -144,6 +173,78 @@ impl PageIndicatorState {
     }
 }
 
+/// A Command/Control+wheel notch's zoom paid out over the passes after it, as
+/// pdfcraft's `WheelZoomEase` does: one quarter second to reach 90% of what is
+/// owed, anchored at the pointer of the latest notch, so a notch never jumps
+/// the scale by 25% in a single frame.
+#[derive(Clone, Copy, Debug, Default)]
+struct WheelZoomEase {
+    /// Zoom still owed, as the natural log of its factor.
+    owed: f64,
+    /// Screen point the zoom keeps still: the pointer of the latest notch.
+    anchor: Pos2,
+    /// Pass clock of the last payment.
+    paid_at: f64,
+}
+
+impl WheelZoomEase {
+    const SLIVER: f64 = 0.005;
+    const LONGEST_STEP: f64 = 0.1;
+    /// Cap one burst's owed zoom (ln factor) and one frame's payment: macOS can
+    /// deliver a 6-line wheel event in a single frame, which would otherwise
+    /// jump the scale by 2-3x and push the scroll offset past the content edge.
+    const MAX_OWED: f64 = 0.35;
+    const MAX_STEP: f64 = 0.12;
+
+    fn feed(&mut self, factor: f64, anchor: Pos2, now: f64, frame_dt: f64) {
+        let log = factor.ln();
+        if !log.is_finite() || log == 0.0 {
+            return;
+        }
+        if self.owed == 0.0 {
+            let back = if frame_dt.is_finite() {
+                frame_dt.clamp(0.0, Self::LONGEST_STEP)
+            } else {
+                0.0
+            };
+            self.paid_at = now - back;
+        }
+        self.owed = (self.owed + log).clamp(-Self::MAX_OWED, Self::MAX_OWED);
+        self.anchor = anchor;
+    }
+
+    fn step(&mut self, now: f64) -> Option<(f64, Pos2)> {
+        if self.owed == 0.0 {
+            return None;
+        }
+        let dt = if (now - self.paid_at).is_finite() {
+            (now - self.paid_at).clamp(0.0, Self::LONGEST_STEP)
+        } else {
+            0.0
+        };
+        self.paid_at = now;
+        let pay = if self.owed.abs() < Self::SLIVER {
+            self.owed
+        } else {
+            self.owed * (1.0 - 0.1_f64.powf(dt / Self::LONGEST_STEP))
+        };
+        let pay = pay.clamp(-Self::MAX_STEP, Self::MAX_STEP);
+        if pay == 0.0 || !pay.is_finite() {
+            return None;
+        }
+        self.owed -= pay;
+        Some((pay.exp(), self.anchor))
+    }
+
+    fn owes(&self) -> bool {
+        self.owed != 0.0
+    }
+
+    fn stop(&mut self) {
+        self.owed = 0.0;
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct PagePoint {
     page: usize,
@@ -154,6 +255,85 @@ struct PagePoint {
 impl PagePoint {
     fn distance(self, other: Self) -> f32 {
         (self.x - other.x).hypot(self.y - other.y)
+    }
+}
+
+/// Element hit-test result cached by hover detection, mirroring macOS
+/// `PDFElement` consumed by `ReadToolController.cursor(for:in:)`.
+/// Form widgets are intentionally not handled yet.
+#[derive(Clone, Debug, PartialEq)]
+enum HoverElement {
+    None,
+    Text,
+    Link,
+    Annotation(ReadHover),
+}
+
+/// Hovered annotation snapshot used for read-mode cursor + dashed hover card.
+/// Mirrors macOS `ReadToolController.handleMouseMoved` / `PageView.showHoverDashedOutline`.
+#[derive(Clone, Debug, PartialEq)]
+struct ReadHover {
+    page: usize,
+    index: usize,
+    subtype: AnnotationSubtype,
+    /// Top-left page rect (same space as `AnnotationSnapshot::rect`).
+    rect: arc_pdf_model::Rect,
+    quads: Vec<[f32; 8]>,
+    contents: String,
+    color: (f32, f32, f32),
+}
+
+impl ReadHover {
+    fn shows_outline(&self) -> bool {
+        matches!(
+            self.subtype,
+            AnnotationSubtype::Text
+                | AnnotationSubtype::FreeText
+                | AnnotationSubtype::Highlight
+                | AnnotationSubtype::Strikeout
+                | AnnotationSubtype::Underline
+                | AnnotationSubtype::Squiggly
+                | AnnotationSubtype::Ink
+                | AnnotationSubtype::Stamp
+        )
+    }
+
+    fn is_border_only(&self) -> bool {
+        self.subtype == AnnotationSubtype::Stamp
+    }
+
+    /// Mirrors macOS `ReadToolController.cursorForElement` annotation arms.
+    fn cursor_icon(&self) -> CursorIcon {
+        match self.subtype {
+            AnnotationSubtype::Text | AnnotationSubtype::Ink | AnnotationSubtype::Stamp => {
+                CursorIcon::Grab
+            }
+            _ => CursorIcon::Default,
+        }
+    }
+
+    /// Mirrors macOS `DashedOutlineView.lineColor`.
+    fn dash_rgb(&self, dark: bool) -> (u8, u8, u8) {
+        let uses_annot_color = matches!(
+            self.subtype,
+            AnnotationSubtype::Highlight
+                | AnnotationSubtype::Strikeout
+                | AnnotationSubtype::Underline
+                | AnnotationSubtype::Squiggly
+                | AnnotationSubtype::Ink
+                | AnnotationSubtype::Text
+        );
+        if uses_annot_color {
+            (
+                (self.color.0.clamp(0.0, 1.0) * 255.0) as u8,
+                (self.color.1.clamp(0.0, 1.0) * 255.0) as u8,
+                (self.color.2.clamp(0.0, 1.0) * 255.0) as u8,
+            )
+        } else if dark {
+            (10, 132, 255)
+        } else {
+            (0, 122, 255)
+        }
     }
 }
 
@@ -204,8 +384,10 @@ impl ReaderState {
             target_format,
             content_generation
         );
+        let page_prefix_height = page_prefix_heights(&info.page_sizes);
         Self {
             info,
+            page_prefix_height,
             cache: PageTextureCache::default(),
             zoom_mode: ZoomMode::FitWidth,
             zoom: 1.0,
@@ -216,22 +398,27 @@ impl ReaderState {
             target_format,
             annotations: Vec::new(),
             annotations_pending: Some(actor.annotations()),
+            links: Vec::new(),
+            links_pending: HashMap::new(),
+            linked_pages: HashSet::new(),
+            crop_offsets: HashMap::new(),
+            crop_offset_pending: HashMap::new(),
+            cached_element: HoverElement::None,
+            cached_element_point: None,
             vector_geometry: HashMap::new(),
             geometry_pending: HashMap::new(),
             search_hits: Vec::new(),
             focused_search_hit: None,
             selection: SelectionState::default(),
             selection_pending: None,
-            hover_text: false,
             hover_token: 0,
             last_hover_point: None,
             hover_pending: None,
             current_page: 0,
-            last_scale_logged: 1.0,
-            last_raster_scale_logged: 2.0,
             last_visible_log: String::new(),
             scroll_offset: 0.0,
             horizontal_scroll_offset: 0.0,
+            wheel_zoom: WheelZoomEase::default(),
             page_indicator: PageIndicatorState::default(),
             page_indicator_page: 0,
             pending_go_to_page: None,
@@ -249,6 +436,7 @@ impl ReaderState {
             markup_draft: None,
             fillsign_tool: None,
             fillsign_prompt: None,
+            work_mode: crate::pdf_toolbar::WorkMode::Read,
             objects: crate::edit_objects::ObjectEditState::default(),
             last_status: None,
             overlays: crate::overlays::OverlayState::default(),
@@ -275,7 +463,14 @@ impl ReaderState {
             image_bytes: Some(bytes),
         };
         let _ = actor.create_fill_sign(edit);
-        self.annotations_pending = Some(actor.annotations());
+        self.refresh_hit_data(actor);
+    }
+
+    pub fn set_work_mode(&mut self, mode: crate::pdf_toolbar::WorkMode) {
+        if self.work_mode != mode {
+            self.work_mode = mode;
+            self.clear_hover_state();
+        }
     }
 
     pub fn set_fill_sign_tool(&mut self, tool: crate::workmode_toolbar::FillSignTool) {
@@ -293,8 +488,19 @@ impl ReaderState {
         self.fillsign_prompt = None;
     }
 
-    pub fn refresh_annotations(&mut self, actor: &PdfiumActor) {
+    /// Refresh annotation snapshots and invalidate the visible-page link cache.
+    /// Links are reloaded on demand only for visible pages (macOS/GPUI
+    /// `load_links`): `FPDFLink_LoadWebLinks` loads a page's whole text layer,
+    /// so scanning all pages on open caused a multi-GB memory spike.
+    fn refresh_hit_data(&mut self, actor: &PdfiumActor) {
         self.annotations_pending = Some(actor.annotations());
+        self.links.clear();
+        self.links_pending.clear();
+        self.linked_pages.clear();
+    }
+
+    pub fn refresh_annotations(&mut self, actor: &PdfiumActor) {
+        self.refresh_hit_data(actor);
         self.vector_geometry.clear();
         self.geometry_pending.clear();
     }
@@ -335,14 +541,15 @@ impl ReaderState {
     }
 
     pub fn reading_position(&self) -> (usize, f32) {
-        let scale = self.current_scale().max(f32::EPSILON);
-        let mut y = self.scroll_offset;
+        let scale = self.current_scale().max(f32::EPSILON) as f64;
+        let gap = (PAGE_GAP_PT + DEFAULT_ITEM_SPACING_Y) as f64;
+        let mut y = self.scroll_offset as f64;
         for (page, size) in self.info.page_sizes.iter().enumerate() {
-            let height = size.height * scale;
-            if y < height + PAGE_GAP_PT * 0.5 {
-                return (page, (y.max(0.0) / scale).min(size.height));
+            let height = size.height as f64 * scale;
+            if y < height + gap * 0.5 {
+                return (page, (y.max(0.0) / scale).min(size.height as f64) as f32);
             }
-            y -= height + PAGE_GAP_PT;
+            y -= height + gap;
         }
         (self.page_count().saturating_sub(1), 0.0)
     }
@@ -411,14 +618,17 @@ impl ReaderState {
     }
 
     pub fn set_zoom_mode(&mut self, mode: ZoomMode) {
+        self.wheel_zoom.stop();
         self.zoom_mode = mode;
     }
 
     pub fn zoom_in(&mut self) {
+        self.wheel_zoom.stop();
         self.set_absolute_scale((self.current_scale() * 1.25).clamp(MIN_SCALE, MAX_SCALE));
     }
 
     pub fn zoom_out(&mut self) {
+        self.wheel_zoom.stop();
         self.set_absolute_scale((self.current_scale() / 1.25).clamp(MIN_SCALE, MAX_SCALE));
     }
 
@@ -433,7 +643,9 @@ impl ReaderState {
     fn set_absolute_scale(&mut self, scale: f32) {
         self.zoom_mode = ZoomMode::Absolute;
         self.zoom = scale;
-        self.invalidate_generation();
+        // Scale changes are handled by PageTextureCache::ensure_page via
+        // `entry.scale`/`handle_scale`; do not bump content generation here or
+        // every zoom frame cancels all in-flight page renders.
     }
 
     fn invalidate_generation(&mut self) {
@@ -449,22 +661,26 @@ impl ReaderState {
     }
 
     pub fn reload_document(&mut self, info: DocumentInfo, actor: &PdfiumActor) {
+        self.wheel_zoom.stop();
         self.content_generation = info.generation.0;
         self.generation = info.generation.0;
         self.cache.invalidate_generation(self.generation);
+        self.page_prefix_height = page_prefix_heights(&info.page_sizes);
         self.info = info;
         self.current_page = self.current_page.min(self.page_count().saturating_sub(1));
         self.annotations.clear();
-        self.annotations_pending = Some(actor.annotations());
+        self.links.clear();
+        self.linked_pages.clear();
+        self.links_pending.clear();
+        self.crop_offsets.clear();
+        self.crop_offset_pending.clear();
+        self.refresh_hit_data(actor);
         self.vector_geometry.clear();
         self.geometry_pending.clear();
         self.search_hits.clear();
         self.focused_search_hit = None;
         self.clear_selection();
-        self.hover_text = false;
-        self.hover_token = 0;
-        self.last_hover_point = None;
-        self.hover_pending = None;
+        self.clear_hover_state();
         self.pending_go_to_page = None;
         self.pending_go_to_offset = None;
         self.pending_restore = None;
@@ -487,23 +703,50 @@ impl ReaderState {
         scale.clamp(MIN_SCALE, MAX_SCALE)
     }
 
-    fn update_scale(&mut self, scale: f32, raster_scale: f32) {
+    fn update_scale(&mut self, scale: f32) {
         if !self.initialized {
             self.initialized = true;
-            self.last_scale = scale;
-            self.last_raster_scale_logged = raster_scale;
             if self.zoom_mode != ZoomMode::Absolute {
                 self.zoom = scale;
             }
-            return;
         }
-        if (scale - self.last_scale).abs() > 0.005
-            || (raster_scale - self.last_raster_scale_logged).abs() > 0.005
-        {
-            self.last_scale = scale;
-            self.last_raster_scale_logged = raster_scale;
-            self.invalidate_generation();
-        }
+        // `last_scale` is the exact layout scale of the previous frame: the
+        // zoom anchor compensation must use the same scale the page rects were
+        // laid out with. Throttling it (as the log inside `show` does) leaves
+        // `current_scale()` stale during eased zoom, so each frame pairs an
+        // outdated scale with the current scroll offset and the anchor drifts.
+        self.last_scale = scale;
+    }
+
+    fn content_height(&self, scale: f32, gap: f32) -> f32 {
+        let total = *self.page_prefix_height.last().unwrap_or(&0.0);
+        (total * scale as f64 + self.page_count() as f64 * gap as f64) as f32
+    }
+
+    fn max_page_width(&self) -> f32 {
+        self.info
+            .page_sizes
+            .iter()
+            .map(|size| size.width)
+            .fold(0.0_f32, f32::max)
+    }
+
+    fn anchored_scroll_offset(
+        &self,
+        old_scroll: f32,
+        anchor_y_local: f32,
+        old_scale: f32,
+        new_scale: f32,
+        gap: f32,
+    ) -> f32 {
+        anchored_scroll_offset(
+            &self.info.page_sizes,
+            old_scroll,
+            anchor_y_local,
+            old_scale,
+            new_scale,
+            gap,
+        )
     }
 
     pub fn copy_selection(&self, ctx: &Context) -> bool {
@@ -656,23 +899,28 @@ impl ReaderState {
                 quads: selection.rects,
             };
             let _ = actor.create_markup(edit);
-            self.annotations_pending = Some(actor.annotations());
+            self.refresh_hit_data(actor);
             self.clear_selection();
         } else if !selection.rects.is_empty() {
             let (origin, scale) = self
                 .selection
                 .page_origin
                 .unwrap_or_else(|| (Pos2::ZERO, self.current_scale()));
+            let view_origin = self.view_page_rect(
+                Rect::from_min_size(origin, Vec2::ZERO),
+                selection.page.0 as usize,
+                scale,
+            );
             let screen_rects: Vec<Rect> = selection
                 .rects
                 .iter()
-                .map(|rect| page_view_rect(*rect, Rect::from_min_size(origin, Vec2::ZERO), scale))
+                .map(|rect| page_view_rect(*rect, view_origin, scale))
                 .collect();
             let bounds = screen_rects
                 .iter()
                 .copied()
                 .reduce(|a, b| a.union(b))
-                .unwrap_or_else(|| Rect::from_min_size(origin, Vec2::ZERO));
+                .unwrap_or_else(|| view_origin);
             crate::logger::selection_log(format_args!(
                 "panel page={} page_origin=({:.2},{:.2}) scale={:.4} bounds={:?} quads={}",
                 selection.page.0, origin.x, origin.y, scale, bounds, selection.rects.len()
@@ -815,23 +1063,167 @@ impl ReaderState {
         }
     }
 
+    /// Load links and crop-box offsets for visible pages only, matching
+    /// macOS/GPUI `load_links` (never scan the whole document on open).
+    fn request_visible_metadata(&mut self, actor: &PdfiumActor, visible: &HashSet<usize>) {
+        for &page in visible {
+            if !self.linked_pages.contains(&page) && !self.links_pending.contains_key(&page) {
+                self.links_pending
+                    .insert(page, actor.links(vec![PageId(page as u32)]));
+            }
+            if !self.crop_offsets.contains_key(&page)
+                && !self.crop_offset_pending.contains_key(&page)
+            {
+                self.crop_offset_pending
+                    .insert(page, actor.crop_box_offset(PageId(page as u32)));
+            }
+        }
+    }
+
+    fn poll_visible_metadata(&mut self, ctx: &Context) {
+        let mut completed_links = Vec::new();
+        for (page, receiver) in &mut self.links_pending {
+            match receiver.try_recv() {
+                Ok(Some(Ok(links))) => {
+                    self.links.retain(|link| link.page.0 as usize != *page);
+                    self.links.extend(links);
+                    self.linked_pages.insert(*page);
+                    completed_links.push(*page);
+                    ctx.request_repaint();
+                }
+                Ok(Some(Err(error))) => {
+                    log::debug!("link list unavailable for page {page}: {error}");
+                    completed_links.push(*page);
+                }
+                Ok(None) => {}
+                Err(_) => completed_links.push(*page),
+            }
+        }
+        for page in completed_links {
+            self.links_pending.remove(&page);
+        }
+
+        let mut completed_crop = Vec::new();
+        for (page, receiver) in &mut self.crop_offset_pending {
+            match receiver.try_recv() {
+                Ok(Some(Ok(offset))) => {
+                    if self.crop_offsets.get(page) != Some(&offset) {
+                        self.crop_offsets.insert(*page, offset);
+                        ctx.request_repaint();
+                    }
+                    completed_crop.push(*page);
+                }
+                Ok(Some(Err(error))) => {
+                    log::debug!("crop box offset unavailable for page {page}: {error}");
+                    completed_crop.push(*page);
+                }
+                Ok(None) => {}
+                Err(_) => completed_crop.push(*page),
+            }
+        }
+        for page in completed_crop {
+            self.crop_offset_pending.remove(&page);
+        }
+    }
+
+    fn crop_offset(&self, page: usize) -> (f32, f32) {
+        self.crop_offsets.get(&page).copied().unwrap_or((0.0, 0.0))
+    }
+
+    /// Effective page rect in screen space after subtracting `cropBoxOffset`
+    /// (macOS `Page.cropBoxOffset.reverse()`), used for all PDF↔screen maps.
+    fn view_page_rect(&self, page_rect: Rect, page: usize, scale: f32) -> Rect {
+        crop_shifted_rect(page_rect, self.crop_offset(page), scale)
+    }
+
     fn poll_hover_cursor(&mut self, ctx: &Context) {
-        if let Some(mut rx) = self.hover_pending.take() {
+        if let Some((token, mut rx)) = self.hover_pending.take() {
             match rx.try_recv() {
                 Ok(Some(Ok(hit))) => {
-                    let hit = hit.is_some();
-                    if self.hover_text != hit {
-                        self.hover_text = hit;
-                        ctx.request_repaint();
+                    if token == self.hover_token {
+                        let element = self.resolve_cached_element(hit.is_some());
+                        if element != self.cached_element {
+                            self.cached_element = element;
+                            ctx.request_repaint();
+                        }
                     }
                 }
                 Ok(None) => {
-                    self.hover_pending = Some(rx);
+                    self.hover_pending = Some((token, rx));
                     ctx.request_repaint_after(Duration::from_millis(16));
                 }
                 Ok(Some(Err(error))) => log::debug!("hover text hit test failed: {error}"),
                 Err(_) => {}
             }
+        }
+    }
+
+    fn clear_hover_state(&mut self) {
+        self.last_hover_point = None;
+        self.cached_element = HoverElement::None;
+        self.cached_element_point = None;
+        self.hover_token = self.hover_token.wrapping_add(1);
+        self.hover_pending = None;
+    }
+
+    /// Links take priority over annotations and text (macOS `ElementDetector`).
+    fn link_at(&self, page: usize, point: arc_pdf_model::Vec2) -> bool {
+        self.link_target_at(page, point).is_some()
+            || self.annotations.iter().any(|annot| {
+                annot.page.0 as usize == page
+                    && annot.subtype == AnnotationSubtype::Link
+                    && contains_page_point(annot.rect, point)
+            })
+    }
+
+    /// Resolved link target at a top-left page point, used by click navigation.
+    fn link_target_at(&self, page: usize, point: arc_pdf_model::Vec2) -> Option<arc_pdfium::LinkTarget> {
+        let height = self.info.page_sizes.get(page)?.height;
+        self.links
+            .iter()
+            .find(|link| {
+                link.page.0 as usize == page
+                    && contains_page_point(pdf_rect_to_top_left(link.rect, height), point)
+            })
+            .map(|link| link.target.clone())
+    }
+
+    fn read_annotation_at(&self, page: usize, point: arc_pdf_model::Vec2) -> Option<ReadHover> {
+        let height = self.info.page_sizes.get(page)?.height;
+        self.annotations
+            .iter()
+            .rev() // topmost annotation wins
+            .find(|annot| annot.page.0 as usize == page && annotation_hits(annot, height, point))
+            .map(|annot| ReadHover {
+                page,
+                index: annot.index,
+                subtype: annot.subtype,
+                rect: annot.rect,
+                quads: annot.quads.clone(),
+                contents: annot.contents.trim().to_owned(),
+                color: annot.color,
+            })
+    }
+
+    /// Mirrors macOS `ElementDetector.element(at:)`:
+    /// web links / link annotations → annotation outlines → text.
+    fn resolve_cached_element(&self, text_hit: bool) -> HoverElement {
+        if let Some((page, point)) = self.cached_element_point {
+            if self.link_at(page, point) {
+                return HoverElement::Link;
+            }
+            if let Some(hover) = self.read_annotation_at(page, point) {
+                return if hover.subtype == AnnotationSubtype::Link {
+                    HoverElement::Link
+                } else {
+                    HoverElement::Annotation(hover)
+                };
+            }
+        }
+        if text_hit {
+            HoverElement::Text
+        } else {
+            HoverElement::None
         }
     }
 
@@ -845,11 +1237,56 @@ impl ReaderState {
             return;
         }
         self.last_hover_point = Some(cell);
-        self.hover_token = self.hover_token.wrapping_add(1);
-        self.hover_pending = Some(actor.hit_test_text(
-            PageId(page as u32),
-            point,
-        ));
+        self.cached_element_point = Some((page, point));
+        // Links and annotations resolve synchronously from cached snapshots so
+        // the hand cursor and hover card react on the first move; text goes to
+        // the pdfium actor (macOS `document.perform` / `getCharIndex`).
+        self.cached_element = self.resolve_cached_element(false);
+
+        let token = self.hover_token.wrapping_add(1);
+        self.hover_token = token;
+        self.hover_pending = Some((token, actor.hit_test_text(PageId(page as u32), point)));
+    }
+
+    /// Mirrors macOS `ReadToolController.cursorForElement`.
+    fn hover_cursor_icon(&self) -> CursorIcon {
+        match &self.cached_element {
+            HoverElement::Link => CursorIcon::PointingHand,
+            HoverElement::Text => CursorIcon::Text,
+            HoverElement::Annotation(hover) => hover.cursor_icon(),
+            HoverElement::None => CursorIcon::Default,
+        }
+    }
+
+    /// Whether read-mode hover detection (links, annotations, text) is active.
+    fn read_hover_active(&self) -> bool {
+        !self.edit_mode_active
+            && (self.work_mode == crate::pdf_toolbar::WorkMode::Read
+                || (self.work_mode == crate::pdf_toolbar::WorkMode::Markup
+                    && self.markup_tool == crate::workmode_toolbar::MarkupTool::Select))
+    }
+
+    fn tool_cursor_icon(&self) -> Option<CursorIcon> {
+        if self.work_mode != crate::pdf_toolbar::WorkMode::Markup {
+            return None;
+        }
+        use crate::workmode_toolbar::MarkupTool as Tool;
+        match self.markup_tool {
+            Tool::Hand => Some(CursorIcon::Grab),
+            Tool::Highlight | Tool::Strikeout | Tool::Underline | Tool::Squiggly => {
+                Some(CursorIcon::Text)
+            }
+            Tool::Pen
+            | Tool::Highlighter
+            | Tool::Note
+            | Tool::Rectangle
+            | Tool::Circle
+            | Tool::Line
+            | Tool::Arrow
+            | Tool::Eraser
+            | Tool::Emoji => Some(CursorIcon::Crosshair),
+            Tool::Select => None,
+        }
     }
 
     fn poll_annotations(&mut self, actor: &PdfiumActor, ctx: &Context) {
@@ -926,7 +1363,7 @@ impl ReaderState {
 
     fn commit_annotation(&mut self, actor: &PdfiumActor, edit: arc_pdf_model::AnnotationEdit) {
         let _ = actor.create_annotation(edit);
-        self.annotations_pending = Some(actor.annotations());
+        self.refresh_hit_data(actor);
     }
 
     fn finish_markup_draft(&mut self, actor: &PdfiumActor, page: usize) {
@@ -999,7 +1436,7 @@ impl ReaderState {
     }
 
     fn erase_annotation_at(&mut self, actor: &PdfiumActor, page: usize, rect: Rect, scale: f32, pos: Pos2) {
-        let point = screen_to_page_point(pos, rect, scale);
+        let point = screen_to_page_point(pos, self.view_page_rect(rect, page, scale), scale);
         let target = self.annotations.iter().find(|annotation| {
             if annotation.page.0 as usize != page {
                 return false;
@@ -1014,7 +1451,7 @@ impl ReaderState {
             return;
         };
         let _ = actor.remove_annotation(PageId(page as u32), target.index);
-        self.annotations_pending = Some(actor.annotations());
+        self.refresh_hit_data(actor);
     }
 
     fn paint_markup_draft(
@@ -1036,9 +1473,10 @@ impl ReaderState {
             (self.markup_color.1 * 255.0) as u8,
             (self.markup_color.2 * 255.0) as u8,
         );
+        let view_rect = self.view_page_rect(rect, page, scale);
         let screen_points: Vec<Pos2> = points
             .iter()
-            .map(|point| page_to_view(*point, rect, page_size, scale))
+            .map(|point| page_to_view(*point, view_rect, page_size, scale))
             .collect();
         let width = if self.markup_tool == crate::workmode_toolbar::MarkupTool::Highlighter {
             20.0 * scale
@@ -1121,7 +1559,7 @@ impl ReaderState {
             image_bytes,
         };
         let _ = actor.create_fill_sign(edit);
-        self.annotations_pending = Some(actor.annotations());
+        self.refresh_hit_data(actor);
     }
 
     fn draw_fillsign_prompt(&mut self, ctx: &Context, actor: &PdfiumActor) {
@@ -1201,6 +1639,7 @@ impl ReaderState {
     pub fn draw(&mut self, ui: &mut Ui, actor: &PdfiumActor, document_path: &std::path::Path) {
         let ctx = ui.ctx().clone();
         self.poll_annotations(actor, &ctx);
+        self.poll_visible_metadata(&ctx);
         self.poll_selection(actor, &ctx);
         self.poll_hover_cursor(&ctx);
         self.overlays.poll(&ctx, actor);
@@ -1230,33 +1669,105 @@ impl ReaderState {
             }
         }
         let viewport = ui.available_rect_before_wrap();
-        let zoom_delta = ui.input(|input| input.zoom_delta());
         let hover_pos = ui.input(|input| input.pointer.hover_pos());
         let mut scroll_override = None;
         let mut horizontal_scroll_override = None;
-        // Pinch gestures and ctrl/cmd + wheel arrive as a zoom delta; keep the
-        // document point under the pointer fixed while the page rescales.
-        if (zoom_delta - 1.0).abs() > 1e-3 && hover_pos.is_none_or(|pos| viewport.contains(pos)) {
+        // pdfcraft's Command/Control+wheel zoom: take the raw factor of the
+        // pass's own wheel/pinch events (never egui's already-eased `zoom_delta`)
+        // and pay it out over successive frames with `WheelZoomEase`. Zoom
+        // events never produce a scroll delta.
+        let (zoom_modifier, line_speed, zoom_speed) = ui.ctx().options(|opt| {
+            (
+                opt.input_options.zoom_modifier,
+                opt.input_options.line_scroll_speed,
+                opt.input_options.scroll_zoom_speed,
+            )
+        });
+        let (wheel_factor, wheel_at, plain_wheel) = ui.input(|input| {
+            let mut factor = 1.0_f64;
+            let mut at = None;
+            let mut plain = false;
+            for event in &input.events {
+                match event {
+                    egui::Event::Zoom(z) if z.is_finite() && *z > 0.0 => {
+                        factor *= *z as f64;
+                        at = input.pointer.hover_pos();
+                    }
+                    egui::Event::MouseWheel {
+                        unit,
+                        delta,
+                        modifiers,
+                        ..
+                    } if modifiers.matches_any(zoom_modifier) => {
+                        let points = match unit {
+                            egui::MouseWheelUnit::Point => 1.0,
+                            egui::MouseWheelUnit::Line => line_speed,
+                            egui::MouseWheelUnit::Page => viewport.height(),
+                        };
+                        let log_factor = (zoom_speed * points * (delta.x + delta.y)) as f64;
+                        if log_factor.is_finite() {
+                            factor *= log_factor.exp();
+                            at = input.pointer.hover_pos();
+                        }
+                    }
+                    egui::Event::MouseWheel { modifiers, .. }
+                        if !modifiers.matches_any(zoom_modifier) =>
+                    {
+                        plain = true;
+                    }
+                    _ => {}
+                }
+            }
+            (factor, at, plain)
+        });
+        if plain_wheel {
+            self.wheel_zoom.stop();
+        }
+        let now = ui.input(|input| input.time);
+        let frame_dt = ui.input(|input| input.stable_dt as f64);
+        if let (Some(at), true) = (wheel_at, viewport.contains(wheel_at.unwrap_or(viewport.center())))
+        {
+            self.wheel_zoom.feed(wheel_factor, at, now, frame_dt);
+        } else if (wheel_factor - 1.0).abs() > 1e-9 {
+            let center = viewport.center();
+            self.wheel_zoom.feed(wheel_factor, center, now, frame_dt);
+        }
+        if let Some((factor, anchor)) = self.wheel_zoom.step(now) {
             let old_scale = self.current_scale().max(f32::EPSILON);
-            let factor = zoom_delta.clamp(0.8, 1.25);
-            let new_scale = (old_scale * factor).clamp(MIN_SCALE, MAX_SCALE);
-            if (new_scale - old_scale).abs() > 1e-4 {
+            let clamped_scale =
+                (old_scale as f64 * factor).clamp(MIN_SCALE as f64, MAX_SCALE as f64) as f32;
+            if (clamped_scale - (old_scale as f64 * factor) as f32).abs() > 1e-5
+                || ((clamped_scale - MIN_SCALE).abs() < 1e-5 && factor < 1.0)
+                || ((clamped_scale - MAX_SCALE).abs() < 1e-5 && factor > 1.0)
+            {
+                // At a scale limit: drop the rest of the gesture so no owed zoom
+                // keeps repainting and no anchor offset is computed against a
+                // scale that cannot change.
+                self.wheel_zoom.stop();
+            }
+            let new_scale = clamped_scale;
+            if (new_scale - old_scale).abs() > 1e-5 {
                 self.set_absolute_scale(new_scale);
-                // Zoom out anchors at the viewport centre so the page shrinks
-                // in place instead of drifting off screen.
-                let anchor_y = if factor < 1.0 {
-                    viewport.height() * 0.5
-                } else {
-                    hover_pos.map_or(viewport.height() * 0.5, |pos| pos.y - viewport.top())
-                };
-                let anchor_x = if factor < 1.0 {
-                    viewport.width() * 0.5
-                } else {
-                    hover_pos.map_or(viewport.width() * 0.5, |pos| pos.x - viewport.left())
-                };
+                // Keep the document point under `anchor` still. pdfcraft clamps
+                // the wheel anchor to the nearest point on the document so
+                // off-page zooms do not slide the page out of view.
+                let anchor = anchor.clamp(viewport.min, viewport.max);
+                let anchor_y = anchor.y - viewport.top();
+                let anchor_x = anchor.x - viewport.left();
                 let ratio = new_scale / old_scale;
-                scroll_override =
-                    Some(((self.scroll_offset + anchor_y) * ratio - anchor_y).max(0.0));
+                let gap = PAGE_GAP_PT + ui.spacing().item_spacing.y;
+                let new_scroll = self.anchored_scroll_offset(
+                    self.scroll_offset,
+                    anchor_y,
+                    old_scale,
+                    new_scale,
+                    gap,
+                );
+                // Never hand egui an out-of-bounds offset: ScrollArea stores the
+                // unclamped value and its rubber-band spring injects kinetic
+                // velocity that keeps scrolling long after zoom ends.
+                let max_scroll = (self.content_height(new_scale, gap) - viewport.height()).max(0.0);
+                scroll_override = Some(new_scroll.clamp(0.0, max_scroll));
                 // Pages narrower than the viewport are centred by
                 // ((row_width - page_width) * 0.5).max(0.0); include the change
                 // of that padding so the anchor point does not drift as the page
@@ -1270,39 +1781,28 @@ impl ReaderState {
                 let centre_pad = |s: f32| ((viewport.width() - page_width_pt * s) * 0.5).max(0.0);
                 let pad_old = centre_pad(old_scale);
                 let pad_new = centre_pad(new_scale);
-                horizontal_scroll_override = Some(
-                    ((self.horizontal_scroll_offset + anchor_x - pad_old) * ratio - anchor_x
-                        + pad_new)
-                        .max(0.0),
-                );
+                let h = ((self.horizontal_scroll_offset + anchor_x - pad_old) * ratio - anchor_x
+                    + pad_new)
+                    .max(0.0);
+                let max_h = (self.max_page_width() * new_scale - viewport.width()).max(0.0);
+                horizontal_scroll_override = Some(h.clamp(0.0, max_h));
             }
         }
+        if self.wheel_zoom.owes() {
+            ui.ctx().request_repaint();
+        }
+        // pdfcraft's `thumbs.hold(pointer_zoom)`: hold sharp raster jobs while
+        // a wheel zoom is in flight and draw the last settled picture stretched
+        // to the current rect. Only once the zoom settles do we re-render at the
+        // final scale, instead of cancelling and re-issuing every frame.
+        let zoom_hold = self.wheel_zoom.owes() || (wheel_factor - 1.0).abs() > 1e-9;
         let available = viewport.size();
         let scale = self.scale_for(available);
         let pixels_per_point = ui.ctx().pixels_per_point();
         // pdfcraft: page rasters are rendered at device scale, so one raster
         // texel maps to one physical screen pixel instead of one egui point.
         let raster_scale = scale * pixels_per_point;
-        self.update_scale(scale, raster_scale);
-        if (scale - self.last_scale_logged).abs() > 0.005
-            || (raster_scale - self.last_raster_scale_logged).abs() > 0.005
-        {
-            log::info!(
-                "reader layout: available={:?} layout_scale={:.3} raster_scale={:.3} ppp={:.2} mode={:?} generation={}",
-                available,
-                scale,
-                raster_scale,
-                pixels_per_point,
-                self.zoom_mode,
-                self.generation
-            );
-            crate::logger::selection_log(format_args!(
-                "reader_layout viewport={:?} available={:?} scale={:.4} raster_scale={:.4} ppp={:.2}",
-                viewport, available, scale, raster_scale, pixels_per_point
-            ));
-            self.last_scale_logged = scale;
-            self.last_raster_scale_logged = raster_scale;
-        }
+        self.update_scale(scale);
 
         let press_frame = ui.input(|input| input.pointer.primary_pressed());
         let release_frame = ui.input(|input| input.pointer.primary_released());
@@ -1313,23 +1813,51 @@ impl ReaderState {
         if press_frame && !press_on_page {
             self.clear_selection();
         }
+        // Resolve hover against last frame's page rects so the hover card and
+        // cursor react on the same frame the pointer moves.
+        let hovered_page_point = if self.read_hover_active() && !pointer_down {
+            hover_pos.and_then(|pos| {
+                self.visible_page_rects
+                    .iter()
+                    .find(|(_, rect)| rect.contains(pos))
+                    .map(|(page, rect)| {
+                        let view_rect = self.view_page_rect(*rect, *page, scale);
+                        (*page, screen_to_page_point(pos, view_rect, scale))
+                    })
+            })
+        } else {
+            None
+        };
+        if let Some((page, point)) = hovered_page_point {
+            self.update_hover_cursor(actor, page, point);
+        } else {
+            self.clear_hover_state();
+        }
         self.visible_page_rects.clear();
         let mut visible = HashSet::new();
         let mut first_visible = self.page_count();
         let go_to_page = self.pending_go_to_page.take();
         let go_to_offset = self.pending_go_to_offset.take();
         if let Some((page, y_offset)) = self.pending_restore.take() {
-            let mut target = 0.0;
-            for index in 0..page.min(self.page_count()) {
-                let size = self
-                    .info
-                    .page_sizes
-                    .get(index)
-                    .copied()
-                    .unwrap_or(arc_pdf_model::Size::new(612.0, 792.0));
-                target += size.height * scale + PAGE_GAP_PT;
-            }
-            scroll_override = Some(target + y_offset * scale);
+            // egui persists `ScrollArea::State` (including `offset_target` and
+            // kinetic `vel`) across sessions. Keeping it makes opening a file
+            // animate-scroll toward the previous session's target. Drop it so
+            // the restore offset is applied instantly on the first frame.
+            let probe_area = crate::scrollbar::ArcScrollArea::both()
+                .id_salt("pdf_reader_pages");
+            let area_id = probe_area.scroll_area_id(ui);
+            ui.ctx().data_mut(|d| {
+                d.remove::<egui::containers::scroll_area::State>(area_id);
+            });
+            let gap = PAGE_GAP_PT + ui.spacing().item_spacing.y;
+            let page = page.min(self.page_count());
+            let prefix = self.page_prefix_height.get(page).copied().unwrap_or(0.0);
+            let target = prefix * scale as f64
+                + page as f64 * gap as f64
+                + y_offset as f64 * scale as f64;
+            let max_scroll = (self.content_height(scale, gap) - viewport.height()).max(0.0);
+            let clamped = (target as f32).clamp(0.0, max_scroll);
+            scroll_override = Some(clamped);
         }
         let mut area = crate::scrollbar::ArcScrollArea::both()
             .id_salt("pdf_reader_pages")
@@ -1341,7 +1869,9 @@ impl ReaderState {
             area = area.horizontal_scroll_offset(offset);
         }
         let scroll_output = area.show_output(ui, |ui| {
+            let content_origin = ui.cursor().min;
             let row_width = ui.available_width();
+            let gap = PAGE_GAP_PT + ui.spacing().item_spacing.y;
             for page in 0..self.page_count() {
                 let size = self
                     .info
@@ -1350,12 +1880,27 @@ impl ReaderState {
                     .copied()
                     .unwrap_or(arc_pdf_model::Size::new(612.0, 792.0));
                 let page_size = Vec2::new(size.width * scale, size.height * scale);
+                // Compute the y offset from an f64 prefix sum instead of
+                // accumulating egui's f32 cursor over 1000+ pages: the
+                // accumulated rounding changes with scale and jitters the
+                // whole page stack during zoom, and breaks save/restore.
+                let top = (self.page_prefix_height.get(page).copied().unwrap_or(0.0)
+                    * scale as f64
+                    + page as f64 * gap as f64) as f32;
                 // Keep the page's centre aligned with the visible column when it
                 // is narrower than the viewport (zoomed below fit-width).
-                let top_left = ui.cursor().min
-                    + Vec2::new(((row_width - page_size.x) * 0.5).max(0.0), 0.0);
+                let top_left = Pos2::new(
+                    content_origin.x + ((row_width - page_size.x) * 0.5).max(0.0),
+                    content_origin.y + top,
+                );
                 let rect = Rect::from_min_size(top_left, page_size);
+                let view_rect = self.view_page_rect(rect, page, scale);
                 let response = ui.allocate_rect(rect, Sense::click_and_drag());
+                // Advance the cursor for every page, including off-screen ones:
+                // skipping this on culled pages makes their spacing smaller
+                // (only egui's item_spacing), so gaps change as pages enter
+                // the viewport and every scroll-offset calculation drifts.
+                ui.add_space(PAGE_GAP_PT);
                 if response.secondary_clicked() {
                     if let Some(pos) = response.interact_pointer_pos() {
                         self.overlays.open_context(
@@ -1373,18 +1918,24 @@ impl ReaderState {
                     // be captured while the button is still down.
                     if press_frame {
                         if let Some(press) = press_origin.filter(|pos| rect.contains(*pos)) {
-                            let point = screen_to_page_point(press, rect, scale);
-                            self.begin_selection(
-                                actor,
-                                PagePoint {
-                                    page,
-                                    x: point.x,
-                                    y: point.y,
-                                },
-                                false,
-                                rect.min,
-                                scale,
-                            );
+                            let point = screen_to_page_point(press, view_rect, scale);
+                            // Links take priority over text selection (macOS
+                            // `ElementDetector.element(at:)`).
+                            if self.link_target_at(page, point).is_some() {
+                                self.clear_selection();
+                            } else {
+                                self.begin_selection(
+                                    actor,
+                                    PagePoint {
+                                        page,
+                                        x: point.x,
+                                        y: point.y,
+                                    },
+                                    false,
+                                    rect.min,
+                                    scale,
+                                );
+                            }
                         }
                     }
                     if pointer_down {
@@ -1393,7 +1944,7 @@ impl ReaderState {
                                 .input(|input| input.pointer.hover_pos().or(input.pointer.latest_pos()))
                                 .filter(|pos| rect.contains(*pos))
                             {
-                                let point = screen_to_page_point(pos, rect, scale);
+                                let point = screen_to_page_point(pos, view_rect, scale);
                                 let head = PagePoint {
                                     page,
                                     x: point.x,
@@ -1412,7 +1963,7 @@ impl ReaderState {
                     }
                     if response.double_clicked() {
                         if let Some(pos) = response.interact_pointer_pos() {
-                            let point = screen_to_page_point(pos, rect, scale);
+                            let point = screen_to_page_point(pos, view_rect, scale);
                             self.begin_selection(
                                 actor,
                                 PagePoint {
@@ -1430,15 +1981,6 @@ impl ReaderState {
                     if release_frame && self.selection.anchor.is_some() {
                         self.finish_selection(actor, &ctx);
                     }
-                    if response.hovered() {
-                        if let Some(pos) = response.interact_pointer_pos() {
-                            let point = screen_to_page_point(pos, rect, scale);
-                            self.update_hover_cursor(actor, page, point);
-                        }
-                        if self.hover_text {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
-                        }
-                    }
                 }
                 if self.edit_mode_active {
                     self.objects.request_page(actor, page);
@@ -1447,14 +1989,14 @@ impl ReaderState {
                     if response.drag_started() && self.markup_draft.is_none() && self.is_draw_markup() {
                         let press = ui.input(|input| input.pointer.press_origin());
                         if let Some(press) = press.filter(|pos| rect.contains(*pos)) {
-                            let point = screen_to_page_point(press, rect, scale);
+                            let point = screen_to_page_point(press, view_rect, scale);
                             self.markup_draft = Some((page, vec![point]));
                         }
                     }
                     if let Some((draft_page, points)) = self.markup_draft.as_mut() {
                         if *draft_page == page && response.dragged() {
                             if let Some(pos) = response.interact_pointer_pos() {
-                                let point = screen_to_page_point(pos, rect, scale);
+                                let point = screen_to_page_point(pos, view_rect, scale);
                                 if points.last().is_none_or(|last| {
                                     (last.x - point.x).hypot(last.y - point.y) > 1.0
                                 }) {
@@ -1469,27 +2011,46 @@ impl ReaderState {
                 }
                 if response.clicked() && !self.edit_mode_active {
                     if let Some(pos) = response.interact_pointer_pos() {
-                        let point = screen_to_page_point(pos, rect, scale);
-                        self.objects.form_field_at(actor, page, point);
-                        if self.fillsign_tool.is_some() {
-                            self.begin_fillsign(actor, page, point);
+                        let point = screen_to_page_point(pos, view_rect, scale);
+                        // Single click on a link navigates (macOS
+                        // `ReadToolController.handleLinkIfNeeded`).
+                        let link_target = if selection_gesture && self.fillsign_tool.is_none() {
+                            self.link_target_at(page, point)
                         } else {
-                            match self.markup_tool {
-                                crate::workmode_toolbar::MarkupTool::Note
-                                | crate::workmode_toolbar::MarkupTool::Emoji => {
-                                    self.commit_point_annotation(actor, page, point);
+                            None
+                        };
+                        if let Some(target) = link_target {
+                            self.pending_overlay_action = Some(match target {
+                                arc_pdfium::LinkTarget::Uri(url) => {
+                                    crate::overlays::OverlayAction::OpenUri(url)
                                 }
-                                crate::workmode_toolbar::MarkupTool::Eraser => {
-                                    self.erase_annotation_at(actor, page, rect, scale, pos);
+                                arc_pdfium::LinkTarget::Destination { page, y } => {
+                                    crate::overlays::OverlayAction::GoToDestination { page, y }
                                 }
-                                _ => {}
+                            });
+                            self.clear_selection();
+                        } else {
+                            self.objects.form_field_at(actor, page, point);
+                            if self.fillsign_tool.is_some() {
+                                self.begin_fillsign(actor, page, point);
+                            } else {
+                                match self.markup_tool {
+                                    crate::workmode_toolbar::MarkupTool::Note
+                                    | crate::workmode_toolbar::MarkupTool::Emoji => {
+                                        self.commit_point_annotation(actor, page, point);
+                                    }
+                                    crate::workmode_toolbar::MarkupTool::Eraser => {
+                                        self.erase_annotation_at(actor, page, rect, scale, pos);
+                                    }
+                                    _ => {}
+                                }
                             }
                         }
                     }
                 }
                 if response.clicked() && self.edit_mode_active {
                     if let Some(pos) = response.interact_pointer_pos() {
-                        let point = screen_to_page_point(pos, rect, scale);
+                        let point = screen_to_page_point(pos, view_rect, scale);
                         if self.objects.select(actor, page, point) {
                             // Inspector panel is queued by the object state.
                         } else if self.inspector_hint
@@ -1519,12 +2080,12 @@ impl ReaderState {
                 if self.edit_mode_active {
                     if response.drag_started() {
                         if let Some(pos) = response.interact_pointer_pos() {
-                            self.objects.begin_drag(page, screen_to_page_point(pos, rect, scale));
+                            self.objects.begin_drag(page, screen_to_page_point(pos, view_rect, scale));
                         }
                     }
                     if response.dragged() {
                         if let Some(pos) = response.interact_pointer_pos() {
-                            self.objects.update_drag(screen_to_page_point(pos, rect, scale));
+                            self.objects.update_drag(screen_to_page_point(pos, view_rect, scale));
                         }
                     }
                     if response.drag_stopped() {
@@ -1560,6 +2121,7 @@ impl ReaderState {
                     raster_scale,
                     self.generation,
                     self.content_generation,
+                    zoom_hold,
                 );
                 self.draw_page(
                     ui,
@@ -1568,13 +2130,14 @@ impl ReaderState {
                     Vec2::new(size.width, size.height),
                     scale,
                     raster_scale,
+                    zoom_hold,
                 );
                 self.draw_annotations(ui, rect, page, Vec2::new(size.width, size.height), scale);
+                self.draw_read_hover(ui, rect, page, Vec2::new(size.width, size.height), scale);
                 if self.edit_mode_active {
                     self.objects.paint(ui, page, rect, scale);
                 }
                 self.paint_markup_draft(ui, page, rect, Vec2::new(size.width, size.height), scale);
-                ui.add_space(PAGE_GAP_PT);
             }
         });
         let scroll_offset = scroll_output.state.clamped_offset().y;
@@ -1600,13 +2163,26 @@ impl ReaderState {
             );
             self.last_visible_log = visible_key;
         }
-        self.cache.prune(&visible, self.generation);
+        if !zoom_hold {
+            self.cache.prune(&visible, self.generation);
+        }
+        self.request_visible_metadata(actor, &visible);
+        if let Some(icon) = self
+            .tool_cursor_icon()
+            .or_else(|| hovered_page_point.map(|_| self.hover_cursor_icon()))
+        {
+            // Only claim the cursor inside the reader area so widgets painted
+            // earlier in the frame (tabs/sidebar) keep their own hover cursors.
+            if hover_pos.is_some_and(|pos| viewport.contains(pos)) {
+                ui.ctx().set_cursor_icon(icon);
+            }
+        }
         self.draw_fillsign_prompt(&ctx, actor);
         self.draw_form_editor(&ctx, actor);
         let overlay_action = self.overlays.ui(ui, actor);
         if self.overlays.take_markup_created() {
             self.clear_selection();
-            self.annotations_pending = Some(actor.annotations());
+            self.refresh_hit_data(actor);
         }
         if let Some(action) = overlay_action {
             self.pending_overlay_action = Some(action);
@@ -1694,6 +2270,7 @@ impl ReaderState {
         scale: f32,
     ) {
         let mut batch = PaintBatch::new();
+        let view_rect = self.view_page_rect(page_rect, page, scale);
         for annotation in self
             .annotations
             .iter()
@@ -1704,7 +2281,7 @@ impl ReaderState {
             match annotation.subtype {
                 AnnotationSubtype::Highlight => {
                     for quad in &annotation.quads {
-                        let points = quad_view_points(quad, page_rect, page_size, scale);
+                        let points = quad_view_points(quad, view_rect, page_size, scale);
                         batch = batch.polygon(points, color, blend);
                     }
                 }
@@ -1712,7 +2289,7 @@ impl ReaderState {
                 | AnnotationSubtype::Strikeout
                 | AnnotationSubtype::Squiggly => {
                     for quad in &annotation.quads {
-                        let points = quad_view_points(quad, page_rect, page_size, scale);
+                        let points = quad_view_points(quad, view_rect, page_size, scale);
                         let line = match annotation.subtype {
                             AnnotationSubtype::Underline => markup_line(&points, 0.92),
                             AnnotationSubtype::Strikeout => markup_line(&points, 0.5),
@@ -1741,7 +2318,7 @@ impl ReaderState {
                             for stroke in strokes {
                                 let points = stroke
                                     .iter()
-                                    .map(|point| page_to_view(*point, page_rect, page_size, scale))
+                                    .map(|point| page_to_view(*point, view_rect, page_size, scale))
                                     .collect();
                                 batch = batch.polyline(points, width, stroke_color, blend);
                             }
@@ -1763,7 +2340,7 @@ impl ReaderState {
                                 let points: Vec<Pos2> = path
                                     .points
                                     .iter()
-                                    .map(|point| page_to_view(*point, page_rect, page_size, scale))
+                                    .map(|point| page_to_view(*point, view_rect, page_size, scale))
                                     .collect();
                                 if path.has_fill && points.len() >= 3 {
                                     let fill = path.fill.unwrap_or(Rgb { r: 1.0, g: 1.0, b: 1.0 });
@@ -1796,8 +2373,8 @@ impl ReaderState {
 
         for hit in self.search_hits.iter().filter(|hit| hit.page.0 as usize == page) {
             let (origin, max_corner) = model_rect_corners(hit.rect);
-            let min = page_to_view(origin, page_rect, page_size, scale);
-            let max = page_to_view(max_corner, page_rect, page_size, scale);
+            let min = page_to_view(origin, view_rect, page_size, scale);
+            let max = page_to_view(max_corner, view_rect, page_size, scale);
             let focused = self
                 .focused_search_hit
                 .as_ref()
@@ -1826,7 +2403,7 @@ impl ReaderState {
             // PDF's bottom-left space. Do not use `page_to_view` here.
             let mut screen_rects = Vec::with_capacity(selection.rects.len());
             for rect in &selection.rects {
-                let screen = page_view_rect(*rect, page_rect, scale);
+                let screen = page_view_rect(*rect, view_rect, scale);
                 screen_rects.push(screen);
                 batch = batch.quad(
                     screen,
@@ -1857,6 +2434,125 @@ impl ReaderState {
         );
     }
 
+    /// macOS `PageView.showHoverDashedOutline`: dashed selection card around the
+    /// hovered annotation, plus a note bubble when the annotation has `/Contents`.
+    fn draw_read_hover(
+        &self,
+        ui: &mut Ui,
+        page_rect: Rect,
+        page: usize,
+        page_size: Vec2,
+        scale: f32,
+    ) {
+        if !self.read_hover_active() {
+            return;
+        }
+        let Some(hover) = (match &self.cached_element {
+            HoverElement::Annotation(hover) if hover.page == page && hover.shows_outline() => {
+                Some(hover)
+            }
+            _ => None,
+        }) else {
+            return;
+        };
+        // macOS `showHoverDashedOutline` skips the annotation already selected.
+        if self.overlays.selected_annotation() == Some((page, hover.index)) {
+            return;
+        }
+
+        let view_rect = self.view_page_rect(page_rect, page, scale);
+        let mut outline = if hover.is_border_only() || hover.quads.is_empty() {
+            // ReadHover::rect comes from AnnotationSnapshot::rect (top-left).
+            let view = page_view_rect(hover.rect, view_rect, scale);
+            let inset = HOVER_STAMP_INSET * scale;
+            view.expand(inset)
+        } else {
+            let mut union: Option<Rect> = None;
+            for quad in &hover.quads {
+                let points = quad_view_points(quad, view_rect, page_size, scale);
+                let min = Pos2::new(
+                    points.iter().map(|p| p.x).fold(f32::INFINITY, f32::min),
+                    points.iter().map(|p| p.y).fold(f32::INFINITY, f32::min),
+                );
+                let max = Pos2::new(
+                    points.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max),
+                    points.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max),
+                );
+                let rect = Rect::from_min_max(min, max);
+                union = Some(match union {
+                    Some(current) => current.union(rect),
+                    None => rect,
+                });
+            }
+            let margin = if hover.subtype == AnnotationSubtype::Text {
+                0.0
+            } else {
+                HOVER_ANNOT_MARGIN * scale
+            };
+            union.map_or_else(
+                || page_view_rect(hover.rect, view_rect, scale).expand(margin),
+                |rect| rect.expand(margin),
+            )
+        };
+        // Keep the outline inside the page so the dashed card is not clipped away.
+        outline = outline.intersect(page_rect);
+
+        let alpha = if hover.is_border_only() { 1.0 } else { 0.5 };
+        let (r, g, b) = hover.dash_rgb(ui.visuals().dark_mode);
+        let dash_color = Color32::from_rgba_unmultiplied(r, g, b, (alpha * 255.0) as u8);
+        let stroke = Stroke::new((HOVER_BORDER_WIDTH * scale).max(0.6), dash_color);
+        ui.painter().extend(Shape::dashed_line(
+            &rounded_rect_path(outline, (HOVER_CORNER_RADIUS * scale).max(1.0)),
+            stroke,
+            HOVER_DASH[0] * scale,
+            HOVER_DASH[1] * scale,
+        ));
+
+        if hover.contents.is_empty() {
+            return;
+        }
+        let bubble_color = Color32::from_rgb(
+            (hover.color.0.clamp(0.0, 1.0) * 255.0) as u8,
+            (hover.color.1.clamp(0.0, 1.0) * 255.0) as u8,
+            (hover.color.2.clamp(0.0, 1.0) * 255.0) as u8,
+        );
+        let max_text_width = HOVER_BUBBLE_MAX_WIDTH - 2.0 * HOVER_BUBBLE_PAD;
+        let galley = ui.fonts_mut(|fonts| {
+            fonts.layout_job(egui::text::LayoutJob::simple(
+                hover.contents.clone(),
+                FontId::proportional(8.0),
+                Color32::WHITE,
+                max_text_width,
+            ))
+        });
+        let bubble_size = Vec2::new(
+            galley.size().x + 2.0 * HOVER_BUBBLE_PAD,
+            galley.size().y + 2.0 * HOVER_BUBBLE_PAD,
+        );
+        let bubble_top = outline.min.y - HOVER_BUBBLE_GAP - HOVER_BUBBLE_TAIL - bubble_size.y;
+        let body = Rect::from_min_size(
+            Pos2::new(outline.center().x - bubble_size.x * 0.5, bubble_top),
+            bubble_size,
+        );
+        let painter = ui.painter();
+        painter.rect_filled(body, 4.0, bubble_color);
+        let center_x = body.center().x;
+        painter.add(Shape::convex_polygon(
+            vec![
+                Pos2::new(center_x - 4.0, body.max.y - 0.5),
+                Pos2::new(center_x + 4.0, body.max.y - 0.5),
+                Pos2::new(center_x, body.max.y + HOVER_BUBBLE_TAIL),
+            ],
+            bubble_color,
+            Stroke::NONE,
+        ));
+        painter.galley(
+            body.min + Vec2::new(HOVER_BUBBLE_PAD, HOVER_BUBBLE_PAD),
+            galley,
+            Color32::WHITE,
+        );
+    }
+
     fn draw_page(
         &mut self,
         ui: &mut Ui,
@@ -1865,6 +2561,7 @@ impl ReaderState {
         page_size: Vec2,
         scale: f32,
         raster_scale: f32,
+        zoom_hold: bool,
     ) {
         let painter = ui.painter();
         let page_bg = if ui.visuals().dark_mode {
@@ -1891,7 +2588,7 @@ impl ReaderState {
             );
             return;
         };
-        if entry.generation != self.generation || (entry.scale - raster_scale).abs() > 0.005 {
+        if entry.generation != self.generation || entry.handle.is_none() {
             painter.text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
@@ -1901,7 +2598,7 @@ impl ReaderState {
             );
         }
 
-        if entry.tiled {
+        if entry.tiled && !zoom_hold {
             // Keep the last whole-page raster as a base picture while visible-area
             // detail tiles render, matching pdfcraft's picture/detail layering.
             if let Some(handle) = &entry.handle {
@@ -2051,11 +2748,20 @@ impl PageTextureCache {
         scale: f32,
         generation: u64,
         content_generation: u64,
+        zoom_hold: bool,
     ) {
         self.clock += 1;
         let tiled = needs_tiles(page_size, scale);
         let entry = self.pages.entry(page).or_default();
         entry.last_used = self.clock;
+
+        // While a wheel zoom is running, keep the last settled raster and any
+        // in-flight render job. `draw_page` stretches the existing picture to
+        // the new rect; cancelling and re-requesting on every eased frame is
+        // what makes zoom jitter and flash.
+        if zoom_hold && entry.handle.is_some() {
+            return;
+        }
 
         if entry.scale != scale || entry.generation != generation || entry.tiled != tiled {
             if let Some(pending) = entry.pending.take() {
@@ -2322,6 +3028,150 @@ fn page_rect_for_tile(
     )
 }
 
+/// Shift a page rect by the negative `cropBoxOffset` (macOS
+/// `Page.cropBoxOffset.reverse()`), so PDF coordinates rendered relative to
+/// the CropBox align with the raster placed at `page_rect`.
+fn crop_shifted_rect(page_rect: Rect, crop_offset: (f32, f32), scale: f32) -> Rect {
+    page_rect.translate(Vec2::new(-crop_offset.0 * scale, crop_offset.1 * scale))
+}
+
+fn page_prefix_heights(page_sizes: &[arc_pdf_model::Size]) -> Vec<f64> {
+    let mut prefix = Vec::with_capacity(page_sizes.len() + 1);
+    prefix.push(0.0);
+    for size in page_sizes {
+        let last = *prefix.last().unwrap();
+        prefix.push(last + size.height as f64);
+    }
+    prefix
+}
+
+/// Scroll offset that keeps the document point under `anchor_y_local` (a screen
+/// y relative to the viewport top) still when zooming from `old_scale` to
+/// `new_scale`.
+///
+/// Page content y is `sum_{i<page}(h_i * scale + gap) + local_y`, where `gap`
+/// includes `PAGE_GAP_PT` plus egui's `item_spacing.y`. Only page heights
+/// scale; the constant gaps do not. Multiplying the whole offset by
+/// `new_scale / old_scale` also scales the gaps, drifting by
+/// `page * gap * (1 - ratio)` — thousands of points in long documents, which
+/// looks like the page scrolling while zooming.
+fn anchored_scroll_offset(
+    page_sizes: &[arc_pdf_model::Size],
+    old_scroll: f32,
+    anchor_y_local: f32,
+    old_scale: f32,
+    new_scale: f32,
+    gap: f32,
+) -> f32 {
+    let old_scale = old_scale as f64;
+    let new_scale = new_scale as f64;
+    let gap = gap as f64;
+    let target = (old_scroll as f64 + anchor_y_local as f64).max(0.0);
+    let prefix = page_prefix_heights(page_sizes);
+    let page_count = page_sizes.len().max(1);
+    let mut prefix_height = 0.0_f64;
+    let mut gap_total = 0.0_f64;
+    let mut local = 0.0_f64;
+    for index in 0..page_count {
+        let top = prefix[index] * old_scale + index as f64 * gap;
+        let next = prefix[index + 1] * old_scale + (index as f64 + 1.0) * gap;
+        if target < next || index + 1 == page_count {
+            prefix_height = prefix[index];
+            gap_total = index as f64 * gap;
+            local = (target - top).max(0.0);
+            break;
+        }
+    }
+    let ratio = new_scale / old_scale;
+    let new_target = prefix_height * new_scale + gap_total + local * ratio;
+    (new_target - anchor_y_local as f64).max(0.0) as f32
+}
+
+/// Convert a PDF bottom-left rect into top-left page coordinates (PDF points).
+fn pdf_rect_to_top_left(rect: arc_pdf_model::Rect, page_height: f32) -> arc_pdf_model::Rect {
+    arc_pdf_model::Rect::new(
+        rect.origin.x,
+        page_height - rect.origin.y - rect.size.height,
+        rect.size.width,
+        rect.size.height,
+    )
+}
+
+fn contains_page_point(rect: arc_pdf_model::Rect, point: arc_pdf_model::Vec2) -> bool {
+    point.x >= rect.origin.x
+        && point.x <= rect.origin.x + rect.size.width
+        && point.y >= rect.origin.y
+        && point.y <= rect.origin.y + rect.size.height
+}
+
+/// Hit-test an annotation using its quad outlines when present (matching macOS
+/// `Annotation.outlinePath`), falling back to `/Rect`.
+fn annotation_hits(
+    annot: &AnnotationSnapshot,
+    page_height: f32,
+    point: arc_pdf_model::Vec2,
+) -> bool {
+    if !annot.quads.is_empty() {
+        return annot.quads.iter().any(|quad| {
+            let xs = [quad[0], quad[2], quad[4], quad[6]];
+            let ys = [quad[1], quad[3], quad[5], quad[7]];
+            let min_x = xs.iter().copied().fold(f32::INFINITY, f32::min);
+            let max_x = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let min_y = ys.iter().copied().fold(f32::INFINITY, f32::min);
+            let max_y = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let rect = arc_pdf_model::Rect::new(min_x, min_y, max_x - min_x, max_y - min_y);
+            contains_page_point(pdf_rect_to_top_left(rect, page_height), point)
+        });
+    }
+    // AnnotationSnapshot::rect is already top-left page coordinates, unlike
+    // the PDF bottom-left quads above.
+    contains_page_point(annot.rect, point)
+}
+
+/// Closed polyline approximating a rounded rectangle for dashed stroking.
+fn rounded_rect_path(rect: Rect, radius: f32) -> Vec<Pos2> {
+    let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
+    if r <= 0.0 {
+        return vec![
+            rect.min,
+            Pos2::new(rect.max.x, rect.min.y),
+            rect.max,
+            Pos2::new(rect.min.x, rect.max.y),
+            rect.min,
+        ];
+    }
+    let corner = |center: Pos2, start_angle: f32| -> Vec<Pos2> {
+        (0..=4)
+            .map(|step| {
+                let angle = start_angle + (std::f32::consts::FRAC_PI_2 * step as f32 / 4.0);
+                Pos2::new(
+                    center.x + r * angle.cos(),
+                    center.y + r * angle.sin(),
+                )
+            })
+            .collect()
+    };
+    let mut points = Vec::with_capacity(24);
+    points.extend(corner(
+        Pos2::new(rect.max.x - r, rect.min.y + r),
+        -std::f32::consts::FRAC_PI_2,
+    ));
+    points.extend(corner(
+        Pos2::new(rect.max.x - r, rect.max.y - r),
+        0.0,
+    ));
+    points.extend(corner(
+        Pos2::new(rect.min.x + r, rect.max.y - r),
+        std::f32::consts::FRAC_PI_2,
+    ));
+    points.extend(corner(
+        Pos2::new(rect.min.x + r, rect.min.y + r),
+        std::f32::consts::PI,
+    ));
+    points.push(points[0]);
+    points
+}
+
 fn annotation_color(annotation: &AnnotationSnapshot) -> Color32 {
     effective_color(annotation.color, annotation.alpha)
 }
@@ -2503,6 +3353,133 @@ mod tests {
     use super::*;
 
     #[test]
+    fn page_layout_gap_stays_uniform_when_offscreen_pages_are_culled() {
+        // The gap advance must happen before the clip check: otherwise culled
+        // pages advance only by egui's item_spacing (4pt) while visible pages
+        // advance by item_spacing + PAGE_GAP_PT (12pt), so page positions shift
+        // as pages enter the viewport.
+        let ctx = egui::Context::default();
+        let mut content = 0.0;
+        let full = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let out = crate::scrollbar::ArcScrollArea::both()
+                    .id_salt("gap_probe")
+                    .auto_shrink([false, false])
+                    .vertical_scroll_offset(2000.0)
+                    .show_output(ui, |ui| {
+                        let row_width = ui.available_width();
+                        for _ in 0..5 {
+                            let page_size = egui::Vec2::new(595.92 * 2.0, 842.88 * 2.0);
+                            let top_left = ui.cursor().min
+                                + egui::Vec2::new(((row_width - page_size.x) * 0.5).max(0.0), 0.0);
+                            let rect = egui::Rect::from_min_size(top_left, page_size);
+                            ui.allocate_rect(rect, egui::Sense::click_and_drag());
+                            ui.add_space(PAGE_GAP_PT);
+                            if !ui.clip_rect().intersects(rect) {
+                                continue;
+                            }
+                        }
+                    });
+                content = out.content_size.y;
+            });
+        });
+        let mut delta = full.textures_delta;
+        delta.set.clear();
+        delta.free.clear();
+        drop(delta);
+        let gap = PAGE_GAP_PT + ctx.options(|o| o.dark_style.spacing.item_spacing.y);
+        assert!((content - 5.0 * (842.88 * 2.0 + gap)).abs() < 1.0, "content={content}");
+    }
+
+    #[test]
+    fn wheel_zoom_ease_pays_a_notch_over_several_frames() {
+        let mut ease = WheelZoomEase::default();
+        let anchor = Pos2::new(400.0, 300.0);
+        // One 1.2214x notch (exp(0.005 * 40 * 1)), fed on frame 0 with dt=0.016.
+        ease.feed(1.221_402_758_f64.ln().exp(), anchor, 1.0, 0.016);
+        let mut factor = 1.0_f64;
+        let mut payments = 0;
+        for frame in 0..40 {
+            let now = 1.0 + frame as f64 * 0.016;
+            if let Some((f, at)) = ease.step(now) {
+                assert_eq!(at, anchor);
+                factor *= f;
+                payments += 1;
+            }
+        }
+        assert!(payments > 5, "ease should span multiple frames, got {payments}");
+        assert!((factor - 1.221_402_758).abs() < 1e-6, "factor={factor}");
+        assert!(!ease.owes());
+    }
+
+    #[test]
+    fn reading_position_roundtrips_with_restore_layout() {
+        let gap = (PAGE_GAP_PT + DEFAULT_ITEM_SPACING_Y) as f64;
+        let scale = 2.5109_f64;
+        let page = 777usize;
+        let local_pt = 321.5_f64;
+        let scroll = page as f64 * (842.88 * scale + gap) + local_pt * scale;
+
+        let mut y = scroll;
+        let mut found = None;
+        for p in 0..1411usize {
+            let height = 842.88 * scale;
+            if y < height + gap * 0.5 {
+                found = Some((p, (y.max(0.0) / scale).min(842.88)));
+                break;
+            }
+            y -= height + gap;
+        }
+        let (found_page, found_offset) = found.expect("page found");
+        assert_eq!(found_page, page);
+        assert!((found_offset - local_pt).abs() < 0.01, "offset={found_offset}");
+    }
+
+    #[test]
+    fn wheel_zoom_ease_caps_bursts_and_single_frame_steps() {
+        let mut ease = WheelZoomEase::default();
+        let anchor = Pos2::new(400.0, 300.0);
+        // A 6.4-line wheel event in one frame -> exp(0.005 * 40 * 6.4) ≈ 3.6x.
+        ease.feed(3.6_f64, anchor, 1.0, 0.016);
+        assert!(ease.owed <= WheelZoomEase::MAX_OWED + 1e-9);
+        for frame in 0..40 {
+            let now = 1.0 + frame as f64 * 0.016;
+            if let Some((factor, _)) = ease.step(now) {
+                assert!(
+                    factor <= WheelZoomEase::MAX_STEP.exp() + 1e-9,
+                    "single frame zoom factor too large: {factor}"
+                );
+            }
+        }
+        assert!(!ease.owes());
+    }
+
+    #[test]
+    fn anchored_scroll_offset_keeps_document_point_still_across_gaps() {
+        // 1500 uniform pages, deep in the document where the constant gaps
+        // used to drift by page * gap * (1 - ratio).
+        let sizes = vec![arc_pdf_model::Size::new(612.0, 792.0); 1500];
+        let gap = PAGE_GAP_PT + 4.0;
+        let old_scale = 7.79590_f32;
+        let new_scale = old_scale * 0.8;
+        let anchor_y = 474.54;
+        let page = 1300usize;
+        let local_pt = 321.5;
+        let old_scroll = page as f32 * (792.0 * old_scale + gap) + local_pt * old_scale - anchor_y;
+
+        let new_scroll =
+            anchored_scroll_offset(&sizes, old_scroll, anchor_y, old_scale, new_scale, gap);
+        let expected = page as f32 * (792.0 * new_scale + gap) + local_pt * new_scale - anchor_y;
+        assert!(
+            (new_scroll - expected).abs() < 0.05,
+            "new_scroll={new_scroll} expected={expected}"
+        );
+        // The naive ratio formula drifts by ~3120 points here.
+        let naive = (old_scroll + anchor_y) * (new_scale / old_scale) - anchor_y;
+        assert!((naive - expected).abs() > 1000.0);
+    }
+
+    #[test]
     fn large_pages_use_tiles() {
         assert!(!needs_tiles(Vec2::new(600.0, 800.0), 2.0));
         assert!(needs_tiles(Vec2::new(600.0, 800.0), 20.0));
@@ -2573,6 +3550,25 @@ mod tests {
             scale,
         );
         assert!((flipped.y - (10.0 + (400.0 - 35.16) * 2.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn crop_box_offset_shifts_annotation_and_hit_test_consistently() {
+        let page_rect = Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(600.0, 800.0));
+        let scale = 2.0;
+        let crop = (20.0, 10.0);
+        let view_rect = crop_shifted_rect(page_rect, crop, scale);
+        // PDF-space point (40, 700) on a 792pt page -> top-left (40, 92).
+        let pdf_point = arc_pdf_model::Vec2::new(40.0, 700.0);
+        let page_size = Vec2::new(612.0, 792.0);
+        let screen = page_to_view(pdf_point, view_rect, page_size, scale);
+        // Screen -> PDF-space point must round-trip (used by text/annotation hit tests).
+        let back = screen_to_page_point(screen, view_rect, scale);
+        assert!((back.x - pdf_point.x).abs() < 1e-3);
+        assert!((back.y - (page_size.y - pdf_point.y)).abs() < 1e-3);
+        // CropBox offset shifts by (-dx, +dy) in top-left screen space.
+        assert!((screen.x - (100.0 + (40.0 - 20.0) * scale)).abs() < 1e-3);
+        assert!((screen.y - (50.0 + (92.0 + 10.0) * scale)).abs() < 1e-3);
     }
 
     #[test]
@@ -2697,5 +3693,191 @@ mod tests {
             "drag should produce a non-empty text selection"
         );
         assert!(reader.selection.committed, "selection should be committed");
+        let selection = reader.selection.selection.as_ref().expect("selection rects");
+        let boxes: Vec<Rect> = selection
+            .rects
+            .iter()
+            .map(|rect| page_view_rect(*rect, page_rect, scale))
+            .collect();
+        assert!(
+            boxes.iter().any(|b| b.contains(press)),
+            "selection highlight must cover the press point: boxes={boxes:?} press={press:?}"
+        );
+    }
+
+    #[test]
+    fn clicking_link_emits_navigation_without_text_selection() {
+        use egui::{Event, PointerButton, RawInput};
+
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/smoke.pdf");
+        let actor = PdfiumActor::spawn_thread();
+        let info = futures::executor::block_on(actor.open(&fixture))
+            .expect("actor open")
+            .expect("document info");
+        let mut reader = ReaderState::new(info, &actor, TextureFormat::Rgba8Unorm);
+        let ctx = Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 900.0));
+        let path = fixture.as_path();
+
+        fn frame(
+            reader: &mut ReaderState,
+            actor: &PdfiumActor,
+            ctx: &Context,
+            path: &std::path::Path,
+            screen: Rect,
+            events: Vec<Event>,
+        ) {
+            let mut input = RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            input.events = events;
+            let mut output = ctx.run_ui(input, |ui| reader.draw(ui, actor, path));
+            output.textures_delta.clear();
+        }
+
+        frame(&mut reader, &actor, &ctx, path, screen, Vec::new());
+        let (_, page_rect) = *reader
+            .visible_page_rects
+            .iter()
+            .find(|(page, _)| *page == 0)
+            .expect("page 0 visible");
+        let page_size = reader.info.page_sizes[0];
+        let scale = page_rect.width() / page_size.width.max(1.0);
+        // Link covering PDF point (100, 680) -> top-left (100, 40).
+        let pdf_rect = arc_pdf_model::Rect::new(90.0, 670.0, 40.0, 20.0);
+        reader.links = vec![LinkSnapshot {
+            page: PageId(0),
+            rect: pdf_rect,
+            target: arc_pdfium::LinkTarget::Destination { page: 0, y: 600.0 },
+        }];
+        let click = Pos2::new(page_rect.min.x + 100.0 * scale, page_rect.min.y + 40.0 * scale);
+        let button = |pos: Pos2, pressed: bool| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(
+            &mut reader,
+            &actor,
+            &ctx,
+            path,
+            screen,
+            vec![Event::PointerMoved(click), button(click, true)],
+        );
+        frame(
+            &mut reader,
+            &actor,
+            &ctx,
+            path,
+            screen,
+            vec![button(click, false)],
+        );
+        assert_eq!(
+            reader.pending_overlay_action,
+            Some(crate::overlays::OverlayAction::GoToDestination { page: 0, y: 600.0 })
+        );
+        assert!(reader.selection.selection.is_none(), "link click must not select text");
+    }
+
+    fn hover_test_annotation(
+        subtype: AnnotationSubtype,
+        rect: arc_pdf_model::Rect,
+    ) -> AnnotationSnapshot {
+        AnnotationSnapshot {
+            page: PageId(0),
+            index: 0,
+            subtype,
+            rect,
+            title: String::new(),
+            contents: "note".into(),
+            pdf_date: String::new(),
+            markup_text: String::new(),
+            color: (1.0, 0.8, 0.0),
+            alpha: 1.0,
+            fill_color: None,
+            fill_alpha: 0.0,
+            border_width: 1.0,
+            name: String::new(),
+            date_format: String::new(),
+            quads: Vec::new(),
+            shape_type: String::new(),
+            resolved_shape_type: String::new(),
+        }
+    }
+
+    #[test]
+    fn hover_priority_links_then_annotations_then_text() {
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/smoke.pdf");
+        let actor = PdfiumActor::spawn_thread();
+        let info = futures::executor::block_on(actor.open(&fixture))
+            .expect("actor open")
+            .expect("document info");
+        let mut reader = ReaderState::new(info, &actor, TextureFormat::Rgba8Unorm);
+        let height = reader.info.page_sizes[0].height;
+        // AnnotationSnapshot::rect is top-left page coords; LinkSnapshot::rect
+        // is PDF bottom-left coords (top-left 10..20, 10..20).
+        let annot_rect = arc_pdf_model::Rect::new(10.0, 10.0, 20.0, 20.0);
+        let link_rect = arc_pdf_model::Rect::new(10.0, height - 20.0, 10.0, 10.0);
+        reader.links = vec![LinkSnapshot {
+            page: PageId(0),
+            rect: link_rect,
+            target: arc_pdfium::LinkTarget::Uri("https://example.com".into()),
+        }];
+        reader.annotations = vec![hover_test_annotation(AnnotationSubtype::Text, annot_rect)];
+
+        // Links win over annotations and text, with a pointing hand and no card.
+        reader.update_hover_cursor(&actor, 0, arc_pdf_model::Vec2::new(15.0, 15.0));
+        assert_eq!(reader.cached_element, HoverElement::Link);
+        assert_eq!(reader.hover_cursor_icon(), CursorIcon::PointingHand);
+
+        // Move away from the link cell, into the annotation rect: grab + card.
+        reader.update_hover_cursor(&actor, 0, arc_pdf_model::Vec2::new(25.0, 25.0));
+        assert_eq!(
+            match &reader.cached_element {
+                HoverElement::Annotation(hover) => Some(hover.subtype),
+                _ => None,
+            },
+            Some(AnnotationSubtype::Text)
+        );
+        assert_eq!(reader.hover_cursor_icon(), CursorIcon::Grab);
+
+        // Vertically mirrored point must not hit the top-left annotation rect.
+        reader.clear_hover_state();
+        reader.update_hover_cursor(&actor, 0, arc_pdf_model::Vec2::new(25.0, height - 25.0));
+        assert_eq!(reader.cached_element, HoverElement::None);
+
+        // Highlight markup keeps the arrow while still showing the hover card.
+        let mut highlight = hover_test_annotation(AnnotationSubtype::Highlight, annot_rect);
+        highlight.quads = vec![[
+            10.0,
+            height - 10.0,
+            30.0,
+            height - 10.0,
+            10.0,
+            height - 30.0,
+            30.0,
+            height - 30.0,
+        ]];
+        reader.annotations = vec![highlight];
+        reader.clear_hover_state();
+        reader.update_hover_cursor(&actor, 0, arc_pdf_model::Vec2::new(25.0, 25.0));
+        assert!(matches!(
+            &reader.cached_element,
+            HoverElement::Annotation(hover) if hover.shows_outline()
+        ));
+        assert_eq!(reader.hover_cursor_icon(), CursorIcon::Default);
+
+        // Outside all link/annotation geometry falls back to text/arrow.
+        reader.clear_hover_state();
+        reader.links.clear();
+        reader.annotations.clear();
+        reader.update_hover_cursor(&actor, 0, arc_pdf_model::Vec2::new(100.0, 100.0));
+        assert_eq!(reader.cached_element, HoverElement::None);
+        // Async text hit result populates HoverElement::Text.
+        assert_eq!(reader.resolve_cached_element(true), HoverElement::Text);
     }
 }

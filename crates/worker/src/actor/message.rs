@@ -51,6 +51,10 @@ pub enum Request {
         pages: Vec<PageId>,
         reply: Reply<Vec<arc_pdfium::LinkSnapshot>>,
     },
+    CropBoxOffset {
+        page: PageId,
+        reply: Reply<(f32, f32)>,
+    },
     ExtractText {
         page: PageId,
         reply: Reply<arc_pdf_model::TextModel>,

@@ -54,6 +54,44 @@ impl<'doc> Page<'doc> {
         Ok(arc_pdf_model::Size::new(width, height))
     }
 
+    /// `cropBox.origin - mediaBox.origin` in PDF bottom-left space, mirroring
+    /// macOS `Page.cropBoxOffset`. PDFium renders relative to the CropBox while
+    /// text/annotation/link APIs return MediaBox-based coordinates.
+    pub fn crop_box_offset(&self) -> (f32, f32) {
+        serial::with_pdfium(|| unsafe {
+            let mut ml = 0.0;
+            let mut mt = 0.0;
+            let mut mr = 0.0;
+            let mut mb = 0.0;
+            let mut cl = 0.0;
+            let mut ct = 0.0;
+            let mut cr = 0.0;
+            let mut cb = 0.0;
+            let media = sys::FPDFPage_GetMediaBox(
+                self.handle.as_ptr(),
+                &mut ml,
+                &mut mt,
+                &mut mr,
+                &mut mb,
+            );
+            let crop = sys::FPDFPage_GetCropBox(
+                self.handle.as_ptr(),
+                &mut cl,
+                &mut ct,
+                &mut cr,
+                &mut cb,
+            );
+            if media != 0 && crop != 0 {
+                (
+                    cl.min(cr) - ml.min(mr),
+                    cb.min(ct) - mb.min(mt),
+                )
+            } else {
+                (0.0, 0.0)
+            }
+        })
+    }
+
     pub fn document_handle(&self) -> sys::FPDF_DOCUMENT {
         self._doc.handle.as_ptr()
     }

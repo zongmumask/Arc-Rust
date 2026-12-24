@@ -361,4 +361,29 @@ mod tests {
         let rects = vec![Rect::new(0.0, 0.0, 0.0, 0.0), Rect::new(5.0, 8.0, 4.0, 6.0)];
         assert_eq!(merge_line_rects(rects), vec![Rect::new(5.0, 8.0, 4.0, 6.0)]);
     }
+
+    #[test]
+    fn selection_rects_align_with_char_hit_test() {
+        use crate::PdfiumRuntime;
+        use arc_pdf_model::PageId;
+        use std::path::PathBuf;
+
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/smoke.pdf");
+        let document = PdfiumRuntime::init()
+            .open_document(&path)
+            .expect("open smoke.pdf");
+        let page = document.page(PageId(0)).expect("page 0");
+        let text = page.text_page().expect("text page");
+        let height = page.size().expect("page size").height;
+        let selection = text.selection_snapshot(8, 20, 0).expect("selection");
+        assert!(!selection.rects.is_empty());
+        for rect in &selection.rects {
+            let x = (rect.origin.x + rect.size.width * 0.5) as f64;
+            let y = (height - (rect.origin.y + rect.size.height * 0.5)) as f64;
+            let hit = text.char_index_at(x, y, 1.0, 1.0);
+            println!("rect={rect:?} center=({x:.2},{y:.2}) hit={hit:?}");
+            assert!(hit.is_some_and(|index| (8..28).contains(&index)));
+        }
+    }
 }
