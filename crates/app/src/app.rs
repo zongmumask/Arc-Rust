@@ -468,6 +468,9 @@ impl ArcPdfApp {
         let mut status = None;
         let target_format = self.target_format;
         for tab in &mut self.tabs {
+            // Runs even when the sidebar is hidden (Pages view), so thumbnail
+            // and other async results requested by Pages view are delivered.
+            tab.nav.poll(&tab.actor, ctx, tab.reader.as_mut());
             tab.ai.poll(ctx);
             if let Some(page) = tab.ai.pending_go_to_page.take() {
                 if let Some(reader) = tab.reader.as_mut() {
@@ -643,6 +646,7 @@ impl ArcPdfApp {
                     let tab = &mut self.tabs[index];
                     if tab.work_mode == WorkMode::Pages {
                         tab.pages.request_dismiss();
+                        tab.work_mode = WorkMode::Read;
                     }
                 }
             }
@@ -1585,6 +1589,7 @@ impl ArcPdfApp {
                     .unwrap_or(0);
                 if tool == PagesTool::Exit {
                     self.tabs[index].pages.request_dismiss();
+                    self.tabs[index].work_mode = WorkMode::Read;
                     return;
                 }
                 let tab = &mut self.tabs[index];
@@ -1730,22 +1735,48 @@ impl ArcPdfApp {
     }
 }
 
-/// Cmd+wheel (and trackpad pinch) must zoom only. macOS can deliver a
-/// pinch/zoom gesture together with stray or momentum `MouseWheel` events that
-/// carry no modifiers; egui would otherwise scroll the reader at the same time
-/// as zooming it. Keep zoom-modifier wheel events (egui derives `zoom_delta`
-/// from them) and drop everything else on zoom frames.
+/// Only Command/Ctrl + physical mouse wheel zooms (pinch stays `Event::Zoom`).
+/// macOS can deliver a zoom gesture together with stray `MouseWheel` events;
+/// egui would otherwise scroll the reader at the same time as zooming it.
+/// Keep zoom-modifier wheel events (egui derives `zoom_delta` from them) and
+/// drop everything else on zoom frames.
+///
+/// Trackpad two-finger scrolling and its momentum phase are also reported as
+/// `MouseWheel` events, even when Command is held. Strip the zoom modifier from
+/// `Trackpad` / `Momentum` events so they always scroll instead of zooming.
 fn filter_zoom_scroll_events(raw_input: &mut egui::RawInput) {
-    use egui::Event;
+    use egui::{Event, MouseWheelSource};
+
     let zoom_modifier = |modifiers: Modifiers| modifiers.command || modifiers.ctrl;
+    let is_mouse_wheel = |source: MouseWheelSource| {
+        matches!(source, MouseWheelSource::Wheel | MouseWheelSource::Unknown)
+    };
     let has_zoom_event = raw_input
         .events
         .iter()
         .any(|event| matches!(event, Event::Zoom(_)));
+
+    let mut trackpad_scroll = false;
+    for event in &mut raw_input.events {
+        if let Event::MouseWheel {
+            source,
+            modifiers,
+            ..
+        } = event
+        {
+            if !is_mouse_wheel(*source) {
+                trackpad_scroll = true;
+                modifiers.command = false;
+                modifiers.ctrl = false;
+                modifiers.mac_cmd = false;
+            }
+        }
+    }
+
     let zoom_active = has_zoom_event
         || raw_input.events.iter().any(|event| match event {
-            Event::ModifiersChanged(modifiers) => zoom_modifier(*modifiers),
             Event::MouseWheel { modifiers, .. } => zoom_modifier(*modifiers),
+            Event::ModifiersChanged(modifiers) => zoom_modifier(*modifiers) && !trackpad_scroll,
             _ => false,
         });
     if zoom_active {
@@ -1815,15 +1846,22 @@ impl App for ArcPdfApp {
         }
         let root = ui.max_rect();
         let index = self.active_tab.expect("PDF branch requires an active tab");
+        // Advance the Pages transition before deriving this frame's layout:
+        // otherwise the final dismiss frame still uses the stale
+        // `pages_active == true` after `poll` deactivates the view, skipping
+        // the reader and flashing a blank frame.
+        self.tabs[index].pages.poll(ui.ctx());
         let pages_active = self.tabs[index].pages.is_active();
+        let pages_dismissing = self.tabs[index].pages.dismissing();
         let pages_bg = crate::pages_view::pages_background(ui.visuals().dark_mode);
+        // The toolbar is a floating pill over the grid, not a reserved band.
         const PAGES_TOOLBAR_HEIGHT: f32 = 62.0;
         let pages_toolbar_rect = Rect::from_min_max(
             Pos2::new(root.min.x, root.min.y + TITLEBAR_HEIGHT),
             Pos2::new(root.max.x, root.min.y + TITLEBAR_HEIGHT + PAGES_TOOLBAR_HEIGHT),
         );
         let pages_grid_rect = Rect::from_min_max(
-            Pos2::new(root.min.x, pages_toolbar_rect.max.y),
+            Pos2::new(root.min.x, root.min.y + TITLEBAR_HEIGHT),
             root.max,
         );
         let sidebar_open = self.split.open;
@@ -1847,7 +1885,11 @@ impl App for ArcPdfApp {
         );
         // The document tab bar lives below the titlebar toolbar, inside the
         // content column between the left sidebar and the right inspector.
-        let tab_bar_height = if self.tabs.len() > 1 { TAB_BAR_HEIGHT } else { 0.0 };
+        let tab_bar_height = if !pages_active && self.tabs.len() > 1 {
+            TAB_BAR_HEIGHT
+        } else {
+            0.0
+        };
         let tab_bar_left = content_min.x.max(root.min.x + TRAFFIC_LIGHTS_WIDTH);
         let tab_bar_rect = Rect::from_min_max(
             Pos2::new(tab_bar_left, titlebar_rect.max.y),
@@ -1857,59 +1899,30 @@ impl App for ArcPdfApp {
             Pos2::new(content_min.x, tab_bar_rect.max.y),
             content_max,
         );
+        if pages_active {
+            // Avoid a seam between the closed sidebar column (native window
+            // background) and the content column in Pages view.
+            ui.painter()
+                .rect_filled(root, 0.0, ui.visuals().panel_fill);
+        }
         ui.painter()
             .rect_filled(content_rect, 0.0, ui.visuals().panel_fill);
+        ui.painter()
+            .rect_filled(titlebar_rect, 0.0, ui.visuals().panel_fill);
+        if tab_bar_height > 0.0 {
+            ui.painter()
+                .rect_filled(tab_bar_rect, 0.0, ui.visuals().panel_fill);
+            self.tab_strip(ui, tab_bar_rect);
+        }
+
         if pages_active {
+            // Backdrop for the top toolbar strip (full width: left panel +
+            // content block), painted before the toolbar so the toolbar stays
+            // visible on top of it.
             let mut pages_painter = ui.painter().clone();
             pages_painter.set_opacity(self.tabs[index].pages.overlay_opacity());
-            pages_painter.rect_filled(root, 0.0, pages_bg);
-        } else {
-            ui.painter()
-                .rect_filled(titlebar_rect, 0.0, ui.visuals().panel_fill);
-            if tab_bar_height > 0.0 {
-                ui.painter()
-                    .rect_filled(tab_bar_rect, 0.0, ui.visuals().panel_fill);
-                self.tab_strip(ui, tab_bar_rect);
-            }
+            pages_painter.rect_filled(window_titlebar_rect, 0.0, pages_bg);
         }
-
-        if !pages_active && sidebar_width > 0.5 {
-            let sidebar_rect = Rect::from_min_size(
-                root.min,
-                Vec2::new(sidebar_width, root.height()),
-            );
-            let tab = self.tabs.get_mut(index).expect("active tab must exist");
-            let ai_mode = tab.sidebar_mode == SidebarMode::Ai;
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(sidebar_rect)
-                    .layout(egui::Layout::top_down(egui::Align::LEFT)),
-                |ui| {
-                    if ai_mode {
-                        let ctx = ui.ctx().clone();
-                        tab.ai.ui(ui, &ctx);
-                    } else {
-                        tab.nav.ui(ui, &tab.actor, tab.reader.as_mut());
-                    }
-                },
-            );
-            if self.tabs[index].nav.take_collapse_request() {
-                self.split.open = false;
-            }
-            if let Some((page, annot_index, contents, color)) =
-                self.tabs[index].nav.take_annotation_panel_request()
-            {
-                let pos = Pos2::new(root.min.x + sidebar_width + 12.0, root.min.y + 120.0);
-                if let Some(reader) = self.tabs[index].reader.as_mut() {
-                    reader.overlays.open_annotation(pos, page, annot_index, contents, color);
-                }
-            }
-            if self.tabs[index].nav.take_toggle_ai_request() {
-                let ctx = ui.ctx().clone();
-                self.handle_pdf_toolbar_action(PdfToolbarAction::ToggleAi, &ctx);
-            }
-        }
-
         let toolbar_output = {
             let tab = self.tabs.get_mut(index).expect("active tab must exist");
             let icons = tab
@@ -2002,9 +2015,8 @@ impl App for ArcPdfApp {
                     nav.thumbnail(page)
                 });
             }
-            tab.pages.poll(&ctx);
             let pages_visible = tab.pages.is_active();
-            let draw_reader = !pages_active || tab.pages.dismissing();
+            let draw_reader = !pages_visible || tab.pages.dismissing();
             if draw_reader {
                 if let Some(reader) = tab.reader.as_mut() {
                     reader.set_work_mode(tab.work_mode);
@@ -2024,11 +2036,15 @@ impl App for ArcPdfApp {
                     // over the expanded sidebar.
                     let actor = &tab.actor;
                     let path = &tab.path;
+                    let reader_opacity = tab.pages.dismiss_reader_opacity();
                     ui.scope_builder(
                         egui::UiBuilder::new()
                             .max_rect(content_rect)
                             .layout(egui::Layout::top_down(egui::Align::LEFT)),
-                        |ui| reader.draw(ui, actor, path),
+                        |ui| {
+                            ui.set_opacity(reader_opacity);
+                            reader.draw(ui, actor, path);
+                        },
                     );
                 }
             }
@@ -2068,6 +2084,52 @@ impl App for ArcPdfApp {
                 if !tab.pages.is_active() && tab.work_mode == WorkMode::Pages {
                     tab.work_mode = WorkMode::Read;
                 }
+            }
+        }
+        // Paint the sidebar after the Pages grid so it fades back in over the
+        // grid during fly-out instead of popping in only after the transition.
+        if (!pages_active || pages_dismissing) && sidebar_width > 0.5 {
+            let sidebar_rect = Rect::from_min_size(
+                root.min,
+                Vec2::new(sidebar_width, root.height()),
+            );
+            let sidebar_opacity = if pages_dismissing {
+                1.0 - self.tabs[index].pages.overlay_opacity()
+            } else {
+                1.0
+            };
+            let tab = self.tabs.get_mut(index).expect("active tab must exist");
+            let ai_mode = tab.sidebar_mode == SidebarMode::Ai;
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(sidebar_rect)
+                    .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                |ui| {
+                    ui.set_opacity(sidebar_opacity);
+                    ui.painter()
+                        .rect_filled(sidebar_rect, 0.0, ui.visuals().panel_fill);
+                    if ai_mode {
+                        let ctx = ui.ctx().clone();
+                        tab.ai.ui(ui, &ctx);
+                    } else {
+                        tab.nav.ui(ui, &tab.actor, tab.reader.as_mut());
+                    }
+                },
+            );
+            if self.tabs[index].nav.take_collapse_request() {
+                self.split.open = false;
+            }
+            if let Some((page, annot_index, contents, color)) =
+                self.tabs[index].nav.take_annotation_panel_request()
+            {
+                let pos = Pos2::new(root.min.x + sidebar_width + 12.0, root.min.y + 120.0);
+                if let Some(reader) = self.tabs[index].reader.as_mut() {
+                    reader.overlays.open_annotation(pos, page, annot_index, contents, color);
+                }
+            }
+            if self.tabs[index].nav.take_toggle_ai_request() {
+                let ctx = ui.ctx().clone();
+                self.handle_pdf_toolbar_action(PdfToolbarAction::ToggleAi, &ctx);
             }
         }
         let pending_panel = self.tabs[index]
@@ -2141,7 +2203,7 @@ impl App for ArcPdfApp {
             None
         };
 
-        if !pages_active && sidebar_open {
+        if (!pages_active || pages_dismissing) && sidebar_open {
             let was_dragging = self.split.dragging;
             window_chrome::vertical_split(
                 ui,
@@ -2221,49 +2283,91 @@ mod tests {
     use super::*;
     use egui::{Event, MouseWheelSource, MouseWheelUnit, TouchPhase};
 
-    fn wheel(modifiers: Modifiers) -> Event {
+    fn wheel_with(
+        phase: TouchPhase,
+        source: MouseWheelSource,
+        modifiers: Modifiers,
+    ) -> Event {
         Event::MouseWheel {
-            unit: MouseWheelUnit::Point,
+            unit: match source {
+                MouseWheelSource::Wheel => MouseWheelUnit::Line,
+                _ => MouseWheelUnit::Point,
+            },
             delta: Vec2::new(0.0, -12.0),
-            phase: TouchPhase::Move,
-            source: MouseWheelSource::Trackpad,
+            phase,
+            source,
             modifiers,
         }
     }
 
-    #[test]
-    fn cmd_wheel_drops_momentum_scroll_but_keeps_zoom_wheel() {
+    fn wheel(modifiers: Modifiers) -> Event {
+        wheel_with(TouchPhase::Move, MouseWheelSource::Trackpad, modifiers)
+    }
+
+    fn frame(events: Vec<Event>) -> Vec<Event> {
         let mut input = egui::RawInput {
-            events: vec![
-                Event::ModifiersChanged(Modifiers::COMMAND),
-                wheel(Modifiers::COMMAND),
-                wheel(Modifiers::NONE),
-            ],
+            time: Some(1.0),
+            events,
             ..Default::default()
         };
         filter_zoom_scroll_events(&mut input);
-        assert_eq!(input.events.len(), 2);
-        assert!(matches!(input.events[1], Event::MouseWheel { modifiers, .. } if modifiers.command));
+        input.events
+    }
+
+    #[test]
+    fn cmd_wheel_drops_trackpad_scroll_but_keeps_zoom_wheel() {
+        let events = frame(vec![
+            Event::ModifiersChanged(Modifiers::COMMAND),
+            wheel_with(TouchPhase::Move, MouseWheelSource::Wheel, Modifiers::COMMAND),
+            wheel(Modifiers::NONE),
+        ]);
+        assert_eq!(events.len(), 2);
+        assert!(matches!(events[1], Event::MouseWheel { modifiers, .. } if modifiers.command));
     }
 
     #[test]
     fn pinch_zoom_drops_all_wheel_events() {
-        let mut input = egui::RawInput {
-            events: vec![Event::Zoom(1.1), wheel(Modifiers::NONE)],
-            ..Default::default()
-        };
-        filter_zoom_scroll_events(&mut input);
-        assert_eq!(input.events, vec![Event::Zoom(1.1)]);
+        let events = frame(vec![Event::Zoom(1.1), wheel(Modifiers::NONE)]);
+        assert_eq!(events, vec![Event::Zoom(1.1)]);
     }
 
     #[test]
     fn plain_scroll_is_untouched() {
-        let mut input = egui::RawInput {
-            events: vec![wheel(Modifiers::NONE)],
-            ..Default::default()
-        };
-        filter_zoom_scroll_events(&mut input);
-        assert_eq!(input.events.len(), 1);
+        let events = frame(vec![wheel(Modifiers::NONE)]);
+        assert_eq!(events.len(), 1);
+    }
+
+    #[test]
+    fn command_trackpad_scroll_never_zooms() {
+        for (phase, source) in [
+            (TouchPhase::Start, MouseWheelSource::Trackpad),
+            (TouchPhase::Move, MouseWheelSource::Trackpad),
+            (TouchPhase::Start, MouseWheelSource::Momentum),
+        ] {
+            let events = frame(vec![
+                Event::ModifiersChanged(Modifiers::COMMAND),
+                wheel_with(phase, source, Modifiers::COMMAND),
+            ]);
+            assert_eq!(events.len(), 2, "{phase:?} {source:?}");
+            assert!(
+                matches!(events[1], Event::MouseWheel { modifiers, .. } if !modifiers.command && !modifiers.ctrl && !modifiers.mac_cmd),
+                "{phase:?} {source:?}: {events:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn command_physical_mouse_wheel_zooms() {
+        let events = frame(vec![
+            Event::ModifiersChanged(Modifiers::COMMAND),
+            wheel_with(
+                TouchPhase::Move,
+                MouseWheelSource::Wheel,
+                Modifiers::COMMAND,
+            ),
+        ]);
+        assert_eq!(events.len(), 2);
+        assert!(matches!(events[1], Event::MouseWheel { modifiers, .. } if modifiers.command));
     }
 }
 

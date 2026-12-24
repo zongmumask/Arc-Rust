@@ -33,6 +33,7 @@ enum Kind {
 }
 
 struct Flight {
+    page: usize,
     texture: TextureHandle,
     from: Rect,
     to: Rect,
@@ -199,6 +200,18 @@ impl PagesViewState {
         self.pending_dismiss || matches!(self.transition, Some((Kind::Dismiss, _, _)))
     }
 
+    /// Opacity of the reader destination while a dismiss flight is in progress.
+    /// The reader stays blank until the flying pages land, symmetrically to how
+    /// fly-in destination slots stay empty until the flight arrives.
+    pub fn dismiss_reader_opacity(&self) -> f32 {
+        match self.transition.as_ref() {
+            Some((Kind::Dismiss, started, flights)) if !flights.is_empty() => {
+                flight_landing_factor(started.elapsed(), true)
+            }
+            _ => 1.0,
+        }
+    }
+
     pub fn scroll_offset(&self) -> f32 {
         self.scroll_offset
     }
@@ -306,7 +319,12 @@ impl PagesViewState {
                     Kind::Show => (from, to),
                     Kind::Dismiss => (to, from),
                 };
-                Some(Flight { texture, from, to })
+                Some(Flight {
+                    page,
+                    texture,
+                    from,
+                    to,
+                })
             })
             .collect();
         if flights.is_empty() {
@@ -318,7 +336,12 @@ impl PagesViewState {
                     continue;
                 };
                 let from = to;
-                flights.push(Flight { texture, from, to });
+                flights.push(Flight {
+                    page,
+                    texture,
+                    from,
+                    to,
+                });
             }
         }
         flights
@@ -600,10 +623,25 @@ impl PagesViewState {
     ) -> PageUiOutput {
         let dark = ui.visuals().dark_mode;
         let mut painter = ui.painter().clone();
+        // Keep scrolled thumbnails, labels and shadows inside the grid rect so
+        // they never paint over the titlebar. The floating toolbar is painted
+        // afterwards, on top of the grid. Flight animations still use
+        // `ui.painter()` unclipped by `rect`.
+        painter.shrink_clip_rect(rect);
         painter.set_opacity(self.overlay_opacity());
-        if self.transition.is_none() {
-            painter.rect_filled(rect, 0.0, pages_background(dark));
-        }
+        // Only the destination slots of flying pages stay empty during fly-in;
+        // all other slots show their content immediately. Fly-out hides every
+        // slot (placeholder and thumbnail) right away so only the flying pages
+        // carry content.
+        let (show_flight, dismiss_flight, flight_pages, landing) = match self.transition.as_ref() {
+            Some((kind, started, flights)) => (
+                *kind == Kind::Show && !flights.is_empty(),
+                *kind == Kind::Dismiss,
+                flights.iter().map(|flight| flight.page).collect::<Vec<_>>(),
+                flight_landing_factor(started.elapsed(), !flights.is_empty()),
+            ),
+            None => (false, false, Vec::new(), 1.0),
+        };
         let text_color = if dark {
             Color32::from_rgb(0xF5, 0xF5, 0xF7)
         } else {
@@ -638,7 +676,7 @@ impl PagesViewState {
                 Pos2::new(thumb_rect.min.x, thumb_rect.max.y),
                 Vec2::new(item_width, LABEL_H),
             );
-            let hit_rect = thumb_rect.union(label_rect);
+            let hit_rect = thumb_rect.union(label_rect).intersect(rect);
             if !rect.intersects(hit_rect) {
                 continue;
             }
@@ -683,10 +721,22 @@ impl PagesViewState {
 
             let selected = self.selected.contains(&page);
             let dragging_source = self.drag.is_some_and(|(source, _)| source == page);
+            let mut slot_painter = painter.clone();
+            let slot_opacity = if dismiss_flight {
+                // No placeholder background, shadow or label during fly-out.
+                0.0
+            } else if show_flight && flight_pages.contains(&page) {
+                // No placeholder background or shadow at the flight's target
+                // until the flying page lands.
+                self.overlay_opacity() * landing
+            } else {
+                self.overlay_opacity()
+            };
+            slot_painter.set_opacity(slot_opacity);
             let shadow = small_shadow();
             let shadow_radius = (4.0 - shadow.blur as f32 * 0.5).max(0.0);
-            painter.add(shadow.as_shape(thumb_rect, shadow_radius));
-            painter.rect_filled(
+            slot_painter.add(shadow.as_shape(thumb_rect, shadow_radius));
+            slot_painter.rect_filled(
                 thumb_rect,
                 4.0,
                 if dark {
@@ -708,7 +758,7 @@ impl PagesViewState {
                 } else {
                     Color32::WHITE
                 };
-                painter.image(
+                slot_painter.image(
                     texture.id(),
                     image_rect,
                     Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
@@ -716,14 +766,14 @@ impl PagesViewState {
                 );
             }
             if selected {
-                painter.rect_stroke(
+                slot_painter.rect_stroke(
                     thumb_rect.shrink(1.5),
                     4.0,
                     egui::Stroke::new(3.0, ACCENT),
                     egui::StrokeKind::Middle,
                 );
             }
-            painter.text(
+            slot_painter.text(
                 Pos2::new(thumb_rect.center().x, thumb_rect.max.y + 15.0),
                 egui::Align2::CENTER_CENTER,
                 format!("{}", page + 1),
@@ -832,6 +882,21 @@ pub fn visible_page_range(rect: Rect, scroll_y: f32, page_count: usize) -> std::
     (first_row * COLUMNS).min(page_count)..((first_row + rows) * COLUMNS).min(page_count)
 }
 
+/// Relative opacity of a flight's destination (a fly-in grid slot or the
+/// fly-out reader). It stays completely invisible while the flight travels,
+/// then appears as the flight fades out at landing.
+fn flight_landing_factor(elapsed: Duration, has_flights: bool) -> f32 {
+    if !has_flights {
+        return 1.0;
+    }
+    let t = (elapsed.as_secs_f32() / FLIGHT_DURATION.as_secs_f32()).clamp(0.0, 1.0);
+    let flight_fade = 1.0 - ((t - 0.78) / 0.22).clamp(0.0, 1.0);
+    let crossfade = (elapsed.saturating_sub(FLIGHT_DURATION).as_secs_f32()
+        / CROSSFADE_DURATION.as_secs_f32())
+    .clamp(0.0, 1.0);
+    (1.0 - flight_fade).max(crossfade)
+}
+
 fn grid_metrics(width: f32) -> (f32, f32) {
     let inner = (width - INSET_X * 2.0 - GAP * (COLUMNS as f32 - 1.0)).max(120.0);
     let item_width = inner / COLUMNS as f32;
@@ -862,4 +927,112 @@ fn thumbnail_rect(page: usize, rect: Rect, scroll_y: f32, page_count: usize) -> 
         return None;
     }
     slot_rect(page, rect, scroll_y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{RawInput, Vec2};
+
+    #[test]
+    fn flight_landing_factor_keeps_destinations_blank() {
+        assert_eq!(flight_landing_factor(Duration::ZERO, true), 0.0);
+        assert_eq!(flight_landing_factor(FLIGHT_DURATION / 2, true), 0.0);
+        assert_eq!(
+            flight_landing_factor(FLIGHT_DURATION + CROSSFADE_DURATION, true),
+            1.0
+        );
+        assert_eq!(flight_landing_factor(Duration::ZERO, false), 1.0);
+    }
+
+    #[test]
+    fn dismiss_reader_opacity_waits_for_flight_landing() {
+        let ctx = egui::Context::default();
+        let texture = ctx.load_texture(
+            "test-flight",
+            egui::ColorImage::new([1, 1], vec![Color32::WHITE]),
+            Default::default(),
+        );
+        let flight = Flight {
+            page: 0,
+            texture,
+            from: Rect::from_min_size(Pos2::ZERO, Vec2::splat(10.0)),
+            to: Rect::from_min_size(Pos2::ZERO, Vec2::splat(10.0)),
+        };
+        let mut pages = PagesViewState::default();
+        assert_eq!(pages.dismiss_reader_opacity(), 1.0);
+        pages.transition = Some((Kind::Dismiss, Instant::now(), vec![flight]));
+        assert_eq!(pages.dismiss_reader_opacity(), 0.0);
+        pages.transition = Some((Kind::Dismiss, Instant::now(), Vec::new()));
+        assert_eq!(pages.dismiss_reader_opacity(), 1.0);
+    }
+
+    #[test]
+    fn dismiss_transition_hides_placeholder_slots() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(Pos2::new(0.0, 104.0), Vec2::new(1280.0, 756.0));
+        let mut pages = PagesViewState::default();
+        pages.transition = Some((Kind::Dismiss, Instant::now(), Vec::new()));
+        let full = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(1280.0, 860.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(rect)
+                        .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                    |ui| {
+                        pages.ui(ui, rect, 26, |_| None);
+                    },
+                );
+            },
+        );
+        let placeholder = Color32::from_rgb(0x2C, 0x2C, 0x2E);
+        assert!(full.shapes.iter().all(|clipped| {
+            !matches!(&clipped.shape, egui::Shape::Rect(r)
+                if r.fill == Color32::WHITE || r.fill == placeholder)
+        }));
+    }
+
+    #[test]
+    fn scrolled_thumbnails_are_clipped_to_grid_rect() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(Pos2::new(0.0, 104.0), Vec2::new(1280.0, 756.0));
+        let mut pages = PagesViewState::default();
+        // First row starts 60pt above the grid rect, as when scrolled down.
+        pages.scroll_offset = 80.0;
+        let full = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(1280.0, 860.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(rect)
+                        .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                    |ui| {
+                        pages.ui(ui, rect, 26, |_| None);
+                    },
+                );
+            },
+        );
+        assert!(!full.shapes.is_empty());
+        for clipped in &full.shapes {
+            assert!(
+                clipped.clip_rect.min.y >= rect.min.y - 0.5
+                    || clipped.shape.visual_bounding_rect().min.y >= rect.min.y - 0.5,
+                "shape can paint above the pages grid: clip={:?} shape={:?}",
+                clipped.clip_rect, clipped.shape
+            );
+        }
+    }
 }

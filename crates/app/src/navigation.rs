@@ -475,13 +475,12 @@ impl NavigationState {
         (toggle_ai, collapse)
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, actor: &PdfiumActor, mut reader: Option<&mut ReaderState>) {
+    pub fn ui(&mut self, ui: &mut Ui, actor: &PdfiumActor, reader: Option<&mut ReaderState>) {
         let ctx = ui.ctx().clone();
         let icons = self
             .icons
             .get_or_insert_with(|| IconSet::new(&ctx));
         let _ = icons;
-        self.poll(actor, &ctx, reader.as_deref_mut());
 
         let header_rect = Rect::from_min_size(ui.max_rect().min, Vec2::new(ui.available_width(), HEADER_HEIGHT));
         let icons = self.icons.as_ref().expect("icons initialized");
@@ -613,7 +612,7 @@ impl NavigationState {
         ));
     }
 
-    fn poll(&mut self, actor: &PdfiumActor, ctx: &Context, reader: Option<&mut ReaderState>) {
+    pub fn poll(&mut self, actor: &PdfiumActor, ctx: &Context, reader: Option<&mut ReaderState>) {
         // Old `run_search` starts 500ms after the last keystroke.
         if let Some(until) = self.search_debounce_until {
             if Instant::now() >= until {
@@ -762,6 +761,7 @@ impl NavigationState {
                     );
                     self.thumbs.insert(*page, texture);
                     ready.push(*page);
+                    ctx.request_repaint();
                 }
                 Ok(Some(Err(error))) => {
                     log::debug!("thumbnail {page} failed: {error}");

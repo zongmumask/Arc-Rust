@@ -2711,24 +2711,8 @@ impl ReaderState {
         painter.rect_filled(rect, 0.0, page_bg);
 
         let Some(entry) = self.cache.pages.get_mut(&page) else {
-            painter.text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "Rendering…",
-                egui::FontId::default(),
-                ui.visuals().weak_text_color(),
-            );
             return;
         };
-        if entry.generation != self.generation || entry.handle.is_none() {
-            painter.text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "Rendering…",
-                egui::FontId::default(),
-                ui.visuals().weak_text_color(),
-            );
-        }
 
         if entry.tiled && !zoom_hold {
             // Keep the last whole-page raster as a base picture while visible-area
