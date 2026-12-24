@@ -1,4 +1,4 @@
-use crate::{serial, wide, Page};
+use crate::{serial, wide, Annotation, Page};
 use arc_pdf_model::Rect;
 use arc_pdfium_ext as ext;
 use arc_pdfium_sys as sys;
@@ -214,5 +214,91 @@ impl<'doc> FormHandler<'doc> {
             units.pop();
         }
         String::from_utf16_lossy(&units)
+    }
+
+    /// Renders one widget's appearance (`FPDF_Widget_RenderToBitmap`), matching
+    /// macOS `AnnotationRenderer.renderWidget`: the bitmap covers `/Rect` with
+    /// `content_offset = (0, 0)`, and includes the form highlight background.
+    pub fn render_widget_appearance(
+        &self,
+        page: &Page<'_>,
+        annotation: &Annotation<'_>,
+        scale: f32,
+    ) -> crate::Result<crate::AnnotationAppearance> {
+        use crate::{BitmapGuard, EngineError};
+        use std::os::raw::c_void;
+
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(EngineError::new("widget render scale must be positive"));
+        }
+        let rect = annotation.rect;
+        let width = (rect.size.width * scale).ceil() as usize;
+        let height = (rect.size.height * scale).ceil() as usize;
+        if width == 0 || height == 0 || width > 8192 || height > 8192 {
+            return Err(EngineError::new("invalid widget bitmap size"));
+        }
+        let stride = (width * 4) as std::os::raw::c_int;
+        let mut pixels = vec![0u8; width * height * 4];
+        let bitmap = serial::with_pdfium(|| unsafe {
+            sys::FPDFBitmap_CreateEx(
+                width as std::os::raw::c_int,
+                height as std::os::raw::c_int,
+                sys::FPDFBitmap_BGRA as std::os::raw::c_int,
+                pixels.as_mut_ptr() as *mut c_void,
+                stride,
+            )
+        });
+        if bitmap.is_null() {
+            return Err(EngineError::new("FPDFBitmap_CreateEx failed for widget"));
+        }
+        let _guard = BitmapGuard(bitmap);
+        serial::with_pdfium(|| unsafe {
+            sys::FPDFBitmap_FillRect(
+                bitmap,
+                0,
+                0,
+                width as std::os::raw::c_int,
+                height as std::os::raw::c_int,
+                0,
+            );
+        });
+        let matrix = ext::FS_MATRIX {
+            a: scale,
+            b: 0.0,
+            c: 0.0,
+            d: -scale,
+            e: -rect.origin.x * scale,
+            f: (rect.origin.y + rect.size.height) * scale,
+        };
+        let clip = ext::FS_RECTF {
+            left: 0.0,
+            top: 0.0,
+            right: width as f32,
+            bottom: height as f32,
+        };
+        let ok = serial::with_pdfium(|| unsafe {
+            ext::FPDF_Widget_RenderToBitmap(
+                self.handle.as_ptr() as ext::FPDF_FORMHANDLE,
+                bitmap as ext::FPDF_BITMAP,
+                page.handle.as_ptr() as ext::FPDF_PAGE,
+                annotation.handle.as_ptr() as ext::FPDF_ANNOTATION,
+                &matrix,
+                &clip,
+                ext::FPDF_NO_CATCH as std::os::raw::c_int,
+            )
+        });
+        if ok == 0 {
+            return Err(EngineError::new("FPDF_Widget_RenderToBitmap failed"));
+        }
+        Ok(crate::AnnotationAppearance {
+            raster: crate::Raster {
+                width,
+                height,
+                stride,
+                pixels,
+            },
+            content_offset: (0.0, 0.0),
+            image_size: (rect.size.width, rect.size.height),
+        })
     }
 }

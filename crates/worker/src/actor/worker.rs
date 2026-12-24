@@ -912,7 +912,11 @@ fn handle(
                             return Ok(None);
                         }
                         annotation
-                            .render_appearance(&page_handle, scale)
+                            .render_appearance(
+                                &page_handle,
+                                document.form_handler().as_ref(),
+                                scale,
+                            )
                             .map(Some)
                             .map_err(|error| ActorError::Engine(error.to_string()))
                     })

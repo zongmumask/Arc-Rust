@@ -1,12 +1,47 @@
-use egui::{Color32, Context, Pos2, Rect, Response, TextureHandle, Ui, Vec2};
+use egui::{Color32, Context, Pos2, Rect, Response, Shape, Stroke, TextureHandle, Ui, Vec2};
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
-use crate::pdf_toolbar::WorkMode;
 use crate::icons::white_icon;
+use crate::pdf_toolbar::WorkMode;
 use crate::theme::TOOLBAR_ICON_SIZE;
 
 const PILL_HEIGHT: f32 = 42.0;
 const ICON_SIZE: f32 = TOOLBAR_ICON_SIZE;
+
+// macOS `MarkupColorPopoverController` / GPUI `MarkupToolbar` geometry.
+const POPOVER_WIDTH: f32 = 300.0;
+const POPOVER_INSET: f32 = 16.0;
+const POPOVER_TITLE_H: f32 = 18.0;
+const TITLE_CONTENT_GAP: f32 = 14.0;
+const SECTION_GAP: f32 = 8.0;
+const POPOVER_SLIDER_H: f32 = 24.0;
+const POPOVER_SWATCH_SIZE: f32 = 24.0;
+const POPOVER_SWATCH_ROW_H: f32 = 38.0;
+const POPOVER_ANIM_DURATION: Duration = Duration::from_millis(150);
+const MARKUP_POPOVER_COLORS: [(f32, f32, f32); 6] = [
+    (0.98, 0.82, 0.25),
+    (0.93, 0.26, 0.35),
+    (0.25, 0.78, 0.72),
+    (0.38, 0.55, 0.93),
+    (0.55, 0.85, 0.35),
+    (0.93, 0.55, 0.20),
+];
+const SHAPE_STROKE_COLORS: [(f32, f32, f32); 5] = [
+    (0.98, 0.27, 0.27),
+    (0.07, 0.07, 0.07),
+    (0.20, 0.60, 0.95),
+    (0.18, 0.75, 0.45),
+    (0.98, 0.75, 0.15),
+];
+const SHAPE_FILL_COLORS: [(f32, f32, f32); 5] = [
+    (0.98, 0.75, 0.15),
+    (0.98, 0.40, 0.35),
+    (0.40, 0.75, 0.95),
+    (0.45, 0.80, 0.55),
+    (0.60, 0.55, 0.95),
+];
+const ACCENT_PINK: Color32 = Color32::from_rgb(0xF2, 0x4C, 0x90);
 
 macro_rules! svg {
     ($name:literal) => {
@@ -73,6 +108,19 @@ pub enum MarkupTool {
     Emoji,
 }
 
+impl MarkupTool {
+    fn group(self) -> Option<WorkGroup> {
+        match self {
+            Self::Select | Self::Hand => Some(WorkGroup::Selection),
+            Self::Highlight | Self::Strikeout | Self::Underline | Self::Squiggly => {
+                Some(WorkGroup::TextMarkup)
+            }
+            Self::Rectangle | Self::Circle | Self::Line | Self::Arrow => Some(WorkGroup::Shape),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditTool {
     Select,
@@ -131,8 +179,36 @@ enum WorkGroup {
     Shape,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PopoverKind {
+    MarkupColor,
+    Stroke,
+    Shape,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ColorRowAction {
+    MarkupColor,
+    StrokeColor,
+    ShapeBorder,
+    ShapeBorderClear,
+    ShapeFill,
+    ShapeFillClear,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SliderKind {
+    MarkupOpacity,
+    StrokeOpacity,
+    StrokeWidth,
+    ShapeWidth,
+}
+
 pub struct WorkToolbarState {
     markup: MarkupTool,
+    selection_tool: MarkupTool,
+    text_tool: MarkupTool,
+    shape_tool: MarkupTool,
     edit: EditTool,
     fillsign: FillSignTool,
     pages: Option<PagesTool>,
@@ -140,21 +216,21 @@ pub struct WorkToolbarState {
     pages_selected: usize,
     tools: Option<ToolsTool>,
     group_menu: Option<WorkGroup>,
-    style_popover: bool,
+    group_menu_anchor: Option<Rect>,
+    popover: Option<PopoverKind>,
+    popover_anchor: Option<Rect>,
+    popover_started: Option<Instant>,
+    last_popover_button_down: Option<Instant>,
     markup_color: (f32, f32, f32),
-    markup_width: f32,
+    markup_opacity: f32,
+    stroke_color: (f32, f32, f32),
+    stroke_opacity: f32,
+    stroke_width: f32,
+    shape_color: (f32, f32, f32),
+    shape_fill: Option<(f32, f32, f32)>,
+    shape_width: f32,
     icons: Option<IconSet>,
 }
-
-const MARKUP_COLORS: [(f32, f32, f32); 6] = [
-    (0.98, 0.82, 0.25),
-    (0.93, 0.26, 0.35),
-    (0.25, 0.78, 0.72),
-    (0.38, 0.55, 0.93),
-    (0.55, 0.85, 0.35),
-    (0.93, 0.55, 0.20),
-];
-const MARKUP_WIDTHS: [f32; 3] = [1.0, 2.0, 4.0];
 
 impl WorkToolbarState {
     pub fn edit_tool(&self) -> EditTool {
@@ -166,11 +242,25 @@ impl WorkToolbarState {
     }
 
     pub fn markup_color(&self) -> (f32, f32, f32) {
-        self.markup_color
+        match self.markup {
+            MarkupTool::Pen | MarkupTool::Highlighter => self.stroke_color,
+            MarkupTool::Rectangle
+            | MarkupTool::Circle
+            | MarkupTool::Line
+            | MarkupTool::Arrow => self.shape_color,
+            _ => self.markup_color,
+        }
     }
 
     pub fn markup_width(&self) -> f32 {
-        self.markup_width
+        match self.markup {
+            MarkupTool::Pen | MarkupTool::Highlighter => self.stroke_width,
+            MarkupTool::Rectangle
+            | MarkupTool::Circle
+            | MarkupTool::Line
+            | MarkupTool::Arrow => self.shape_width,
+            _ => 2.0,
+        }
     }
 
     pub fn fillsign_tool(&self) -> FillSignTool {
@@ -185,45 +275,137 @@ impl WorkToolbarState {
         self.pages_selected = count;
     }
 
-    fn select_markup(&mut self, tool: MarkupTool) -> Option<WorkToolbarAction> {
-        if self.markup == tool && Self::markup_has_style(tool) {
-            self.style_popover = !self.style_popover;
-            return None;
+    fn mark_popover_button_down(&mut self) {
+        self.last_popover_button_down = Some(Instant::now());
+    }
+
+    fn is_toggle_button_down_out(&self) -> bool {
+        self.last_popover_button_down
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(80))
+    }
+
+    fn hide_popover(&mut self) {
+        self.popover = None;
+        self.popover_anchor = None;
+        self.popover_started = None;
+    }
+
+    fn show_popover(&mut self, kind: PopoverKind, anchor: Rect) {
+        self.popover = Some(kind);
+        self.popover_anchor = Some(anchor);
+        self.popover_started = Some(Instant::now());
+    }
+
+    fn popover_reveal(&mut self) -> (f32, bool) {
+        let Some(started) = self.popover_started else {
+            return (1.0, false);
+        };
+        let elapsed = started.elapsed();
+        if elapsed >= POPOVER_ANIM_DURATION {
+            self.popover_started = None;
+            return (1.0, false);
         }
+        let t = elapsed.as_secs_f32() / POPOVER_ANIM_DURATION.as_secs_f32();
+        (1.0 - (1.0 - t).powi(3), true)
+    }
+
+    fn select_markup(&mut self, tool: MarkupTool) -> Option<WorkToolbarAction> {
         self.markup = tool;
-        self.group_menu = None;
-        self.style_popover = false;
-        match tool {
-            MarkupTool::Pen => {
-                self.markup_color = (0.0, 0.0, 0.0);
-                self.markup_width = 2.0;
-            }
-            MarkupTool::Highlighter => {
-                self.markup_color = (1.0, 0.84, 0.0);
-                self.markup_width = 20.0;
-            }
-            MarkupTool::Rectangle
-            | MarkupTool::Circle
-            | MarkupTool::Line
-            | MarkupTool::Arrow => {
-                self.markup_color = (0.9, 0.2, 0.2);
-                self.markup_width = 2.0;
-            }
-            MarkupTool::Highlight | MarkupTool::Strikeout | MarkupTool::Underline
-            | MarkupTool::Squiggly => {
-                self.markup_color = MARKUP_COLORS[0];
-                self.markup_width = 2.0;
-            }
+        match tool.group() {
+            Some(WorkGroup::Selection) => self.selection_tool = tool,
+            Some(WorkGroup::TextMarkup) => self.text_tool = tool,
+            Some(WorkGroup::Shape) => self.shape_tool = tool,
             _ => {}
         }
+        self.hide_popover();
+        self.group_menu = None;
         Some(WorkToolbarAction::Markup(tool))
     }
 
-    fn markup_has_style(tool: MarkupTool) -> bool {
-        !matches!(
-            tool,
-            MarkupTool::Select | MarkupTool::Hand | MarkupTool::Eraser
-        )
+    /// macOS `ToolButtonGroup.mainButtonClicked` → `selectButton` /
+    /// `handleReclick`: first selection shows the property popover; reclicking
+    /// the active tool toggles it.
+    fn main_button_clicked(
+        &mut self,
+        group: WorkGroup,
+        tool: MarkupTool,
+        anchor: Rect,
+    ) -> Option<WorkToolbarAction> {
+        let kind = match group {
+            WorkGroup::TextMarkup => Some(PopoverKind::MarkupColor),
+            WorkGroup::Shape => Some(PopoverKind::Shape),
+            WorkGroup::Selection => None,
+        };
+        let Some(kind) = kind else {
+            return self.select_markup(tool);
+        };
+        let was_open = self.popover == Some(kind);
+        let was_active = self.markup == tool;
+        let action = self.select_markup(tool);
+        let next = if was_active {
+            if was_open { None } else { Some(kind) }
+        } else {
+            Some(kind)
+        };
+        match next {
+            Some(k) => self.show_popover(k, anchor),
+            None => self.hide_popover(),
+        }
+        action
+    }
+
+    fn stroke_button_clicked(
+        &mut self,
+        tool: MarkupTool,
+        anchor: Rect,
+    ) -> Option<WorkToolbarAction> {
+        let was_open = self.popover == Some(PopoverKind::Stroke);
+        let was_active = self.markup == tool;
+        let action = self.select_markup(tool);
+        let next = if was_active {
+            if was_open {
+                None
+            } else {
+                Some(PopoverKind::Stroke)
+            }
+        } else {
+            Some(PopoverKind::Stroke)
+        };
+        match next {
+            Some(k) => self.show_popover(k, anchor),
+            None => self.hide_popover(),
+        }
+        action
+    }
+
+    fn toggle_menu(&mut self, group: WorkGroup, anchor: Rect) {
+        self.hide_popover();
+        self.group_menu = if self.group_menu == Some(group) {
+            None
+        } else {
+            Some(group)
+        };
+        self.group_menu_anchor = Some(anchor);
+    }
+
+    fn apply_color_action(&mut self, action: ColorRowAction, color: Option<(f32, f32, f32)>) {
+        match action {
+            ColorRowAction::MarkupColor => self.markup_color = color.unwrap(),
+            ColorRowAction::StrokeColor => self.stroke_color = color.unwrap(),
+            ColorRowAction::ShapeBorder => self.shape_color = color.unwrap(),
+            ColorRowAction::ShapeBorderClear => self.shape_color = (0.0, 0.0, 0.0),
+            ColorRowAction::ShapeFill => self.shape_fill = color,
+            ColorRowAction::ShapeFillClear => self.shape_fill = None,
+        }
+    }
+
+    fn set_slider_value(&mut self, kind: SliderKind, value: f32) {
+        match kind {
+            SliderKind::MarkupOpacity => self.markup_opacity = value.clamp(0.0, 1.0),
+            SliderKind::StrokeOpacity => self.stroke_opacity = value.clamp(0.0, 1.0),
+            SliderKind::StrokeWidth => self.stroke_width = value.clamp(1.0, 30.0).round(),
+            SliderKind::ShapeWidth => self.shape_width = value.clamp(1.0, 30.0).round(),
+        }
     }
 }
 
@@ -231,6 +413,9 @@ impl Default for WorkToolbarState {
     fn default() -> Self {
         Self {
             markup: MarkupTool::Select,
+            selection_tool: MarkupTool::Select,
+            text_tool: MarkupTool::Highlight,
+            shape_tool: MarkupTool::Rectangle,
             edit: EditTool::Select,
             fillsign: FillSignTool::Selection,
             pages: None,
@@ -238,9 +423,19 @@ impl Default for WorkToolbarState {
             pages_selected: 0,
             tools: None,
             group_menu: None,
-            style_popover: false,
-            markup_color: (0.98, 0.82, 0.25),
-            markup_width: 2.0,
+            group_menu_anchor: None,
+            popover: None,
+            popover_anchor: None,
+            popover_started: None,
+            last_popover_button_down: None,
+            markup_color: MARKUP_POPOVER_COLORS[0],
+            markup_opacity: 1.0,
+            stroke_color: (0.0, 0.0, 0.0),
+            stroke_opacity: 1.0,
+            stroke_width: 3.0,
+            shape_color: (0.9, 0.2, 0.2),
+            shape_fill: None,
+            shape_width: 2.0,
             icons: None,
         }
     }
@@ -258,6 +453,17 @@ impl IconSet {
         }
         Self(textures)
     }
+}
+
+/// Aligns an icon rect to the physical pixel grid so a 1:1 texture draw does
+/// not land on a half-texel offset and blur thin SVG strokes.
+fn snapped_icon_rect(ctx: &Context, center: Pos2, size: f32) -> Rect {
+    let ppp = ctx.pixels_per_point().max(1.0);
+    let min = Pos2::new(
+        ((center.x - size * 0.5) * ppp).round() / ppp,
+        ((center.y - size * 0.5) * ppp).round() / ppp,
+    );
+    Rect::from_min_size(min, Vec2::splat(size))
 }
 
 const BUTTON_WASH: f32 = 30.0;
@@ -278,10 +484,14 @@ fn group_button(
     hover: &str,
     selected: bool,
     menu_open: bool,
-) -> (Response, Response) {
+) -> (Response, Response, Rect) {
     let center_y = ui.max_rect().center().y;
-    let main_rect = Rect::from_min_size(
+    let group_rect = Rect::from_min_size(
         Pos2::new(ui.cursor().min.x, center_y - GROUP_H * 0.5),
+        Vec2::new(GROUP_MAIN_W + GROUP_ARROW_W, GROUP_H),
+    );
+    let main_rect = Rect::from_min_size(
+        group_rect.min,
         Vec2::new(GROUP_MAIN_W, GROUP_H),
     );
     let arrow_rect = Rect::from_min_size(
@@ -310,7 +520,7 @@ fn group_button(
         };
         ui.painter().image(
             texture.id(),
-            Rect::from_center_size(main_rect.center(), Vec2::splat(ICON_SIZE)),
+            snapped_icon_rect(ui.ctx(), main_rect.center(), ICON_SIZE),
             Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
             color,
         );
@@ -325,11 +535,12 @@ fn group_button(
         ui.visuals().text_color(),
         egui::Stroke::NONE,
     ));
-    ui.advance_cursor_after_rect(Rect::from_min_size(
-        main_rect.min,
-        Vec2::new(GROUP_MAIN_W + GROUP_ARROW_W, GROUP_H),
-    ));
-    (main.on_hover_text(hover), arrow.on_hover_text(format!("{hover} options")))
+    ui.advance_cursor_after_rect(group_rect);
+    (
+        main.on_hover_text(hover),
+        arrow.on_hover_text(format!("{hover} options")),
+        group_rect,
+    )
 }
 
 fn icon_button(
@@ -340,6 +551,17 @@ fn icon_button(
     selected: bool,
     enabled: bool,
 ) -> Response {
+    markup_icon_button(ui, icons, name, hover, selected, enabled).0
+}
+
+fn markup_icon_button(
+    ui: &mut Ui,
+    icons: &IconSet,
+    name: &str,
+    hover: &str,
+    selected: bool,
+    enabled: bool,
+) -> (Response, Rect) {
     let button_rect = Rect::from_min_size(
         Pos2::new(ui.cursor().min.x, ui.max_rect().center().y - PILL_HEIGHT * 0.5),
         Vec2::new(PILL_HEIGHT, PILL_HEIGHT),
@@ -365,7 +587,7 @@ fn icon_button(
         };
         ui.painter().image(
             texture.id(),
-            Rect::from_center_size(button_rect.center(), Vec2::splat(ICON_SIZE)),
+            snapped_icon_rect(ui.ctx(), button_rect.center(), ICON_SIZE),
             Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
             icon_color,
         );
@@ -379,7 +601,7 @@ fn icon_button(
         );
     }
     ui.advance_cursor_after_rect(button_rect);
-    response.on_hover_text(hover)
+    (response.on_hover_text(hover), button_rect)
 }
 
 pub fn ui(
@@ -453,10 +675,10 @@ pub fn ui(
     );
     let _ = result;
     if mode == WorkMode::Markup {
-        if let Some(menu_action) = draw_group_menu(ui, &icons, state, rect) {
+        if let Some(menu_action) = draw_group_menu(ui, &icons, state, pill_rect) {
             action = Some(menu_action);
         }
-        draw_style_popover(ui, state, rect, pill_rect);
+        draw_property_popover(ui, state, pill_rect);
     }
     state.icons = Some(icons);
     action
@@ -495,7 +717,7 @@ fn markup_ui(
             .find(|(_, _, tool)| *tool == state.markup)
             .copied()
             .unwrap_or(items[0]);
-        let (main, arrow) = group_button(
+        let (main, arrow, group_rect) = group_button(
             ui,
             icons,
             match group {
@@ -508,16 +730,17 @@ fn markup_ui(
             items.iter().any(|(_, _, tool)| *tool == state.markup),
             state.group_menu == Some(group),
         );
+        if ui.input(|i| i.pointer.primary_pressed())
+            && main.hovered()
+            && group != WorkGroup::Selection
+        {
+            state.mark_popover_button_down();
+        }
         if main.clicked() {
-            action = state.select_markup(current.2);
+            action = state.main_button_clicked(group, current.2, group_rect);
         }
         if arrow.clicked() {
-            state.style_popover = false;
-            state.group_menu = if state.group_menu == Some(group) {
-                None
-            } else {
-                Some(group)
-            };
+            state.toggle_menu(group, group_rect);
         }
     }
     for (name, hover, tool) in [
@@ -527,19 +750,305 @@ fn markup_ui(
         ("eraser", "Eraser", MarkupTool::Eraser),
         ("emoji", "Stickers", MarkupTool::Emoji),
     ] {
-        if icon_button(ui, icons, name, hover, state.markup == tool, true).clicked() {
-            action = state.select_markup(tool);
+        let (response, button_rect) =
+            markup_icon_button(ui, icons, name, hover, state.markup == tool, true);
+        if ui.input(|i| i.pointer.primary_pressed())
+            && response.hovered()
+            && matches!(tool, MarkupTool::Pen | MarkupTool::Highlighter | MarkupTool::Emoji)
+        {
+            state.mark_popover_button_down();
+        }
+        if response.clicked() {
+            if matches!(tool, MarkupTool::Pen | MarkupTool::Highlighter) {
+                action = state.stroke_button_clicked(tool, button_rect);
+            } else if tool == MarkupTool::Emoji {
+                state.hide_popover();
+                state.group_menu = None;
+                action = state.select_markup(tool);
+            } else {
+                action = state.select_markup(tool);
+            }
         }
     }
 
     action
 }
 
+fn with_alpha(color: Color32, reveal: f32) -> Color32 {
+    Color32::from_rgba_unmultiplied(
+        color.r(),
+        color.g(),
+        color.b(),
+        ((color.a() as f32) * reveal.clamp(0.0, 1.0)).round() as u8,
+    )
+}
+
+fn rgb_color(color: (f32, f32, f32)) -> Color32 {
+    Color32::from_rgb(
+        (color.0 * 255.0).round() as u8,
+        (color.1 * 255.0).round() as u8,
+        (color.2 * 255.0).round() as u8,
+    )
+}
+
+fn near_color(a: (f32, f32, f32), b: (f32, f32, f32)) -> bool {
+    (a.0 - b.0).abs() < 0.05 && (a.1 - b.1).abs() < 0.05 && (a.2 - b.2).abs() < 0.08
+}
+
+fn paint_soft_shadow(ui: &mut Ui, rect: Rect, radius: f32, reveal: f32) {
+    for (offset, blur, alpha) in [(6.0, 12.0, 7), (3.0, 8.0, 11), (1.0, 4.0, 14)] {
+        let shadow = rect
+            .expand(blur * 0.5)
+            .translate(Vec2::new(0.0, offset * 0.35));
+        ui.painter().rect_filled(
+            shadow,
+            radius + blur * 0.5,
+            with_alpha(Color32::from_black_alpha(alpha), reveal),
+        );
+    }
+}
+
+fn paint_popover_arrow(ui: &mut Ui, center_x: f32, top: f32, dark: bool, reveal: f32) {
+    let color = if dark {
+        Color32::from_rgb(0x3A, 0x3A, 0x3C)
+    } else {
+        Color32::from_rgb(0xFA, 0xFA, 0xFA)
+    };
+    ui.painter().add(Shape::convex_polygon(
+        vec![
+            Pos2::new(center_x - 9.0, top + 6.0),
+            Pos2::new(center_x, top),
+            Pos2::new(center_x + 9.0, top + 6.0),
+        ],
+        with_alpha(color, reveal),
+        Stroke::NONE,
+    ));
+}
+
+#[derive(Clone, Copy)]
+struct PopoverStyle {
+    dark: bool,
+    reveal: f32,
+}
+
+type ColorPick = (ColorRowAction, Option<(f32, f32, f32)>);
+
+fn paint_title_row(
+    ui: &mut Ui,
+    x: f32,
+    y: f32,
+    width: f32,
+    title: &str,
+    value: Option<String>,
+    style: PopoverStyle,
+) {
+    let dark = style.dark;
+    let reveal = style.reveal;
+    let label = if dark {
+        Color32::from_rgb(0x99, 0x99, 0x99)
+    } else {
+        Color32::from_rgb(0x6E, 0x6E, 0x73)
+    };
+    let value_color = if dark { Color32::WHITE } else { Color32::BLACK };
+    let row = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, POPOVER_TITLE_H));
+    ui.painter().text(
+        row.left_center(),
+        egui::Align2::LEFT_CENTER,
+        title,
+        egui::FontId::proportional(12.0),
+        with_alpha(label, reveal),
+    );
+    if let Some(value) = value {
+        ui.painter().text(
+            row.right_center(),
+            egui::Align2::RIGHT_CENTER,
+            value,
+            egui::FontId::proportional(13.0),
+            with_alpha(value_color, reveal),
+        );
+    }
+}
+
+/// macOS NSSlider equivalent: 6pt round track, pink fill, white knob.
+fn paint_slider(ui: &mut Ui, id: egui::Id, rect: Rect, fraction: f32, reveal: f32) -> Option<f32> {
+    let knob_r = 6.0;
+    let track_left = rect.min.x + knob_r;
+    let track_right = rect.max.x - knob_r;
+    let track_y = rect.center().y;
+    let knob_x = track_left + (track_right - track_left).max(1.0) * fraction.clamp(0.0, 1.0);
+    ui.painter().line_segment(
+        [
+            Pos2::new(track_left, track_y),
+            Pos2::new(track_right, track_y),
+        ],
+        Stroke::new(6.0, with_alpha(Color32::from_black_alpha(64), reveal)),
+    );
+    if knob_x > track_left + 0.5 {
+        ui.painter().line_segment(
+            [Pos2::new(track_left, track_y), Pos2::new(knob_x, track_y)],
+            Stroke::new(6.0, with_alpha(ACCENT_PINK, reveal)),
+        );
+    }
+    ui.painter().circle_filled(
+        Pos2::new(knob_x, track_y),
+        9.0,
+        with_alpha(Color32::from_black_alpha(38), reveal),
+    );
+    ui.painter().circle_filled(
+        Pos2::new(knob_x, track_y),
+        8.0,
+        with_alpha(Color32::WHITE, reveal),
+    );
+
+    let response = ui.interact(rect, id, egui::Sense::click_and_drag());
+    if response.clicked() || response.dragged() {
+        let pointer = ui.input(|i| i.pointer.latest_pos())?;
+        return Some(
+            ((pointer.x - track_left) / (track_right - track_left).max(1.0)).clamp(0.0, 1.0),
+        );
+    }
+    None
+}
+
+fn paint_rainbow_swatch(ui: &mut Ui, center: Pos2, reveal: f32) {
+    const COLORS: [Color32; 6] = [
+        Color32::from_rgb(0xFA, 0xF2, 0x4A),
+        Color32::from_rgb(0xFF, 0x8A, 0x2E),
+        Color32::from_rgb(0xFF, 0x3B, 0x91),
+        Color32::from_rgb(0x70, 0x78, 0xFF),
+        Color32::from_rgb(0x4A, 0xC9, 0xFF),
+        Color32::from_rgb(0xB0, 0xFF, 0x99),
+    ];
+    let r = POPOVER_SWATCH_SIZE * 0.5 - 1.0;
+    let seg = std::f32::consts::TAU / COLORS.len() as f32;
+    for (index, color) in COLORS.iter().enumerate() {
+        let start = index as f32 * seg;
+        let end = start + seg + 0.06;
+        let mut points = vec![center];
+        let mut angle = start;
+        while angle < end {
+            points.push(Pos2::new(
+                center.x + r * angle.cos(),
+                center.y + r * angle.sin(),
+            ));
+            angle += seg / 5.0;
+        }
+        ui.painter().add(Shape::convex_polygon(
+            points,
+            with_alpha(*color, reveal),
+            Stroke::NONE,
+        ));
+    }
+    ui.painter().line_segment(
+        [
+            Pos2::new(center.x - 3.5, center.y - 1.0),
+            Pos2::new(center.x, center.y + 2.5),
+        ],
+        Stroke::new(1.5, with_alpha(Color32::from_white_alpha(204), reveal)),
+    );
+    ui.painter().line_segment(
+        [
+            Pos2::new(center.x, center.y + 2.5),
+            Pos2::new(center.x + 3.5, center.y - 1.0),
+        ],
+        Stroke::new(1.5, with_alpha(Color32::from_white_alpha(204), reveal)),
+    );
+}
+
+fn paint_color_row(
+    ui: &mut Ui,
+    prefix: &str,
+    row: Rect,
+    colors: &[(f32, f32, f32)],
+    selected: Option<(f32, f32, f32)>,
+    show_clear: bool,
+    style: PopoverStyle,
+) -> Option<ColorPick> {
+    let reveal = style.reveal;
+    let x = row.min.x;
+    let y = row.min.y;
+    let width = row.width();
+    let cells = colors.len() + usize::from(show_clear) + 1;
+    let cell_w = (width + 16.0) / cells as f32;
+    let row_left = x - 8.0;
+    let center_y = y + POPOVER_SWATCH_ROW_H * 0.5;
+    for index in 0..cells {
+        let cell_x = row_left + index as f32 * cell_w;
+        let center = Pos2::new(cell_x + cell_w * 0.5, center_y);
+        if show_clear && index == 0 {
+            let rect = Rect::from_center_size(center, Vec2::splat(POPOVER_SWATCH_SIZE));
+            let response = ui.interact(
+                rect,
+                ui.make_persistent_id((prefix, "clear")),
+                egui::Sense::click(),
+            );
+            ui.painter().circle_filled(
+                center,
+                POPOVER_SWATCH_SIZE * 0.5,
+                with_alpha(Color32::WHITE, reveal),
+            );
+            ui.painter().circle_stroke(
+                center,
+                POPOVER_SWATCH_SIZE * 0.5,
+                Stroke::new(1.0, with_alpha(Color32::from_black_alpha(51), reveal)),
+            );
+            if response.clicked() {
+                return Some((
+                    if prefix == "shape-fill" {
+                        ColorRowAction::ShapeFillClear
+                    } else {
+                        ColorRowAction::ShapeBorderClear
+                    },
+                    None,
+                ));
+            }
+            continue;
+        }
+        let color_index = index - usize::from(show_clear);
+        if color_index < colors.len() {
+            let color = colors[color_index];
+            let is_selected = selected.is_some_and(|c| near_color(c, color));
+            let rect = Rect::from_center_size(center, Vec2::splat(POPOVER_SWATCH_SIZE + 6.0));
+            let response = ui.interact(
+                rect,
+                ui.make_persistent_id((prefix, color_index)),
+                egui::Sense::click(),
+            );
+            if is_selected {
+                ui.painter().circle_filled(
+                    center,
+                    POPOVER_SWATCH_SIZE * 0.5 + 3.0,
+                    with_alpha(Color32::from_rgba_unmultiplied(170, 170, 170, 128), reveal),
+                );
+            }
+            ui.painter().circle_filled(
+                center,
+                POPOVER_SWATCH_SIZE * 0.5,
+                with_alpha(rgb_color(color), reveal),
+            );
+            if response.clicked() {
+                return Some((
+                    match prefix {
+                        "markup-pop" => ColorRowAction::MarkupColor,
+                        "stroke-pop" => ColorRowAction::StrokeColor,
+                        "shape-border" => ColorRowAction::ShapeBorder,
+                        _ => ColorRowAction::ShapeFill,
+                    },
+                    Some(color),
+                ));
+            }
+        } else {
+            paint_rainbow_swatch(ui, center, reveal);
+        }
+    }
+    None
+}
+
 fn draw_group_menu(
     ui: &mut Ui,
     icons: &IconSet,
     state: &mut WorkToolbarState,
-    toolbar_rect: Rect,
+    pill_rect: Rect,
 ) -> Option<WorkToolbarAction> {
     let group = state.group_menu?;
     let selection: &[(&str, &str, MarkupTool)] = &[
@@ -563,18 +1072,42 @@ fn draw_group_menu(
         WorkGroup::TextMarkup => text,
         WorkGroup::Shape => shape,
     };
+    let anchor = state.group_menu_anchor.unwrap_or(pill_rect);
     let menu = Rect::from_min_size(
-        Pos2::new(toolbar_rect.center().x - 80.0, toolbar_rect.max.y + 2.0),
+        Pos2::new(anchor.min.x, pill_rect.max.y + 2.0),
         Vec2::new(160.0, items.len() as f32 * 26.0 + 8.0),
     );
+    let pointer = ui.input(|i| i.pointer.latest_pos());
+    if ui.input(|i| i.pointer.primary_pressed())
+        && pointer.is_some_and(|pos| !menu.contains(pos) && !anchor.contains(pos))
+        && !state.is_toggle_button_down_out()
+    {
+        state.group_menu = None;
+        return None;
+    }
+    let dark = ui.visuals().dark_mode;
+    paint_soft_shadow(ui, menu, 6.0, 1.0);
     ui.painter().rect_filled(
         menu,
         6.0,
-        if ui.visuals().dark_mode {
+        if dark {
             Color32::from_rgb(0x2C, 0x2C, 0x2E)
         } else {
             Color32::WHITE
         },
+    );
+    ui.painter().rect_stroke(
+        menu,
+        6.0,
+        Stroke::new(
+            1.0,
+            if dark {
+                Color32::from_rgb(0x3B, 0x3B, 0x3D)
+            } else {
+                Color32::from_rgb(0xD6, 0xD6, 0xD8)
+            },
+        ),
+        egui::StrokeKind::Inside,
     );
     let mut action = None;
     for (index, (name, hover, tool)) in items.iter().enumerate() {
@@ -588,21 +1121,19 @@ fn draw_group_menu(
             egui::Sense::click(),
         );
         if response.hovered() {
-            ui.painter().rect_filled(item, 4.0, hover_bg());
+            ui.painter()
+                .rect_filled(item, 4.0, Color32::from_black_alpha(15));
         }
         if let Some(texture) = icons.0.get(*name) {
             ui.painter().image(
                 texture.id(),
-                Rect::from_center_size(
+                snapped_icon_rect(
+                    ui.ctx(),
                     Pos2::new(item.min.x + 16.0, item.center().y),
-                    Vec2::splat(16.0),
+                    16.0,
                 ),
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                if ui.visuals().dark_mode {
-                    Color32::WHITE
-                } else {
-                    Color32::BLACK
-                },
+                if dark { Color32::WHITE } else { Color32::BLACK },
             );
         }
         ui.painter().text(
@@ -612,6 +1143,15 @@ fn draw_group_menu(
             egui::FontId::proportional(12.0),
             ui.visuals().text_color(),
         );
+        if state.markup == *tool {
+            ui.painter().text(
+                Pos2::new(item.max.x - 8.0, item.center().y),
+                egui::Align2::RIGHT_CENTER,
+                "✓",
+                egui::FontId::proportional(12.0),
+                ui.visuals().text_color(),
+            );
+        }
         if response.clicked() {
             action = state.select_markup(*tool);
         }
@@ -619,96 +1159,229 @@ fn draw_group_menu(
     action
 }
 
-fn draw_style_popover(
-    ui: &mut Ui,
-    state: &mut WorkToolbarState,
-    rect: Rect,
-    pill_rect: Rect,
-) {
-    if !state.style_popover {
+fn draw_property_popover(ui: &mut Ui, state: &mut WorkToolbarState, pill_rect: Rect) {
+    let Some(kind) = state.popover else {
         return;
+    };
+    let (reveal, animating) = state.popover_reveal();
+    if animating {
+        ui.ctx().request_repaint();
     }
+    let height = match kind {
+        PopoverKind::MarkupColor => 158.0,
+        PopoverKind::Stroke => 280.0,
+        PopoverKind::Shape => 236.0,
+    };
+    let anchor = state.popover_anchor.unwrap_or(pill_rect);
     let popover = Rect::from_min_size(
-        Pos2::new(rect.center().x - 110.0, pill_rect.max.y + 4.0),
-        Vec2::new(220.0, 78.0),
+        Pos2::new(
+            anchor.min.x + (GROUP_MAIN_W - POPOVER_WIDTH) * 0.5,
+            pill_rect.max.y + 4.0 + (1.0 - reveal) * -6.0,
+        ),
+        Vec2::new(POPOVER_WIDTH, height),
     );
-    let pointer = ui.input(|input| input.pointer.latest_pos());
-    if ui.input(|input| input.pointer.primary_clicked())
+    let pointer = ui.input(|i| i.pointer.latest_pos());
+    if ui.input(|i| i.pointer.primary_pressed())
         && pointer.is_some_and(|pos| !popover.contains(pos) && !pill_rect.contains(pos))
+        && !state.is_toggle_button_down_out()
     {
-        state.style_popover = false;
+        state.hide_popover();
         return;
     }
-    ui.painter().rect_filled(
-        popover,
-        8.0,
-        if ui.visuals().dark_mode {
-            Color32::from_rgb(0x2C, 0x2C, 0x2E)
-        } else {
-            Color32::WHITE
-        },
-    );
+    let dark = ui.visuals().dark_mode;
+    let style = PopoverStyle { dark, reveal };
+    let separator = if dark {
+        Color32::from_white_alpha(51)
+    } else {
+        Color32::from_black_alpha(51)
+    };
+    let bg = if dark {
+        Color32::from_rgba_unmultiplied(46, 46, 46, 209)
+    } else {
+        Color32::from_white_alpha(219)
+    };
+    paint_soft_shadow(ui, popover, 12.0, reveal);
+    paint_popover_arrow(ui, popover.center().x, popover.min.y - 6.0, dark, reveal);
+    ui.painter()
+        .rect_filled(popover, 12.0, with_alpha(bg, reveal));
     ui.painter().rect_stroke(
         popover,
-        8.0,
-        egui::Stroke::new(1.0, Color32::from_black_alpha(30)),
+        12.0,
+        Stroke::new(1.0, with_alpha(separator, reveal)),
         egui::StrokeKind::Inside,
     );
-    for (index, color) in MARKUP_COLORS.iter().enumerate() {
-        let swatch = Rect::from_center_size(
-            Pos2::new(popover.min.x + 22.0 + index as f32 * 35.0, popover.min.y + 24.0),
-            Vec2::splat(22.0),
-        );
-        let rgb = Color32::from_rgb(
-            (color.0 * 255.0) as u8,
-            (color.1 * 255.0) as u8,
-            (color.2 * 255.0) as u8,
-        );
-        let response = ui.interact(
-            swatch,
-            ui.make_persistent_id(("markup-color", index)),
-            egui::Sense::click(),
-        );
-        ui.painter().circle_filled(swatch.center(), 10.0, rgb);
-        if *color == state.markup_color {
-            ui.painter().circle_stroke(
-                swatch.center(),
-                12.0,
-                egui::Stroke::new(2.0, ui.visuals().text_color()),
+
+    let x = popover.min.x + POPOVER_INSET;
+    let content_w = POPOVER_WIDTH - 2.0 * POPOVER_INSET;
+    let mut y = popover.min.y + 12.0;
+
+    match kind {
+        PopoverKind::MarkupColor => {
+            paint_title_row(
+                ui,
+                x,
+                y,
+                content_w,
+                "Opacity",
+                Some(format!(
+                    "{}%",
+                    (state.markup_opacity * 100.0).round() as i32
+                )),
+                style,
             );
+            y += POPOVER_TITLE_H + TITLE_CONTENT_GAP;
+            let slider =
+                Rect::from_min_size(Pos2::new(x, y), Vec2::new(content_w, POPOVER_SLIDER_H));
+            if let Some(v) = paint_slider(
+                ui,
+                ui.make_persistent_id("popover-markup-opacity"),
+                slider,
+                state.markup_opacity,
+                reveal,
+            ) {
+                state.set_slider_value(SliderKind::MarkupOpacity, v);
+            }
+            y += POPOVER_SLIDER_H + SECTION_GAP;
+            paint_title_row(ui, x, y, content_w, "Color", None, style);
+            y += POPOVER_TITLE_H + TITLE_CONTENT_GAP;
+            if let Some((action, color)) = paint_color_row(
+                ui,
+                "markup-pop",
+                Rect::from_min_size(Pos2::new(x, y), Vec2::new(content_w, POPOVER_SWATCH_ROW_H)),
+                &MARKUP_POPOVER_COLORS,
+                Some(state.markup_color),
+                false,
+                style,
+            ) {
+                state.apply_color_action(action, color);
+            }
         }
-        if response.clicked() {
-            state.markup_color = *color;
+        PopoverKind::Stroke => {
+            let wave = Rect::from_min_size(Pos2::new(x, y), Vec2::new(content_w, 50.0));
+            let mut points = Vec::new();
+            let mut px = wave.min.x + 16.0;
+            while px <= wave.max.x - 16.0 {
+                let py = wave.center().y
+                    + 4.0 * ((px - wave.min.x - 16.0) / 16.0 * std::f32::consts::PI).sin();
+                points.push(Pos2::new(px, py));
+                px += 2.0;
+            }
+            ui.painter().add(Shape::line(
+                points,
+                Stroke::new(3.0, with_alpha(rgb_color(state.stroke_color), reveal)),
+            ));
+            y += 50.0 + SECTION_GAP;
+            paint_title_row(
+                ui,
+                x,
+                y,
+                content_w,
+                "Line Width",
+                Some(format!("{} pt", state.stroke_width.round() as i32)),
+                style,
+            );
+            y += POPOVER_TITLE_H + TITLE_CONTENT_GAP;
+            let slider =
+                Rect::from_min_size(Pos2::new(x, y), Vec2::new(content_w, POPOVER_SLIDER_H));
+            if let Some(v) = paint_slider(
+                ui,
+                ui.make_persistent_id("popover-stroke-width"),
+                slider,
+                (state.stroke_width - 1.0) / 29.0,
+                reveal,
+            ) {
+                state.set_slider_value(SliderKind::StrokeWidth, 1.0 + v * 29.0);
+            }
+            y += POPOVER_SLIDER_H + SECTION_GAP;
+            paint_title_row(
+                ui,
+                x,
+                y,
+                content_w,
+                "Opacity",
+                Some(format!(
+                    "{}%",
+                    (state.stroke_opacity * 100.0).round() as i32
+                )),
+                style,
+            );
+            y += POPOVER_TITLE_H + TITLE_CONTENT_GAP;
+            let slider =
+                Rect::from_min_size(Pos2::new(x, y), Vec2::new(content_w, POPOVER_SLIDER_H));
+            if let Some(v) = paint_slider(
+                ui,
+                ui.make_persistent_id("popover-stroke-opacity"),
+                slider,
+                state.stroke_opacity,
+                reveal,
+            ) {
+                state.set_slider_value(SliderKind::StrokeOpacity, v);
+            }
+            y += POPOVER_SLIDER_H + SECTION_GAP;
+            paint_title_row(ui, x, y, content_w, "Color", None, style);
+            y += POPOVER_TITLE_H + TITLE_CONTENT_GAP;
+            if let Some((action, color)) = paint_color_row(
+                ui,
+                "stroke-pop",
+                Rect::from_min_size(Pos2::new(x, y), Vec2::new(content_w, POPOVER_SWATCH_ROW_H)),
+                &MARKUP_POPOVER_COLORS,
+                Some(state.stroke_color),
+                false,
+                style,
+            ) {
+                state.apply_color_action(action, color);
+            }
         }
-    }
-    for (index, width) in MARKUP_WIDTHS.iter().enumerate() {
-        let item = Rect::from_min_size(
-            Pos2::new(popover.min.x + 12.0 + index as f32 * 66.0, popover.min.y + 42.0),
-            Vec2::new(60.0, 28.0),
-        );
-        let response = ui.interact(
-            item,
-            ui.make_persistent_id(("markup-width", index)),
-            egui::Sense::click(),
-        );
-        if response.hovered() || *width == state.markup_width {
-            ui.painter().rect_filled(item, 5.0, hover_bg());
-        }
-        let line_color = Color32::from_rgb(
-            (state.markup_color.0 * 255.0) as u8,
-            (state.markup_color.1 * 255.0) as u8,
-            (state.markup_color.2 * 255.0) as u8,
-        );
-        let y = item.center().y;
-        ui.painter().line_segment(
-            [
-                Pos2::new(item.min.x + 10.0, y),
-                Pos2::new(item.max.x - 10.0, y),
-            ],
-            egui::Stroke::new((*width * 1.5).max(1.0), line_color),
-        );
-        if response.clicked() {
-            state.markup_width = *width;
+        PopoverKind::Shape => {
+            paint_title_row(ui, x, y, content_w, "Border Color", None, style);
+            y += POPOVER_TITLE_H + TITLE_CONTENT_GAP;
+            if let Some((action, color)) = paint_color_row(
+                ui,
+                "shape-border",
+                Rect::from_min_size(Pos2::new(x, y), Vec2::new(content_w, POPOVER_SWATCH_ROW_H)),
+                &SHAPE_STROKE_COLORS,
+                Some(state.shape_color),
+                true,
+                style,
+            ) {
+                state.apply_color_action(action, color);
+            }
+            y += POPOVER_SWATCH_ROW_H + SECTION_GAP;
+            paint_title_row(ui, x, y, content_w, "Fill Color", None, style);
+            y += POPOVER_TITLE_H + TITLE_CONTENT_GAP;
+            if let Some((action, color)) = paint_color_row(
+                ui,
+                "shape-fill",
+                Rect::from_min_size(Pos2::new(x, y), Vec2::new(content_w, POPOVER_SWATCH_ROW_H)),
+                &SHAPE_FILL_COLORS,
+                state.shape_fill,
+                true,
+                style,
+            ) {
+                state.apply_color_action(action, color);
+            }
+            y += POPOVER_SWATCH_ROW_H + SECTION_GAP;
+            paint_title_row(
+                ui,
+                x,
+                y,
+                content_w,
+                "Line Width",
+                Some(format!("{} pt", state.shape_width.round() as i32)),
+                style,
+            );
+            y += POPOVER_TITLE_H + TITLE_CONTENT_GAP;
+            let slider =
+                Rect::from_min_size(Pos2::new(x, y), Vec2::new(content_w, POPOVER_SLIDER_H));
+            if let Some(v) = paint_slider(
+                ui,
+                ui.make_persistent_id("popover-shape-width"),
+                slider,
+                (state.shape_width - 1.0) / 29.0,
+                reveal,
+            ) {
+                state.set_slider_value(SliderKind::ShapeWidth, 1.0 + v * 29.0);
+            }
         }
     }
 }
@@ -838,9 +1511,13 @@ fn pages_toolbar_ui(
             ui.painter().rect_filled(wash_rect, 6.0, hover_bg);
         }
         if let Some(texture) = icons.0.get(name) {
-            let icon_rect = Rect::from_min_size(
-                Pos2::new(button_rect.min.x + 10.0, button_rect.center().y - ICON * 0.5),
-                Vec2::splat(ICON),
+            let icon_rect = snapped_icon_rect(
+                ui.ctx(),
+                Pos2::new(
+                    button_rect.min.x + 10.0 + ICON * 0.5,
+                    button_rect.center().y,
+                ),
+                ICON,
             );
             ui.painter().image(
                 texture.id(),
@@ -909,4 +1586,53 @@ fn tools_ui(ui: &mut Ui, icons: &IconSet, state: &mut WorkToolbarState) -> Optio
         }
     });
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapped_icon_rect_aligns_to_physical_pixels() {
+        let ctx = Context::default();
+        ctx.set_pixels_per_point(2.0);
+        let rect = snapped_icon_rect(&ctx, Pos2::new(100.37, 31.24), ICON_SIZE);
+        assert!((rect.min.x * 2.0 - (rect.min.x * 2.0).round()).abs() < 1e-4);
+        assert!((rect.min.y * 2.0 - (rect.min.y * 2.0).round()).abs() < 1e-4);
+        assert!((rect.width() - ICON_SIZE).abs() < 1e-4);
+    }
+
+    #[test]
+    fn markup_property_popover_follows_gpui_trigger_rules() {
+        let anchor = Rect::from_min_size(Pos2::ZERO, Vec2::new(34.0, 44.0));
+        let mut state = WorkToolbarState::default();
+        // First selection of a text-markup tool opens the colour popover.
+        state.main_button_clicked(WorkGroup::TextMarkup, MarkupTool::Highlight, anchor);
+        assert_eq!(state.popover, Some(PopoverKind::MarkupColor));
+        assert_eq!(state.markup_tool(), MarkupTool::Highlight);
+        // Reclick on the active tool toggles it off.
+        state.main_button_clicked(WorkGroup::TextMarkup, MarkupTool::Highlight, anchor);
+        assert_eq!(state.popover, None);
+        // Reclick again reopens it.
+        state.main_button_clicked(WorkGroup::TextMarkup, MarkupTool::Highlight, anchor);
+        assert_eq!(state.popover, Some(PopoverKind::MarkupColor));
+        // Opening a group menu hides the property popover.
+        state.toggle_menu(WorkGroup::TextMarkup, anchor);
+        assert_eq!(state.popover, None);
+        assert_eq!(state.group_menu, Some(WorkGroup::TextMarkup));
+    }
+
+    #[test]
+    fn stroke_popover_follows_gpui_trigger_rules() {
+        let anchor = Rect::from_min_size(Pos2::ZERO, Vec2::new(42.0, 42.0));
+        let mut state = WorkToolbarState::default();
+        state.stroke_button_clicked(MarkupTool::Pen, anchor);
+        assert_eq!(state.popover, Some(PopoverKind::Stroke));
+        // Switching to the shape group shows the shape popover instead.
+        state.main_button_clicked(WorkGroup::Shape, MarkupTool::Rectangle, anchor);
+        assert_eq!(state.popover, Some(PopoverKind::Shape));
+        assert_eq!(state.markup_color(), (0.9, 0.2, 0.2));
+        state.apply_color_action(ColorRowAction::ShapeBorder, Some((0.1, 0.2, 0.3)));
+        assert_eq!(state.markup_color(), (0.1, 0.2, 0.3));
+    }
 }

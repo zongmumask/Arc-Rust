@@ -308,15 +308,105 @@ impl<'page> Annotation<'page> {
         })
     }
 
-    pub fn render_appearance(&self, page: &crate::Page<'_>, scale: f32) -> Result<crate::Raster> {
+    /// Blend mode from the normal appearance stream's ExtGState (`/BM`), used
+    /// to mirror macOS `AnnotationLayer.usesMultiplyBlend`.
+    pub fn appearance_blend_mode(&self) -> String {
+        let len = serial::with_pdfium(|| unsafe {
+            ext::FPDFAnnot_GetAppearanceBlendMode(
+                self.handle.as_ptr() as ext::FPDF_ANNOTATION,
+                ext::FPDF_ANNOT_APPEARANCEMODE_NORMAL as std::os::raw::c_int,
+                std::ptr::null_mut(),
+                0,
+            )
+        });
+        if len <= 1 || len > 64 {
+            return String::new();
+        }
+        let mut buffer = vec![0u8; len as usize];
+        let written = serial::with_pdfium(|| unsafe {
+            ext::FPDFAnnot_GetAppearanceBlendMode(
+                self.handle.as_ptr() as ext::FPDF_ANNOTATION,
+                ext::FPDF_ANNOT_APPEARANCEMODE_NORMAL as std::os::raw::c_int,
+                buffer.as_mut_ptr() as *mut std::os::raw::c_void,
+                len,
+            )
+        });
+        if written == 0 {
+            return String::new();
+        }
+        buffer.truncate((written as usize).saturating_sub(1));
+        String::from_utf8_lossy(&buffer).into_owned()
+    }
+
+    /// Renders the annotation's normal appearance to a bitmap, strictly
+    /// following macOS `AnnotationRenderer.render` (widget uses
+    /// `FPDF_Widget_RenderToBitmap` via `FormHandler`).
+    pub fn render_appearance(
+        &self,
+        page: &crate::Page<'_>,
+        form: Option<&crate::FormHandler<'_>>,
+        scale: f32,
+    ) -> Result<crate::AnnotationAppearance> {
         if !scale.is_finite() || scale <= 0.0 {
             return Err(EngineError::new("annotation render scale must be positive"));
         }
-        let width = (self.rect.size.width * scale).ceil() as usize;
-        let height = (self.rect.size.height * scale).ceil() as usize;
-        if width == 0 || height == 0 {
-            return Err(EngineError::new("empty annotation render target"));
+        if self.subtype == AnnotationSubtype::Widget {
+            let Some(form) = form else {
+                return Err(EngineError::new("no form handler for widget annotation"));
+            };
+            return form.render_widget_appearance(page, self, scale);
         }
+
+        let annot_rect = ext::FS_RECTF {
+            left: self.rect.origin.x,
+            bottom: self.rect.origin.y,
+            right: self.rect.origin.x + self.rect.size.width,
+            top: self.rect.origin.y + self.rect.size.height,
+        };
+        let mut ap_bbox = ext::FS_RECTF {
+            left: 0.0,
+            top: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+        };
+        let has_ap_bbox = serial::with_pdfium(|| unsafe {
+            ext::FPDFAnnot_GetAppearanceBBox(
+                self.handle.as_ptr() as ext::FPDF_ANNOTATION,
+                ext::FPDF_ANNOT_APPEARANCEMODE_NORMAL as std::os::raw::c_int,
+                &mut ap_bbox,
+            )
+        }) != 0;
+        let ap_w = ap_bbox.right - ap_bbox.left;
+        let ap_h = ap_bbox.top - ap_bbox.bottom;
+        let rect_w = annot_rect.right - annot_rect.left;
+        let rect_h = annot_rect.top - annot_rect.bottom;
+        let ap_bbox_is_local = has_ap_bbox
+            && ap_bbox.left.abs() < 0.01
+            && ap_bbox.bottom.abs() < 0.01
+            && (ap_w - rect_w).abs() < 0.01
+            && (ap_h - rect_h).abs() < 0.01;
+
+        if has_ap_bbox {
+            const PAD: f32 = 1.5;
+            ap_bbox.left -= PAD;
+            ap_bbox.bottom -= PAD;
+            ap_bbox.right += PAD;
+            ap_bbox.top += PAD;
+        }
+        let bitmap_rect = if has_ap_bbox { ap_bbox } else { annot_rect };
+        let bitmap_w_f = bitmap_rect.right - bitmap_rect.left;
+        let bitmap_h_f = bitmap_rect.top - bitmap_rect.bottom;
+        if bitmap_w_f <= 0.0 || bitmap_h_f <= 0.0 {
+            return Err(EngineError::new("empty annotation appearance bbox"));
+        }
+        let width = (bitmap_w_f * scale).ceil() as usize;
+        let height = (bitmap_h_f * scale).ceil() as usize;
+        if width == 0 || height == 0 || width > 8192 || height > 8192 {
+            return Err(EngineError::new("invalid annotation bitmap size"));
+        }
+        let actual_scale_x = width as f32 / bitmap_w_f;
+        let actual_scale_y = height as f32 / bitmap_h_f;
+
         let mut pixels = vec![0u8; width * height * 4];
         let stride = (width * 4) as std::os::raw::c_int;
         let bitmap = serial::with_pdfium(|| unsafe {
@@ -344,37 +434,61 @@ impl<'page> Annotation<'page> {
                 0,
             );
         });
-        // `FPDFAnnot_RenderToBitmap` composes this matrix onto the page's
-        // display matrix (top-left origin), so the vertical translation must
-        // use the distance from the page top to the annotation's top edge —
-        // not the PDF bottom coordinate. Mirrors Swift AnnotationRenderer's
-        // local-BBox branch (`pageCoordY = pageHeight - annotRect.top`).
+
+        let crop_offset = page.crop_box_offset();
         let page_height = page.size()?.height;
-        let annot_top = self.rect.origin.y + self.rect.size.height;
-        let matrix = sys::FS_MATRIX {
-            a: scale,
-            b: 0.0,
-            c: 0.0,
-            d: scale,
-            e: -self.rect.origin.x * scale,
-            f: -(page_height - annot_top) * scale,
+        let matrix = if has_ap_bbox && !ap_bbox_is_local {
+            let render_y = page_height - bitmap_rect.bottom - bitmap_h_f;
+            ext::FS_MATRIX {
+                a: actual_scale_x,
+                b: 0.0,
+                c: 0.0,
+                d: actual_scale_y,
+                e: -(bitmap_rect.left - crop_offset.0) * actual_scale_x,
+                f: -(render_y + crop_offset.1) * actual_scale_y,
+            }
+        } else {
+            let page_coord_y = page_height - annot_rect.bottom - rect_h;
+            ext::FS_MATRIX {
+                a: actual_scale_x,
+                b: 0.0,
+                c: 0.0,
+                d: actual_scale_y,
+                e: -(annot_rect.left - crop_offset.0 + bitmap_rect.left) * actual_scale_x,
+                f: -(page_coord_y + crop_offset.1 + bitmap_rect.bottom) * actual_scale_y,
+            }
         };
         let ok = serial::with_pdfium(|| unsafe {
             ext::FPDFAnnot_RenderToBitmap(
                 bitmap as ext::FPDF_BITMAP,
                 page.handle.as_ptr() as ext::FPDF_PAGE,
                 self.handle.as_ptr() as ext::FPDF_ANNOTATION,
-                &matrix as *const sys::FS_MATRIX as *const ext::FS_MATRIX,
+                &matrix,
             )
         });
         if ok == 0 {
             return Err(EngineError::new("FPDFAnnot_RenderToBitmap failed"));
         }
-        Ok(crate::Raster {
-            width,
-            height,
-            stride,
-            pixels,
+
+        let content_offset = if has_ap_bbox && ap_bbox_is_local {
+            (bitmap_rect.left, bitmap_rect.bottom)
+        } else if has_ap_bbox {
+            (
+                bitmap_rect.left - annot_rect.left,
+                bitmap_rect.bottom - annot_rect.bottom,
+            )
+        } else {
+            (0.0, 0.0)
+        };
+        Ok(crate::AnnotationAppearance {
+            raster: crate::Raster {
+                width,
+                height,
+                stride,
+                pixels,
+            },
+            content_offset,
+            image_size: (bitmap_w_f, bitmap_h_f),
         })
     }
 
@@ -701,9 +815,10 @@ mod tests {
             .set_string_value("Contents", "P3 annotation layer")
             .expect("set annotation contents");
 
-        let raster = annot
-            .render_appearance(&page, 2.0)
+        let appearance = annot
+            .render_appearance(&page, None, 2.0)
             .expect("render annotation appearance");
+        let raster = appearance.raster;
         assert!(raster.width > 0 && raster.height > 0);
         assert_eq!(raster.pixels.len(), raster.width * raster.height * 4);
         // PDFium may legitimately produce a fully transparent AP for a newly
@@ -754,11 +869,17 @@ mod tests {
         });
         assert_ne!(ok, 0, "appearance stream must be accepted");
 
-        let raster = annot
-            .render_appearance(&page, 2.0)
+        let appearance = annot
+            .render_appearance(&page, None, 2.0)
             .expect("render annotation AP");
         assert!(
-            raster.pixels.as_chunks::<4>().0.iter().any(|p| p[3] > 0),
+            appearance
+                .raster
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[3] > 0),
             "annotation with an appearance stream must produce visible pixels"
         );
     }
@@ -805,6 +926,96 @@ mod tests {
                     == "visible annotation"),
             "saved annotation must be readable so the view can build a layer"
         );
+    }
+
+    #[test]
+    fn rendered_appearance_fills_the_padded_ap_frame() {
+        let runtime = crate::PdfiumRuntime::init();
+        let fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/smoke.pdf");
+        let doc = runtime.open_document(&fixture).expect("open fixture");
+        let page = doc.page(arc_pdf_model::PageId(0)).expect("page");
+        let handle = serial::with_pdfium(|| unsafe {
+            sys::FPDFPage_CreateAnnot(page.handle.as_ptr(), sys::FPDF_ANNOT_SQUARE as i32)
+        });
+        let handle = NonNull::new(handle).expect("create square annotation");
+        let mut annot = Annotation::load(handle);
+        let rect = arc_pdf_model::Rect::new(100.0, 600.0, 40.0, 20.0);
+        annot.set_rect(rect).expect("set rect");
+        let ap = "q 1 0 0 rg 0 0 40 20 re f Q";
+        let wide = wide::to_pdfium(ap);
+        let ok = serial::with_pdfium(|| unsafe {
+            ext::FPDFAnnot_SetAppearanceWithBBox(
+                annot.handle.as_ptr() as ext::FPDF_ANNOTATION,
+                sys::FPDF_ANNOT_APPEARANCEMODE_NORMAL as i32,
+                rect.size.width,
+                rect.size.height,
+                wide.as_ptr() as ext::FPDF_WIDESTRING,
+                std::ptr::null(),
+            )
+        });
+        assert_ne!(ok, 0);
+        let appearance = annot.render_appearance(&page, None, 2.0).expect("render");
+        let raster = appearance.raster;
+        let mut min_x = usize::MAX;
+        let mut min_y = usize::MAX;
+        let mut max_x = 0usize;
+        let mut max_y = 0usize;
+        for y in 0..raster.height {
+            for x in 0..raster.width {
+                let p = &raster.pixels[(y * raster.width + x) * 4..(y * raster.width + x) * 4 + 4];
+                if p[3] > 0 {
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x);
+                    max_y = max_y.max(y);
+                }
+            }
+        }
+        // The 1.5pt padding around the local BBox appears on every side at 2x.
+        assert!((min_x as i32 - 3).abs() <= 1);
+        assert!((min_y as i32 - 3).abs() <= 1);
+        assert!((max_x as i32 - 82).abs() <= 1);
+        assert!((max_y as i32 - 42).abs() <= 1);
+    }
+
+    #[test]
+    fn ink_appearance_renders_flattened_crossing_strokes() {
+        let runtime = crate::PdfiumRuntime::init();
+        let fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/smoke.pdf");
+        let doc = runtime.open_document(&fixture).expect("open fixture");
+        let page = doc.page(arc_pdf_model::PageId(0)).expect("page");
+        let handle = serial::with_pdfium(|| unsafe {
+            sys::FPDFPage_CreateAnnot(page.handle.as_ptr(), sys::FPDF_ANNOT_INK as i32)
+        });
+        let handle = NonNull::new(handle).expect("create ink annotation");
+        let mut annot = Annotation::load(handle);
+        assert_eq!(annot.subtype, AnnotationSubtype::Ink);
+        let rect = arc_pdf_model::Rect::new(100.0, 500.0, 60.0, 40.0);
+        annot.set_rect(rect).expect("set rect");
+        // Two crossing strokes in one flattened appearance stream.
+        let ap = "q 0.3 0.8 0.3 rg 0.5 g 0 0 m 60 40 l S 0 40 m 60 0 l S Q";
+        let wide = wide::to_pdfium(ap);
+        let ok = serial::with_pdfium(|| unsafe {
+            ext::FPDFAnnot_SetAppearanceWithBBox(
+                annot.handle.as_ptr() as ext::FPDF_ANNOTATION,
+                sys::FPDF_ANNOT_APPEARANCEMODE_NORMAL as i32,
+                rect.size.width,
+                rect.size.height,
+                wide.as_ptr() as ext::FPDF_WIDESTRING,
+                std::ptr::null(),
+            )
+        });
+        assert_ne!(ok, 0);
+        let appearance = annot.render_appearance(&page, None, 2.0).expect("render ink AP");
+        assert!(appearance
+            .raster
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|p| p[3] > 0));
     }
 
     #[test]

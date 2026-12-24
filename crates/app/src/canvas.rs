@@ -11,6 +11,7 @@ use egui::{
 };
 use futures::channel::oneshot;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::paint::{paint_batch, PaintBatch, PaintBlendMode, TextureFormat};
@@ -82,6 +83,10 @@ pub struct ReaderState {
     cached_element: HoverElement,
     cached_element_point: Option<(usize, arc_pdf_model::Vec2)>,
     vector_geometry: HashMap<(usize, usize), AnnotationVectorSnapshot>,
+    /// Cached /AP bitmaps for macOS's bitmap-rendered annotation subtypes.
+    annotation_appearances: HashMap<(usize, usize), AnnotationAppearanceEntry>,
+    /// Monotonic GPU texture key for each newly rendered annotation appearance.
+    appearance_key_seq: u64,
     geometry_pending: HashMap<
         (usize, usize),
         oneshot::Receiver<Result<Option<AnnotationVectorSnapshot>, ActorError>>,
@@ -406,6 +411,8 @@ impl ReaderState {
             cached_element: HoverElement::None,
             cached_element_point: None,
             vector_geometry: HashMap::new(),
+            annotation_appearances: HashMap::new(),
+            appearance_key_seq: 0,
             geometry_pending: HashMap::new(),
             search_hits: Vec::new(),
             focused_search_hit: None,
@@ -502,6 +509,7 @@ impl ReaderState {
     pub fn refresh_annotations(&mut self, actor: &PdfiumActor) {
         self.refresh_hit_data(actor);
         self.vector_geometry.clear();
+        self.annotation_appearances.clear();
         self.geometry_pending.clear();
     }
 
@@ -676,6 +684,7 @@ impl ReaderState {
         self.crop_offset_pending.clear();
         self.refresh_hit_data(actor);
         self.vector_geometry.clear();
+        self.annotation_appearances.clear();
         self.geometry_pending.clear();
         self.search_hits.clear();
         self.focused_search_hit = None;
@@ -1230,8 +1239,8 @@ impl ReaderState {
     fn update_hover_cursor(&mut self, actor: &PdfiumActor, page: usize, point: arc_pdf_model::Vec2) {
         let cell = (
             page,
-            (point.x / 4.0).floor() as i32,
-            (point.y / 4.0).floor() as i32,
+            (point.x / 8.0).floor() as i32,
+            (point.y / 8.0).floor() as i32,
         );
         if self.last_hover_point == Some(cell) {
             return;
@@ -1241,7 +1250,16 @@ impl ReaderState {
         // Links and annotations resolve synchronously from cached snapshots so
         // the hand cursor and hover card react on the first move; text goes to
         // the pdfium actor (macOS `document.perform` / `getCharIndex`).
-        self.cached_element = self.resolve_cached_element(false);
+        // Keep the previous `cached_element` while a text hit test is pending:
+        // resetting it to `None` on every cell makes the IBeam flash back to
+        // the arrow until the worker replies (and invalidates the in-flight
+        // request on every move, so the text cursor never settles).
+        let sync = self.resolve_cached_element(false);
+        if !matches!(sync, HoverElement::None) {
+            self.cached_element = sync;
+        } else if !matches!(self.cached_element, HoverElement::Text) {
+            self.cached_element = HoverElement::None;
+        }
 
         let token = self.hover_token.wrapping_add(1);
         self.hover_token = token;
@@ -1303,13 +1321,23 @@ impl ReaderState {
                 Err(_) => {}
             }
         }
-        let ink_keys: Vec<(usize, usize)> = self
+        // Shape annotations use native vector layers (ShapeAnnotationLayer).
+        // Ink is rendered from its flattened /AP bitmap: stroking individual
+        // triangles with Multiply darkens self-intersections and joins.
+        let vector_keys: Vec<(usize, usize)> = self
             .annotations
             .iter()
-            .filter(|annotation| annotation.subtype == AnnotationSubtype::Ink)
+            .filter(|annotation| {
+                matches!(
+                    annotation.subtype,
+                    AnnotationSubtype::Square
+                        | AnnotationSubtype::Circle
+                        | AnnotationSubtype::Line
+                )
+            })
             .map(|annotation| (annotation.page.0 as usize, annotation.index))
             .collect();
-        for key in ink_keys {
+        for key in vector_keys {
             if self.vector_geometry.contains_key(&key) || self.geometry_pending.contains_key(&key) {
                 continue;
             }
@@ -1334,6 +1362,77 @@ impl ReaderState {
         }
         for key in completed {
             self.geometry_pending.remove(&key);
+        }
+    }
+
+    /// Ensures the /AP bitmap for a non-vector annotation is being rendered at
+    /// the current device scale, mirroring macOS `AnnotationLayer.renderAnnotation`.
+    fn ensure_annotation_appearance(
+        &mut self,
+        actor: &PdfiumActor,
+        page: usize,
+        index: usize,
+        raster_scale: f32,
+        zoom_hold: bool,
+    ) {
+        let entry = self
+            .annotation_appearances
+            .entry((page, index))
+            .or_default();
+        if entry.pending.is_some() {
+            return;
+        }
+        if entry.rgba.is_some()
+            && (zoom_hold
+                || (entry.scale - raster_scale).abs() <= 0.005
+                    && entry.generation == self.generation)
+        {
+            return;
+        }
+        let guard = RenderGuard::with_generation(true, ContentGeneration(self.content_generation));
+        let receiver = actor.render_annotation(
+            PageId(page as u32),
+            index,
+            raster_scale,
+            guard.clone(),
+        );
+        entry.pending = Some((receiver, guard, raster_scale, self.generation));
+    }
+
+    fn poll_annotation_appearances(&mut self, ctx: &Context) {
+        let mut finished = Vec::new();
+        let mut next_key = self.appearance_key_seq;
+        for (key, entry) in &mut self.annotation_appearances {
+            let Some((receiver, _guard, requested_scale, requested_generation)) =
+                entry.pending.as_mut()
+            else {
+                continue;
+            };
+            match receiver.try_recv() {
+                Ok(Some(Ok(Some(appearance)))) => {
+                    entry.rgba = Some(Arc::new(raster_to_rgba_bytes(&appearance.raster)));
+                    entry.width = appearance.raster.width;
+                    entry.height = appearance.raster.height;
+                    entry.content_offset = appearance.content_offset;
+                    entry.image_size = appearance.image_size;
+                    entry.scale = *requested_scale;
+                    entry.generation = *requested_generation;
+                    entry.texture_key = next_key;
+                    next_key += 1;
+                    finished.push(*key);
+                }
+                Ok(Some(Ok(None))) | Ok(Some(Err(_))) | Err(_) => finished.push(*key),
+                Ok(None) => {}
+            }
+        }
+        for key in &finished {
+            if let Some(entry) = self.annotation_appearances.get_mut(key) {
+                entry.pending = None;
+            }
+        }
+        self.appearance_key_seq = next_key;
+        if !finished.is_empty() {
+            ctx.request_repaint();
         }
     }
 
@@ -1639,6 +1738,7 @@ impl ReaderState {
     pub fn draw(&mut self, ui: &mut Ui, actor: &PdfiumActor, document_path: &std::path::Path) {
         let ctx = ui.ctx().clone();
         self.poll_annotations(actor, &ctx);
+        self.poll_annotation_appearances(&ctx);
         self.poll_visible_metadata(&ctx);
         self.poll_selection(actor, &ctx);
         self.poll_hover_cursor(&ctx);
@@ -2132,7 +2232,16 @@ impl ReaderState {
                     raster_scale,
                     zoom_hold,
                 );
-                self.draw_annotations(ui, rect, page, Vec2::new(size.width, size.height), scale);
+                self.draw_annotations(
+                    ui,
+                    actor,
+                    rect,
+                    page,
+                    Vec2::new(size.width, size.height),
+                    scale,
+                    raster_scale,
+                    zoom_hold,
+                );
                 self.draw_read_hover(ui, rect, page, Vec2::new(size.width, size.height), scale);
                 if self.edit_mode_active {
                     self.objects.paint(ui, page, rect, scale);
@@ -2262,74 +2371,29 @@ impl ReaderState {
     }
 
     fn draw_annotations(
-        &self,
+        &mut self,
         ui: &mut Ui,
+        actor: &PdfiumActor,
         page_rect: Rect,
         page: usize,
         page_size: Vec2,
         scale: f32,
+        raster_scale: f32,
+        zoom_hold: bool,
     ) {
         let mut batch = PaintBatch::new();
         let view_rect = self.view_page_rect(page_rect, page, scale);
+        // Square / Circle / Line use native vector layers; every other subtype
+        // (including Ink) uses its flattened /AP bitmap.
+        let mut bitmap_annotations = Vec::new();
         for annotation in self
             .annotations
             .iter()
             .filter(|annotation| annotation.page.0 as usize == page)
         {
-            let color = annotation_color(annotation);
             let blend = PaintBlendMode::Multiply;
             match annotation.subtype {
-                AnnotationSubtype::Highlight => {
-                    for quad in &annotation.quads {
-                        let points = quad_view_points(quad, view_rect, page_size, scale);
-                        batch = batch.polygon(points, color, blend);
-                    }
-                }
-                AnnotationSubtype::Underline
-                | AnnotationSubtype::Strikeout
-                | AnnotationSubtype::Squiggly => {
-                    for quad in &annotation.quads {
-                        let points = quad_view_points(quad, view_rect, page_size, scale);
-                        let line = match annotation.subtype {
-                            AnnotationSubtype::Underline => markup_line(&points, 0.92),
-                            AnnotationSubtype::Strikeout => markup_line(&points, 0.5),
-                            AnnotationSubtype::Squiggly => squiggly_line(&points),
-                            _ => unreachable!(),
-                        };
-                        batch = batch.polyline(line, (2.0 * scale).max(1.0), color, blend);
-                    }
-                }
-                AnnotationSubtype::Ink => {
-                    if let Some(geometry) = self
-                        .vector_geometry
-                        .get(&(page, annotation.index))
-                        .map(|entry| &entry.geometry)
-                    {
-                        if let VectorGeometry::Ink {
-                            strokes,
-                            stroke,
-                            line_width,
-                        } = geometry
-                        {
-                            let stroke_color = stroke
-                                .map(|rgb| effective_color((rgb.r, rgb.g, rgb.b), annotation.alpha))
-                                .unwrap_or(color);
-                            let width = ((*line_width).max(0.5) * scale).max(1.0);
-                            for stroke in strokes {
-                                let points = stroke
-                                    .iter()
-                                    .map(|point| page_to_view(*point, view_rect, page_size, scale))
-                                    .collect();
-                                batch = batch.polyline(points, width, stroke_color, blend);
-                            }
-                        }
-                    }
-                }
-                AnnotationSubtype::Square
-                | AnnotationSubtype::Circle
-                | AnnotationSubtype::Line
-                | AnnotationSubtype::PolyLine
-                | AnnotationSubtype::Polygon => {
+                AnnotationSubtype::Square | AnnotationSubtype::Circle | AnnotationSubtype::Line => {
                     if let Some(geometry) = self
                         .vector_geometry
                         .get(&(page, annotation.index))
@@ -2367,8 +2431,49 @@ impl ReaderState {
                         }
                     }
                 }
-                _ => {}
+                _ => bitmap_annotations.push((
+                    annotation.index,
+                    annotation.rect,
+                    annotation.subtype,
+                    annotation.blend_mode.clone(),
+                )),
             }
+        }
+
+        for (index, rect, subtype, blend_mode) in bitmap_annotations {
+            self.ensure_annotation_appearance(actor, page, index, raster_scale, zoom_hold);
+            let Some(entry) = self.annotation_appearances.get(&(page, index)) else {
+                continue;
+            };
+            let Some(rgba) = entry.rgba.as_ref() else {
+                continue;
+            };
+            // macOS `AnnotationLayer.applyRenderResult` adds `contentOffset`
+            // in PDF's bottom-left (y-up) space, while `AnnotationSnapshot.rect`
+            // is top-left (y-down). Convert the expanded /AP frame back to a
+            // top-left rect before mapping it into egui's screen space.
+            let expanded = annotation_appearance_rect(
+                rect,
+                entry.content_offset,
+                entry.image_size,
+                view_rect,
+                scale,
+            );
+            let blend = if subtype == AnnotationSubtype::Widget
+                || blend_mode.eq_ignore_ascii_case("multiply")
+            {
+                PaintBlendMode::Multiply
+            } else {
+                PaintBlendMode::Alpha
+            };
+            batch = batch.texture(
+                expanded,
+                entry.texture_key,
+                rgba.clone(),
+                entry.width,
+                entry.height,
+                blend,
+            );
         }
 
         for hit in self.search_hits.iter().filter(|hit| hit.page.0 as usize == page) {
@@ -2654,6 +2759,41 @@ impl ReaderState {
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                 Color32::WHITE,
             );
+        }
+    }
+}
+
+/// One annotation's cached /AP bitmap, mirroring macOS
+/// `Annotation.cachedRenderResult` + `AnnotationLayer.contents`.
+struct AnnotationAppearanceEntry {
+    rgba: Option<Arc<Vec<u8>>>,
+    width: usize,
+    height: usize,
+    content_offset: (f32, f32),
+    image_size: (f32, f32),
+    scale: f32,
+    generation: u64,
+    texture_key: u64,
+    pending: Option<(
+        oneshot::Receiver<Result<Option<arc_pdfium::AnnotationAppearance>, ActorError>>,
+        RenderGuard,
+        f32,
+        u64,
+    )>,
+}
+
+impl Default for AnnotationAppearanceEntry {
+    fn default() -> Self {
+        Self {
+            rgba: None,
+            width: 0,
+            height: 0,
+            content_offset: (0.0, 0.0),
+            image_size: (0.0, 0.0),
+            scale: 0.0,
+            generation: 0,
+            texture_key: 0,
+            pending: None,
         }
     }
 }
@@ -3172,10 +3312,6 @@ fn rounded_rect_path(rect: Rect, radius: f32) -> Vec<Pos2> {
     points
 }
 
-fn annotation_color(annotation: &AnnotationSnapshot) -> Color32 {
-    effective_color(annotation.color, annotation.alpha)
-}
-
 fn effective_color(rgb: (f32, f32, f32), alpha: f32) -> Color32 {
     let alpha = alpha.clamp(0.0, 1.0);
     let channel = |value: f32| ((1.0 - alpha * (1.0 - value.clamp(0.0, 1.0))) * 255.0) as u8;
@@ -3216,6 +3352,27 @@ fn page_view_rect(rect: arc_pdf_model::Rect, page_rect: Rect, scale: f32) -> Rec
     )
 }
 
+/// Screen rect of an annotation `/AP` bitmap, mirroring macOS
+/// `AnnotationLayer.applyRenderResult` across PDF's y-up → egui's y-down flip.
+/// `rect` is the annotation `/Rect` in top-left page coordinates (as stored in
+/// `AnnotationSnapshot`); `content_offset` and `image_size` come from
+/// `AnnotationRenderer` in PDF's bottom-left space.
+fn annotation_appearance_rect(
+    rect: arc_pdf_model::Rect,
+    content_offset: (f32, f32),
+    image_size: (f32, f32),
+    view_rect: Rect,
+    scale: f32,
+) -> Rect {
+    let top_left = arc_pdf_model::Rect::new(
+        rect.origin.x + content_offset.0,
+        rect.origin.y + rect.size.height - content_offset.1 - image_size.1,
+        image_size.0,
+        image_size.1,
+    );
+    page_view_rect(top_left, view_rect, scale)
+}
+
 fn quad_view_points(quad: &[f32; 8], page_rect: Rect, page_size: Vec2, scale: f32) -> Vec<Pos2> {
     (0..4)
         .map(|index| {
@@ -3229,37 +3386,23 @@ fn quad_view_points(quad: &[f32; 8], page_rect: Rect, page_size: Vec2, scale: f3
         .collect()
 }
 
-fn markup_line(points: &[Pos2], ratio: f32) -> Vec<Pos2> {
-    if points.len() != 4 {
-        return Vec::new();
+fn raster_to_rgba_bytes(raster: &Raster) -> Vec<u8> {
+    let stride = raster.stride.unsigned_abs() as usize;
+    let row_bytes = raster.width.saturating_mul(4);
+    let mut rgba = Vec::with_capacity(row_bytes.saturating_mul(raster.height));
+    for y in 0..raster.height {
+        let start = y.saturating_mul(stride);
+        let end = start.saturating_add(row_bytes).min(raster.pixels.len());
+        if start >= end {
+            rgba.resize(rgba.len() + row_bytes, 0);
+            continue;
+        }
+        // PDFium renders into FPDFBitmap_BGRA; the wgpu texture expects RGBA.
+        for bgra in raster.pixels[start..end].chunks_exact(4) {
+            rgba.extend_from_slice(&[bgra[2], bgra[1], bgra[0], bgra[3]]);
+        }
     }
-    let left = points[0].lerp(points[3], ratio);
-    let right = points[1].lerp(points[2], ratio);
-    vec![left, right]
-}
-
-fn squiggly_line(points: &[Pos2]) -> Vec<Pos2> {
-    if points.len() != 4 {
-        return Vec::new();
-    }
-    let left = points[0].lerp(points[3], 0.5);
-    let right = points[1].lerp(points[2], 0.5);
-    let dx = right.x - left.x;
-    let dy = right.y - left.y;
-    let length = (dx * dx + dy * dy).sqrt();
-    let steps = ((length / 6.0).ceil() as usize).clamp(2, 80);
-    let nx = if length > f32::EPSILON { -dy / length } else { 0.0 };
-    let ny = if length > f32::EPSILON { dx / length } else { 0.0 };
-    (0..=steps)
-        .map(|step| {
-            let t = step as f32 / steps as f32;
-            let amplitude = if step % 2 == 0 { 2.0 } else { -2.0 };
-            Pos2::new(
-                left.x + dx * t + nx * amplitude,
-                left.y + dy * t + ny * amplitude,
-            )
-        })
-        .collect()
+    rgba
 }
 
 fn raster_to_color_image(raster: &Raster) -> ColorImage {
@@ -3805,6 +3948,7 @@ mod tests {
             quads: Vec::new(),
             shape_type: String::new(),
             resolved_shape_type: String::new(),
+            blend_mode: String::new(),
         }
     }
 
@@ -3879,5 +4023,63 @@ mod tests {
         assert_eq!(reader.cached_element, HoverElement::None);
         // Async text hit result populates HoverElement::Text.
         assert_eq!(reader.resolve_cached_element(true), HoverElement::Text);
+    }
+
+    #[test]
+    fn hover_cursor_does_not_flash_when_moving_across_text_cells() {
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/smoke.pdf");
+        let actor = PdfiumActor::spawn_thread();
+        let info = futures::executor::block_on(actor.open(&fixture))
+            .expect("actor open")
+            .expect("document info");
+        let mut reader = ReaderState::new(info, &actor, TextureFormat::Rgba8Unorm);
+        reader.cached_element = HoverElement::Text;
+        reader.last_hover_point = Some((0, 4, 4));
+        reader.cached_element_point =
+            Some((0, arc_pdf_model::Vec2::new(36.0, 36.0)));
+
+        // Moving into the next cell starts a fresh async text hit test; the
+        // IBeam must stay visible until that result arrives instead of
+        // flashing back to the arrow for a frame.
+        reader.update_hover_cursor(&actor, 0, arc_pdf_model::Vec2::new(44.0, 36.0));
+        assert_eq!(reader.cached_element, HoverElement::Text);
+        assert_eq!(reader.hover_cursor_icon(), CursorIcon::Text);
+        assert!(reader.hover_pending.is_some());
+    }
+
+    #[test]
+    fn annotation_appearance_rect_flips_content_offset_for_top_left_space() {
+        let view = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(612.0, 792.0));
+        let rect = arc_pdf_model::Rect::new(100.0, 200.0, 50.0, 20.0);
+        let scale = 2.0;
+
+        // Local /AP bbox padded symmetrically by 1.5pt (macOS `pad = 1.5`).
+        let padded = annotation_appearance_rect(
+            rect,
+            (-1.5, -1.5),
+            (53.0, 23.0),
+            view,
+            scale,
+        );
+        assert!((padded.min.x - (10.0 + 98.5 * scale)).abs() < 1e-4);
+        assert!((padded.min.y - (20.0 + 198.5 * scale)).abs() < 1e-4);
+        assert!((padded.width() - 53.0 * scale).abs() < 1e-4);
+        assert!((padded.height() - 23.0 * scale).abs() < 1e-4);
+
+        // Absolute /AP bbox shifted downward in PDF y-up space: /AP bottom is
+        // 150pt below /Rect bottom, /AP height 200pt, so /AP top is 30pt above
+        // /Rect top (top-left y = 200 - 30 = 170), not `200 + (-150)`.
+        let absolute = annotation_appearance_rect(
+            rect,
+            (0.0, -150.0),
+            (60.0, 200.0),
+            view,
+            scale,
+        );
+        assert!((absolute.min.x - (10.0 + 100.0 * scale)).abs() < 1e-4);
+        assert!((absolute.min.y - (20.0 + 170.0 * scale)).abs() < 1e-4);
+        assert!((absolute.width() - 60.0 * scale).abs() < 1e-4);
+        assert!((absolute.height() - 200.0 * scale).abs() < 1e-4);
     }
 }

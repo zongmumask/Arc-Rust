@@ -9,7 +9,7 @@ pub use guard::{RenderGuard, RenderScope};
 pub use types::{ActorError, DocumentInfo};
 
 use arc_pdf_model::{PageId, Rect, Vec2};
-use arc_pdfium::Raster;
+use arc_pdfium::{AnnotationAppearance, Raster};
 use futures::channel::{mpsc, oneshot};
 use message::Request;
 use std::path::{Path, PathBuf};
@@ -578,7 +578,7 @@ impl PdfiumActor {
         index: usize,
         scale: f32,
         guard: RenderGuard,
-    ) -> oneshot::Receiver<Result<Option<Raster>, ActorError>> {
+    ) -> oneshot::Receiver<Result<Option<AnnotationAppearance>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self.sender.unbounded_send(Request::RenderAnnotation {
             page,

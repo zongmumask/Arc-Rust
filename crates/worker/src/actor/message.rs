@@ -4,7 +4,7 @@ use super::types::{ActorError, DocumentInfo, SaveReport, UndoStatus};
 use arc_pdf_model::{
     AnnotationEdit, AnnotationState, ContentGeneration, PageId, Rect, TextSelection, Vec2,
 };
-use arc_pdfium::Raster;
+use arc_pdfium::{AnnotationAppearance, Raster};
 use futures::channel::oneshot;
 use std::path::PathBuf;
 
@@ -249,7 +249,7 @@ pub enum Request {
         index: usize,
         scale: f32,
         guard: RenderGuard,
-        reply: Reply<Option<Raster>>,
+        reply: Reply<Option<AnnotationAppearance>>,
     },
     ExtractImage {
         page: PageId,

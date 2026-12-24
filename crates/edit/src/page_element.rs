@@ -113,7 +113,7 @@ pub fn extract_page_elements(
         elements.push(PageElement {
             page: annotation.page,
             index: annotation.index,
-            rect: top_left_rect(annotation.rect, page_height),
+            rect: annotation.rect,
             kind: PageElementKind::Link {
                 annotation_index: annotation.index,
             },

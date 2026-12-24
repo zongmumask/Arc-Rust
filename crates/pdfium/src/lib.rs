@@ -97,6 +97,16 @@ pub struct AnnotationSnapshot {
     pub quads: Vec<[f32; 8]>,
     pub shape_type: String,
     pub resolved_shape_type: String,
+    pub blend_mode: String,
+}
+
+/// An annotation's /AP rendered to a bitmap, mirroring macOS
+/// `AnnotationRendererResult`: `content_offset` and `image_size` place the
+/// bitmap in top-left page coordinates relative to `AnnotationSnapshot.rect`.
+pub struct AnnotationAppearance {
+    pub raster: Raster,
+    pub content_offset: (f32, f32),
+    pub image_size: (f32, f32),
 }
 
 pub struct Raster {
@@ -138,6 +148,7 @@ mod tests {
             quads: vec![[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]],
             shape_type: "Rectangle".into(),
             resolved_shape_type: "rectangle".into(),
+            blend_mode: String::new(),
         };
 
         assert_eq!(snapshot.index, 4);

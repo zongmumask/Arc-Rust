@@ -22,6 +22,9 @@ pub fn annotation_snapshots(document: &Document) -> Vec<AnnotationSnapshot> {
         let Ok(page) = document.page(id) else {
             continue;
         };
+        let Ok(page_size) = page.size() else {
+            continue;
+        };
         for (index, annot) in page.annotations().into_iter().enumerate() {
             if !annot.subtype.is_listed() {
                 continue;
@@ -55,7 +58,14 @@ pub fn annotation_snapshots(document: &Document) -> Vec<AnnotationSnapshot> {
                 page: id,
                 index,
                 subtype: annot.subtype,
-                rect: annot.rect,
+                // `Annotation::rect` is PDF bottom-left; snapshots use top-left
+                // page coordinates to match quads/links/hover hit testing.
+                rect: arc_pdf_model::Rect::new(
+                    annot.rect.origin.x,
+                    page_size.height - annot.rect.origin.y - annot.rect.size.height,
+                    annot.rect.size.width,
+                    annot.rect.size.height,
+                ),
                 title,
                 contents,
                 pdf_date,
@@ -79,8 +89,46 @@ pub fn annotation_snapshots(document: &Document) -> Vec<AnnotationSnapshot> {
                     .unwrap_or_default(),
                 shape_type,
                 resolved_shape_type,
+                blend_mode: annot.appearance_blend_mode(),
             });
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{annotation_state_at, create_text_markup};
+    use arc_pdf_model::{MarkupStyle, MarkupSubtype, Rect};
+    use arc_pdfium::PdfiumRuntime;
+    use std::path::PathBuf;
+
+    #[test]
+    fn snapshot_rect_is_top_left_page_coordinates() {
+        let fixture =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/smoke.pdf");
+        let doc = PdfiumRuntime::init()
+            .open_document(&fixture)
+            .expect("open fixture");
+        let page = doc.page(PageId(0)).expect("page 0");
+        let quad = Rect::new(36.55, 35.16, 15.52, 6.97);
+        create_text_markup(
+            &page,
+            MarkupStyle {
+                subtype: MarkupSubtype::Highlight,
+                color: (1.0, 0.0, 0.0),
+            },
+            &[quad],
+        )
+        .expect("create highlight");
+
+        let state = annotation_state_at(&page, 0).expect("markup state");
+        let snapshot = annotation_snapshots(&doc)
+            .into_iter()
+            .find(|item| item.page == PageId(0) && item.subtype == AnnotationSubtype::Highlight)
+            .expect("highlight snapshot");
+        assert!((snapshot.rect.origin.y - quad.origin.y).abs() < 0.01);
+        assert!((snapshot.rect.origin.y - state.rect.origin.y).abs() < 0.01);
+    }
 }
