@@ -1,9 +1,3 @@
-//! macOS native menu bar, mirroring old GPUI `crates/shell/src/menu.rs`.
-//!
-//! eframe/winit 0.30 does not expose a menu bar API. We install an `NSMenu`
-//! directly on `NSApplication.mainMenu` using the same low-level objc2 bridge
-//! as `dock_reopen.rs`, and funnel selections into a queue for the egui app.
-
 #[cfg(target_os = "macos")]
 mod macos {
     use objc2::ffi;

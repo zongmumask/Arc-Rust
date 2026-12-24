@@ -1,24 +1,10 @@
-//! Two-phase commit protocol for L2 sessions.
-//!
-//! Mirrors `ArcPDFKit/Classes/Infrastructure/PDFSession.swift`: a session
-//! captures UI-side data as an immutable snapshot, performs the engine-side
-//! commit, registers its undo on the UI side, then cleans up. The fence makes
-//! repeated `commit` calls a no-op (important for close-window double-commit).
-//!
-//! This module never touches PDFium handles: commands carry only send-safe
-//! replay parameters, and the actual engine work is supplied by the host as
-//! a closure executed on the actor/serial thread.
-
 use super::undo::{Command, UndoStack};
 use super::Result;
 
-/// Opaque, immutable commit payload captured off the engine executor.
 pub trait CommitData: std::any::Any + std::fmt::Debug + Send + Sync {}
 
 impl<T> CommitData for T where T: std::any::Any + std::fmt::Debug + Send + Sync {}
 
-/// A clonable, erased snapshot. `Arc` keeps capture immutable and makes the
-/// payload usable from both concrete and trait-object sessions.
 #[derive(Clone, Debug)]
 pub struct CommitPayload(pub std::sync::Arc<dyn CommitData>);
 
@@ -27,35 +13,25 @@ impl CommitPayload {
         Self(std::sync::Arc::new(value))
     }
 
-    /// Borrow the erased snapshot as `Any` for typed downcasts at the
-    /// executor boundary.
     pub fn as_any(&self) -> &dyn std::any::Any {
         self.0.as_ref()
     }
 }
 
-/// The four-phase session contract. `cleanup` takes `&mut self`, so the owner
-/// calls it explicitly after `commit_with` returns; `commit_with` itself only
-/// borrows the session immutably and cannot touch transient view state.
 pub trait PdfSession: std::fmt::Debug {
     type Data: CommitData + Clone;
 
     fn is_empty(&self) -> bool;
 
-    /// Phase 1: capture replay data as a value snapshot (UI/model side).
     fn capture_commit_data(&self) -> Option<Self::Data>;
 
-    /// Phase 2: write to the engine only. Must not register undo.
     fn perform_commit(&self, data: Option<Self::Data>) -> Result<()>;
 
-    /// Phase 3: register undo symmetrically (UI/model side only).
     fn register_commit_undo(&self, history: &mut UndoStack);
 
-    /// Phase 4: release transient session resources.
     fn cleanup(&mut self);
 }
 
-/// One-shot fence shared by a session owner and its commit driver.
 #[derive(Debug, Default)]
 pub struct CommitGate {
     committed: bool,
@@ -66,9 +42,6 @@ impl CommitGate {
         self.committed
     }
 
-    /// Run phases 1–3 at most once per session. Returns `false` for an empty
-    /// or already-committed session. The caller invokes `cleanup` afterwards
-    /// (phase 4) on its owned session.
     pub fn commit_with<S>(&mut self, session: &S, history: &mut UndoStack) -> Result<bool>
     where
         S: PdfSession + ?Sized,
@@ -84,8 +57,6 @@ impl CommitGate {
     }
 }
 
-/// A ready-to-use session built from closures. `perform` captures engine
-/// effects; `undo` and `redo` are commands built by the UI/model side.
 pub struct DeferredSession<D, F, U, R>
 where
     D: CommitData + Clone,

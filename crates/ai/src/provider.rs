@@ -1,21 +1,13 @@
-//! Provider protocols and SSE streaming, ported from Arc-AI-Core `Providers/`.
-//! OpenAI/Anthropic/Google stream shapes are preserved; Google uses the
-//! Interactions API with `step.*` events.
-
 use futures::StreamExt;
 use serde::Serialize;
 
 use crate::error::{AIError, Result};
 use crate::models::{AIMessage, AIProviderType, AIResponse};
 
-/// Provider wire protocol family.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Protocol {
-    /// OpenAI / DeepSeek / GLM / Grok / custom OpenAI-compatible: `data: {...}` SSE.
     OpenAi,
-    /// Anthropic / custom Claude-compatible: SSE events with `content_block_delta`.
     Anthropic,
-    /// Google Interactions API: `step.start` / `step.delta` / `interaction.completed`.
     Google,
 }
 
@@ -29,7 +21,6 @@ impl Protocol {
     }
 }
 
-/// Provider configuration used to issue a request.
 #[derive(Clone, Debug)]
 pub struct ProviderConfig {
     pub provider: AIProviderType,
@@ -53,14 +44,11 @@ impl ProviderConfig {
     }
 }
 
-/// A streamed chunk: accumulated full text (Swift `onChunk` passes cumulative
-/// text, not a delta — AIChatPanelController.swift:1047-1058).
 #[derive(Clone, Debug)]
 pub struct StreamEvent {
     pub accumulated: String,
 }
 
-/// JSON body for OpenAI-compatible chat completions.
 #[derive(Clone, Debug, Serialize)]
 struct OpenAiBody<'a> {
     model: &'a str,
@@ -106,15 +94,12 @@ fn auth_header(config: &ProviderConfig) -> (&'static str, String) {
     }
 }
 
-/// Build the HTTP client once per request; reqwest is cloned cheaply internally.
 fn client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .build()
         .map_err(|e| AIError::NetworkError(e.to_string()))
 }
 
-/// Send a streaming request. `on_chunk` receives the **accumulated full text**
-/// on every event; callers must replace (not append) their bubble content.
 pub async fn send_message_stream<F>(
     config: &ProviderConfig,
     messages: &[AIMessage],
@@ -298,7 +283,6 @@ fn role_label(role: crate::models::AIMessageRole) -> &'static str {
     }
 }
 
-/// Extracts a text delta from one SSE payload, per protocol.
 fn extract_delta(protocol: Protocol, json: &serde_json::Value) -> Option<String> {
     match protocol {
         Protocol::OpenAi => json
@@ -339,7 +323,6 @@ fn map_reqwest_error(error: &reqwest::Error) -> AIError {
     }
 }
 
-/// Validate an API key with the provider's models endpoint.
 pub async fn validate_api_key(config: &ProviderConfig) -> Result<bool> {
     let http = client()?;
     let (header_name, header_value) = auth_header(config);

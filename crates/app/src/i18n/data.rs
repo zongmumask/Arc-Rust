@@ -1,8 +1,3 @@
-//! Rust-native translation table, seeded from Arc-macOS's catalogs and now
-//! maintained here as the source of truth. English is omitted so an unknown
-//! key falls back to its English source. Keep keys sorted: `tr` binary-searches
-//! this table. To translate a new string, add a `("lang", "text")` pair under
-//! its key, or add a new sorted key with the language pairs.
 pub static TRANSLATIONS: &[(&str, &[(&str, &str)])] = &[
     ("1Xt-HY-uBw.title", &[("de", "Arc PDF"), ("fr", "Arc PDF"), ("it", "Arc PDF"), ("ja", "Arc PDF"), ("pt-BR", "Arc PDF"), ("uk", "Arc PDF"), ("zh-Hans", "Arc PDF"), ("zh-Hant", "Arc PDF"), ]),
     ("2cS-Ez-NAz.title", &[("de", "Thema"), ("fr", "Thème"), ("it", "Tema"), ("ja", "テーマ"), ("ko", "테마"), ("pt-BR", "Tema"), ("ru", "Тема"), ("uk", "Тема"), ("zh-Hans", "主题"), ("zh-Hant", "主題"), ]),

@@ -1,16 +1,9 @@
-//! OCG (optional content group) annotation layers, ported from ArcPDFKit's
-//! `LayerRegistry` / `AnnotLayer` handle classes.
-//!
-//! Uses the ArcPDFium OCG C-extension API from `arc-pdfium-ext`; all calls
-//! pass through the same process-wide serial boundary.
-
 use crate::{serial, EngineError, Result};
 use arc_pdfium_ext as ext;
 use std::ffi::CString;
 use std::marker::PhantomData;
 use std::ptr::NonNull;
 
-/// A named annotation layer backed by an OCG dictionary.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layer {
     pub name: String,
@@ -22,7 +15,6 @@ pub struct Layer {
     handle: NonNull<ext::fpdf_ocg__>,
 }
 
-/// Owns the layer list of a document; the borrowed document must outlive it.
 pub struct LayerRegistry<'doc> {
     pub layers: Vec<Layer>,
     pub active: Option<usize>,
@@ -30,7 +22,6 @@ pub struct LayerRegistry<'doc> {
 }
 
 impl<'doc> LayerRegistry<'doc> {
-    /// Load all OCG layers from the document catalog.
     pub fn load(document: &'doc crate::Document) -> Self {
         serial::with_pdfium(|| {
             let count = unsafe { ext::FPDFOCG_GetCount(doc_handle(document)) }.max(0) as usize;
@@ -149,7 +140,6 @@ impl<'doc> LayerRegistry<'doc> {
         Ok(())
     }
 
-    /// Reorder layers by indices into the current `layers` vector.
     pub fn reorder(&mut self, document: &crate::Document, order: &[usize]) -> Result<()> {
         if order.len() != self.layers.len() {
             return Err(EngineError::new("reorder must list every layer"));
@@ -207,9 +197,6 @@ fn read_layer(handle: NonNull<ext::fpdf_ocg__>, document: &crate::Document) -> L
     }
 }
 
-/// Convenience: create a zero-initialized `FPDF_FORMFILLINFO` for hosts that
-/// do not need custom callbacks (the struct is platform-specific and must be
-/// allocated by the embedding layer).
 #[allow(dead_code)]
 pub fn zero_form_fill_info() -> arc_pdfium_sys::FPDF_FORMFILLINFO {
     // SAFETY: PDFium's C struct is a plain-old-data record; zeroed bytes are a
@@ -217,13 +204,11 @@ pub fn zero_form_fill_info() -> arc_pdfium_sys::FPDF_FORMFILLINFO {
     unsafe { std::mem::zeroed() }
 }
 
-/// Keep the `CString` import used for future color/name key conversion.
 #[allow(dead_code)]
 fn _cstring(s: &str) -> CString {
     CString::new(s).expect("nul-free string")
 }
 
-/// Cast the sys-owned document handle into the ext crate's identical C type.
 fn doc_handle(document: &crate::Document) -> ext::FPDF_DOCUMENT {
     document.handle.as_ptr() as ext::FPDF_DOCUMENT
 }

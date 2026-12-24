@@ -1,6 +1,3 @@
-//! Text edit session bridge for egui: owns before/after `TextModel` snapshots
-//! and drives the worker's preview / commit / save protocol.
-
 use arc_pdf_model::{PageId, TextModel};
 use arc_pdf_worker::{
     ActorError, EditCommand, EditSnapshot, PdfiumActor, SaveReport, TextEdit, UndoStatus,
@@ -137,7 +134,6 @@ impl TextEditSession {
         }
     }
 
-    /// Poll pending worker replies. Returns a status message when changed.
     pub fn poll(&mut self, ctx: &egui::Context) -> Option<String> {
         if let Some(mut rx) = self.begin_rx.take() {
             match rx.try_recv() {

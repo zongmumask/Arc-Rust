@@ -1,15 +1,3 @@
-//! Process-wide serial boundary for every PDFium call.
-//!
-//! ArcPDFKit routes all FPDF access through one global `pdfiumQueue` because
-//! PDFium keeps process-global, unsynchronised state (notably the font
-//! mapper). Rust wrappers are `!Send`, but different documents could still be
-//! used from different threads, so calls are funnelled through one lock.
-//!
-//! The lock is reentrant: wrapper methods compose (`Document::render_page`
-//! loads a page and queries page size, `TextPage::find` asks for rects), so a
-//! plain `Mutex` would deadlock. Nested calls on the same thread reuse the
-//! lock; other threads wait until the outermost call finishes.
-
 use std::cell::Cell;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -48,10 +36,6 @@ impl Drop for PdfiumGuard {
     }
 }
 
-/// Run a closure while holding the process-wide PDFium boundary.
-///
-/// Functional crates use this to funnel their FPDF calls through the same
-/// reentrant lock as the wrapper methods, without owning the lock themselves.
 pub fn with_pdfium<R>(f: impl FnOnce() -> R) -> R {
     let _guard = PdfiumGuard::enter();
     f()

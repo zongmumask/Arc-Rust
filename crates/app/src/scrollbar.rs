@@ -1,11 +1,3 @@
-//! Scroll area (vertical or both axes) with scrollbars matching the old GPUI
-//! `crates/shell/src/scrollbar.rs` (shadcn `bg-border` thumb, Radix `type="hover"`).
-//!
-//! A trackless rounded 7pt thumb, 1pt in from the right edge, 10pt hit zone,
-//! minimum 24pt length. Shown while scrolling or while hovering/dragging the
-//! thumb, lingering for 600ms, then fading out over 150ms. Tone eases toward
-//! 0.5 on hover and 1.0 while held.
-
 use std::time::{Duration, Instant};
 
 use egui::containers::scroll_area::ScrollBarVisibility;
@@ -55,7 +47,6 @@ impl Default for ArcScrollBarState {
 }
 
 impl ArcScrollBarState {
-    /// Opacity eased to its target, mirroring old `Fade::step`.
     fn step_fade(&mut self, active: bool, offset: f32, now: Instant) -> Option<Duration> {
         if (self.last_offset - offset).abs() >= 0.5 {
             self.offset_changed_at = Some(now);
@@ -90,7 +81,6 @@ impl ArcScrollBarState {
         }
     }
 
-    /// Thumb tone eased toward hover/held, mirroring old `Tone::step`.
     fn step_tone(&mut self, target: f32, now: Instant) -> Option<Duration> {
         let (v, t) = self.tone_at.unwrap_or((target, now));
         let step = now.duration_since(t).as_secs_f32() / FADE.as_secs_f32();
@@ -107,8 +97,6 @@ impl ArcScrollBarState {
     }
 }
 
-/// Mirrors old `thumb_tone`: `#e5e5e5 -> #737373` in light mode,
-/// foreground white `10% -> 35%` in dark mode.
 fn thumb_tone(tone: f32, alpha: f32, dark: bool) -> Color32 {
     let t = tone.clamp(0.0, 1.0);
     let (r, g, b) = if dark {
@@ -130,8 +118,6 @@ fn thumb_tone(tone: f32, alpha: f32, dark: bool) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, (a * 255.0).round().clamp(0.0, 255.0) as u8)
 }
 
-/// A vertical `ScrollArea` whose built-in bars are hidden and replaced with the
-/// old GPUI scrollbar.
 pub struct ArcScrollArea {
     salt: IdSalt,
     auto_shrink: Option<Vec2b>,

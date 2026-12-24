@@ -1,5 +1,3 @@
-//! UI strings backed by the same translation table as the old GPUI shell.
-
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::OnceLock;

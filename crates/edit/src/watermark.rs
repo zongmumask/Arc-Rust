@@ -1,11 +1,3 @@
-//! Watermark write/read/remove wrappers over ArcPDFium extensions.
-//!
-//! The pure watermark spec lives in `arc_pdf_model::WatermarkDefinition`;
-//! this module only translates it into the C ABI and reads envelopes back.
-//! Geometry mirrors ArcPDFKit's `WatermarkWriter`: text size and image width
-//! are page-relative, grid spacing is continuous, and `tiles = 2` is the
-//! kernel sentinel meaning "derive an odd tile count from step".
-
 use arc_pdf_model::{
     SourceBitmap, WatermarkContentType, WatermarkDefinition, WatermarkInfo, WatermarkLayout,
     WatermarkSourceKind,
@@ -19,12 +11,10 @@ use std::ffi::CString;
 use std::os::raw::{c_char, c_int, c_void};
 use std::ptr;
 
-/// Add an editable text watermark to a page; returns the Form object number.
 pub fn add_text_watermark(page: &Page<'_>, definition: &WatermarkDefinition) -> Result<i32> {
     add_watermark(page, definition)
 }
 
-/// Add either a text or image watermark using the macOS geometry rules.
 pub fn add_watermark(page: &Page<'_>, definition: &WatermarkDefinition) -> Result<i32> {
     match definition.content_type {
         WatermarkContentType::Text => add_text(page, definition),
@@ -317,7 +307,6 @@ fn rasterize_pdf(data: &[u8], scale: f32) -> Result<SourceBitmap> {
     })
 }
 
-/// Read all watermark envelopes currently on a page.
 pub fn watermarks(page: &Page<'_>) -> Vec<WatermarkInfo> {
     with_pdfium(|| {
         let count = unsafe { ext::FPDFPage_GetWatermarkCount(page_handle(page)) }.max(0);
@@ -351,7 +340,6 @@ pub fn watermarks(page: &Page<'_>) -> Vec<WatermarkInfo> {
     })
 }
 
-/// Remove all watermark envelopes from a page.
 pub fn remove_watermarks(page: &Page<'_>) -> Result<()> {
     let ok = with_pdfium(|| unsafe { ext::FPDFPage_RemoveWatermark(page_handle(page)) });
     if ok == 0 {
@@ -360,7 +348,6 @@ pub fn remove_watermarks(page: &Page<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Remove only the envelope whose GUID matches, preserving other watermarks.
 pub fn remove_watermark_by_guid(page: &Page<'_>, guid: &str) -> Result<()> {
     let wide_guid = to_pdfium(guid);
     let ok = with_pdfium(|| unsafe {
@@ -372,7 +359,6 @@ pub fn remove_watermark_by_guid(page: &Page<'_>, guid: &str) -> Result<()> {
     Ok(())
 }
 
-/// Read the image embedded in a watermark envelope as BGRA pixels.
 pub fn watermark_image(page: &Page<'_>, index: i32) -> Result<Option<SourceBitmap>> {
     let mut bitmap: ext::FPDF_BITMAP = ptr::null_mut();
     let ok = with_pdfium(|| unsafe {
@@ -409,7 +395,6 @@ pub fn watermark_image(page: &Page<'_>, index: i32) -> Result<Option<SourceBitma
     result
 }
 
-/// Read a watermark image back as PNG bytes for the editable source data.
 pub fn watermark_image_png(page: &Page<'_>, index: i32) -> Result<Option<Vec<u8>>> {
     let Some(source) = watermark_image(page, index)? else {
         return Ok(None);

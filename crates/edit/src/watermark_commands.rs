@@ -1,11 +1,8 @@
-//! Reversible watermark commands for the engine executor.
-
 use arc_pdf_model::WatermarkInfo;
 use arc_pdfium::{current_document, Command, EngineError, Result, WatermarkSnapshot};
 
 use crate::watermark::{add_watermark, remove_watermark_by_guid, watermarks};
 
-/// Apply one watermark definition to a document on the engine executor.
 pub fn apply_watermark(snapshot: &WatermarkSnapshot) -> Result<Box<dyn Command>> {
     let document = current_document()?;
     let page = document.page(snapshot.page)?;
@@ -18,8 +15,6 @@ pub fn apply_watermark(snapshot: &WatermarkSnapshot) -> Result<Box<dyn Command>>
     }))
 }
 
-/// Remove a watermark by GUID on the engine executor. Other envelopes on the
-/// same page remain intact.
 pub fn remove_watermark(snapshot: &WatermarkSnapshot) -> Result<Box<dyn Command>> {
     let document = current_document()?;
     let page = document.page(snapshot.page)?;
@@ -33,8 +28,6 @@ pub fn remove_watermark(snapshot: &WatermarkSnapshot) -> Result<Box<dyn Command>
     }))
 }
 
-/// Apply a logical watermark group (one definition across multiple pages) as
-/// one reversible engine command, matching macOS `WatermarkManager.apply`.
 pub fn apply_watermark_group(snapshots: &[WatermarkSnapshot]) -> Result<Box<dyn Command>> {
     for snapshot in snapshots {
         let _ = apply_watermark(snapshot)?;
@@ -44,7 +37,6 @@ pub fn apply_watermark_group(snapshots: &[WatermarkSnapshot]) -> Result<Box<dyn 
     }))
 }
 
-/// Remove a logical watermark group as one reversible engine command.
 pub fn remove_watermark_group(snapshots: &[WatermarkSnapshot]) -> Result<Box<dyn Command>> {
     for snapshot in snapshots {
         let _ = remove_watermark(snapshot)?;
@@ -122,9 +114,6 @@ impl Command for AddWatermarkGroup {
     }
 }
 
-/// PDFium stores a small envelope, not every panel field. Reconstruct what it
-/// can and keep the original panel definition for values that cannot be read
-/// back (spacing/anchor/offset/flatten), matching macOS's manager behaviour.
 fn definition_from_info(
     info: &WatermarkInfo,
     original: &arc_pdf_model::WatermarkDefinition,

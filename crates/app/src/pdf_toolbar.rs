@@ -1,8 +1,3 @@
-//! PDF document toolbar in the single Arc PDF window's titlebar row.
-//!
-//! This slice only draws the toolbar and leaves the content column to
-//! `ReaderState`. Left/right panels are intentionally not rendered yet.
-
 use egui::{Button, Context, Id, IdSalt, Image, Pos2, Rect, Response, TextureHandle, Ui, Vec2};
 use std::collections::HashMap;
 
@@ -20,9 +15,7 @@ const FILL_SIGN_SVG: &[u8] = include_bytes!("../../../assets/svg/mode_fillsign.s
 const PAGES_SVG: &[u8] = include_bytes!("../../../assets/svg/mode_pages.svg");
 const TOOLS_SVG: &[u8] = include_bytes!("../../../assets/svg/mode_tools.svg");
 
-/// Uniform toolbar button height so every item shares the same centre line.
 const TOOLBAR_BUTTON_HEIGHT: f32 = 26.0;
-/// Hit-target width for the leading home and trailing share buttons (no visible border).
 const END_BUTTON_WIDTH: f32 = 44.0;
 const TITLE_WIDTH: f32 = 240.0;
 
@@ -151,11 +144,9 @@ fn icon_button(
 
 pub struct PdfToolbarOutput {
     pub action: Option<PdfToolbarAction>,
-    /// Blank titlebar regions safe for drag / double-click zoom.
     pub blank_rects: Vec<Rect>,
 }
 
-/// Draw the PDF document toolbar into the native titlebar row.
 pub fn toolbar(
     ui: &mut Ui,
     icons: &PdfIcons,

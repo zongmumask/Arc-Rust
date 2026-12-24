@@ -1,14 +1,8 @@
-//! Shared visual tokens. Change `ACCENT_RGB` to re-theme the whole shell.
-
 use egui::Color32;
 
 pub const TOOLBAR_ICON_SIZE: f32 = 22.0;
-/// Distance from the top of the window to the top of a titlebar toolbar icon.
-/// Taken from the Library toolbar so the PDF toolbar and sidebar header share
-/// the same vertical baseline.
 pub const TOOLBAR_ICON_TOP_INSET: f32 = 11.0;
 
-/// Shared window chrome metrics.
 pub const TITLEBAR_HEIGHT: f32 = 42.0;
 pub const TRAFFIC_LIGHTS_WIDTH: f32 = 92.0;
 pub const TRAFFIC_LIGHTS_INSET: f32 = 18.0;

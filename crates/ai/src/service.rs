@@ -1,12 +1,6 @@
-//! Prompt construction and request dispatch, ported from Arc-AI-Core
-//! `Services/AIServiceManager.swift:675-824`. The message order is
-//! behaviourally significant: the context carrier must be LAST so the
-//! system+history prefix stays byte-stable for provider caches.
-
 use crate::error::{AIError, Result};
 use crate::models::{AIMessage, AIMessageRole, AIResponseType, Language, PDFContext};
 
-/// System prompt read-only policy (AIServiceManager.swift:767-782).
 pub const READ_ONLY_POLICY: &str = "You may only read and understand the document. \
 You must refuse requests to edit, annotate, add bookmarks, insert/delete/rotate pages, or save the document. \
 When the user asks to change the document, give exactly one in-app path using the referenced operation. \
@@ -27,7 +21,6 @@ fn task_guidance(response_type: Option<AIResponseType>) -> &'static str {
     }
 }
 
-/// Build the ordered system messages. Mirrors AIServiceManager.swift:758-814.
 pub fn build_system_messages(
     document_title: Option<&str>,
     response_type: Option<AIResponseType>,
@@ -71,9 +64,6 @@ pub fn build_system_messages(
     messages
 }
 
-/// Prune conversation history to a token budget, newest-first
-/// (AIServiceManager.swift:707-738). `charsPerToken = 1.3` from
-/// AIDocumentProcessor.swift:54.
 pub fn prune_history(history: &[AIMessage], budget_tokens: usize) -> Vec<AIMessage> {
     let budget_chars = (budget_tokens as f32 * 1.3) as usize;
     let mut total = 0usize;
@@ -90,8 +80,6 @@ pub fn prune_history(history: &[AIMessage], budget_tokens: usize) -> Vec<AIMessa
     kept
 }
 
-/// Build the trailing, non-persisted context carrier. MUST be the last message
-/// (AIServiceManager.swift:715-719,742-755).
 pub fn context_carrier(context: &PDFContext) -> Option<AIMessage> {
     let mut lines = Vec::new();
     if let Some(title) = &context.document_title {
@@ -115,7 +103,6 @@ pub fn context_carrier(context: &PDFContext) -> Option<AIMessage> {
     }
 }
 
-/// Assemble the full message list sent to the provider.
 pub fn build_request_messages(
     system: &[AIMessage],
     history: &[AIMessage],
@@ -133,7 +120,6 @@ pub fn build_request_messages(
     messages
 }
 
-/// Central service state; request dispatch is delegated to `provider::send_message_stream`.
 pub struct AIService {
     pub enabled: bool,
     pub provider: crate::models::AIProviderType,

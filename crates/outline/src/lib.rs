@@ -1,5 +1,3 @@
-//! PDF outline, user bookmarks and page links.
-
 mod user_bookmarks;
 
 pub use user_bookmarks::{read_user_bookmarks, toggle_user_bookmark};

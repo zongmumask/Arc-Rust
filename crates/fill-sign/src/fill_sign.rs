@@ -1,8 +1,3 @@
-//! Fill & Sign content creation, mirroring ArcPDFKit's kernel mapping:
-//! Text/Date use `FPDF_CreateFreeTextAnnot`, Check/Cross/Signature/Stamp use
-//! `FPDF_CreateTextStampAnnot` with a private `/Name`, and a drawn signature
-//! reuses the reversible Ink annotation path.
-
 use arc_pdf_comment::create_annotation;
 use arc_pdf_model::{AnnotationEdit, FillSignEdit, FillSignTool};
 use arc_pdfium::{to_pdfium, with_pdfium, Annotation, EngineError, Page, Result};
@@ -14,7 +9,6 @@ use std::io::Cursor;
 use std::os::raw::{c_int, c_ulong};
 use std::ptr::NonNull;
 
-/// Create one Fill & Sign block and return its index on the page.
 pub fn create_fill_sign(page: &Page<'_>, edit: &FillSignEdit) -> Result<usize> {
     // Image-backed blocks (Swift `.image` / image signatures) are stamp
     // annotations whose AP is the embedded RGBA image, not text.
@@ -95,9 +89,6 @@ pub fn create_fill_sign(page: &Page<'_>, edit: &FillSignEdit) -> Result<usize> {
     Ok(index as usize)
 }
 
-/// Create a stamp annotation whose appearance is an embedded RGBA image.
-/// This is the Swift path used for `.image` blocks and image signatures:
-/// `createAnnotAsync(.stamp)` + `embedImage` + `/Name`.
 fn create_image_stamp(page: &Page<'_>, edit: &FillSignEdit, bytes: &[u8]) -> Result<usize> {
     let decoded = image::load_from_memory(bytes)
         .map_err(|error| EngineError::new(format!("fill-sign image decode failed: {error}")))?;
@@ -144,9 +135,6 @@ fn create_image_stamp(page: &Page<'_>, edit: &FillSignEdit, bytes: &[u8]) -> Res
     Ok(index as usize)
 }
 
-/// Rasterise typed signature text to a transparent PNG using a scratch
-/// PDFium document. Mirrors Swift `renderTextSignature(_:fontName:inkColor:)`,
-/// which also stores a PNG rather than a live text annotation.
 pub fn render_typed_signature(text: &str) -> Result<Vec<u8>> {
     let font_size = 48.0_f32;
     let page_width = (text.chars().count() as f32 * font_size * 0.62).clamp(80.0, 600.0);

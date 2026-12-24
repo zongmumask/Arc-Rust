@@ -1,10 +1,3 @@
-//! Editor facade over a PDFium `Document`.
-//!
-//! `DocumentEditor` owns the per-document dirty flags, generation counter,
-//! undo history and active sessions. It is deliberately `!Send`: all engine
-//! operations run on the actor/serial thread. Undo registration is available
-//! only through `register_undo` on the UI/model side.
-
 use super::{
     save, undo::Command, CommitGate, CommitPayload, Document, EngineError, PdfSession, Result,
     UndoStack,
@@ -12,7 +5,6 @@ use super::{
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// Dirty channels mirror ArcPDFKit's two persistence paths.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DirtyState {
     pub annotations: bool,
@@ -30,13 +22,11 @@ impl DirtyState {
     }
 }
 
-/// One active session slot with its one-shot commit fence and dirty marker.
 struct ActiveSession {
     gate: CommitGate,
     dirty: bool,
 }
 
-/// Send-safe save result for actor replies.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SaveOutcome {
     pub dirty_before: DirtyState,
@@ -44,7 +34,6 @@ pub struct SaveOutcome {
     pub generation: u64,
 }
 
-/// One erased session handed to the single save entry.
 pub struct PendingSession {
     pub id: u64,
     pub session: Box<dyn PdfSession<Data = CommitPayload>>,
@@ -52,7 +41,6 @@ pub struct PendingSession {
     pub redo: Box<dyn Command>,
 }
 
-/// The single write entry for a document.
 pub struct DocumentEditor {
     document: Document,
     generation: u64,
@@ -96,7 +84,6 @@ impl DocumentEditor {
         self.save_path.as_deref()
     }
 
-    /// Current content generation as the value type shared with render guards.
     pub fn content_generation(&self) -> arc_pdf_model::ContentGeneration {
         arc_pdf_model::ContentGeneration(self.generation)
     }
@@ -113,12 +100,6 @@ impl DocumentEditor {
         self.generation = self.generation.wrapping_add(1);
     }
 
-    /// Mark an annotation-channel change. Memory state is already consistent
-    /// when this returns; persistence happens at the next save.
-    ///
-    /// Annotations live in their own layer. This must NOT advance the content
-    /// generation: doing so would invalidate every preview/tile and re-render
-    /// the page when a highlight is added (§5.6/§5.7).
     pub fn mark_annotation_dirty(&mut self, page: u32) {
         self.dirty.annotations = true;
         if !self.dirty_pages.contains(&page) {
@@ -126,8 +107,6 @@ impl DocumentEditor {
         }
     }
 
-    /// Mark a page-object/content-stream change; the page's content stream is
-    /// regenerated before the next save.
     pub fn mark_content_dirty(&mut self, page: u32) {
         self.dirty.content_streams = true;
         if !self.dirty_pages.contains(&page) {
@@ -141,14 +120,10 @@ impl DocumentEditor {
         self.advance_generation();
     }
 
-    /// UI/model side only. The executor segment of a save must not call this.
     pub fn register_undo(&mut self, undo: Box<dyn Command>, redo: Box<dyn Command>) {
         self.history.register(undo, redo);
     }
 
-    /// Run an undo command with the current document installed on this
-    /// executor. Returns with a consistent memory state and marks the document
-    /// dirty so a later save persists the replayed state.
     pub fn undo(&mut self) -> Result<()> {
         let result = super::with_current_document(&self.document, || self.history.undo());
         if result.is_ok() {
@@ -165,9 +140,6 @@ impl DocumentEditor {
         result
     }
 
-    /// Text replays already regenerated the page content; bump the content
-    /// generation so cached tiles drop and the region repaints. Annotation
-    /// replays keep the cheap annotation-dirty path (§5.6/§5.7).
     fn after_history_replay(&mut self) {
         if self.history.last_content_touched() {
             self.dirty.content_streams = true;
@@ -177,8 +149,6 @@ impl DocumentEditor {
         }
     }
 
-    /// Add an active session slot. Empty sessions are ignored by the save
-    /// commit pass, matching the `isEmpty` contract.
     pub fn add_session(&mut self, dirty: bool) -> u64 {
         let id = self.next_session_id;
         self.next_session_id = self.next_session_id.wrapping_add(1);
@@ -206,8 +176,6 @@ impl DocumentEditor {
         Ok(&mut active.gate)
     }
 
-    /// Commit one typed session through the four-phase protocol. Undo is
-    /// registered here by the model side, after `perform_commit` returns.
     pub fn commit_session<S>(
         &mut self,
         id: u64,
@@ -240,9 +208,6 @@ impl DocumentEditor {
         Ok(committed)
     }
 
-    /// The single write entry: commit all active sessions, flush dirty
-    /// content streams, then atomically save. Undo commands are supplied by
-    /// the UI/model side and registered only after the engine segment.
     pub fn commit_sessions_then_save(
         &mut self,
         destination: &Path,
@@ -298,13 +263,10 @@ impl DocumentEditor {
         Ok(did_commit)
     }
 
-    /// Remove a session slot without committing. Used by cancel/ESC and by
-    /// empty-session cleanup during a tool switch.
     pub fn end_session(&mut self, id: u64) {
         self.sessions.remove(&id);
     }
 
-    /// Cleanup phase for a session after commit.
     pub fn cleanup_session<S: PdfSession>(&mut self, id: u64, session: &mut S) {
         if let Some(active) = self.sessions.get_mut(&id) {
             if active.gate.is_committed() {
@@ -314,7 +276,6 @@ impl DocumentEditor {
         }
     }
 
-    /// Regenerate content streams for dirty pages before writing bytes.
     pub fn flush_dirty_content(&mut self) -> Result<()> {
         if !self.dirty.content_streams {
             return Ok(());

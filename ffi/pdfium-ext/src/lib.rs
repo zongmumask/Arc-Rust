@@ -1,10 +1,3 @@
-//! Consumer-side PDFium extensions migrated from Arc-PDFium.
-//!
-//! The C++ implementations in `cpp/` are compiled against the pinned PDFium
-//! checkout by `build.rs`; this crate exposes their C ABI as raw bindings.
-//! Symbol names and signatures are kept identical to the validated
-//! Arc-macOS extension set (169 entry points).
-
 #![allow(non_upper_case_globals)]
 #![allow(non_camel_case_types)]
 #![allow(non_snake_case)]
@@ -29,8 +22,6 @@ mod tests {
         unsafe { arc_pdfium_sys::FPDF_DestroyLibrary() };
     }
 
-    /// A few representative symbols from different ABI layers must remain
-    /// linkable: public-only, internal-helper, and matrix-aware formfill.
     #[test]
     fn extension_symbols_are_linkable() {
         let symbols: [*const (); 3] = [

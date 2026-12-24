@@ -1,6 +1,3 @@
-//! egui reading canvas: page textures, bounded cache, generation-aware render
-//! requests and full-page/tile rendering.
-
 use arc_pdf_model::{ContentGeneration, PageId, TextSelection};
 use arc_pdf_search::TextSearchHit;
 use arc_pdf_worker::{ActorError, DocumentInfo, PdfiumActor, RenderGuard};
@@ -8,12 +5,12 @@ use arc_pdfium::{
     AnnotationSnapshot, AnnotationSubtype, AnnotationVectorSnapshot, Raster, Rgb, VectorGeometry,
 };
 use egui::{
-    Color32, ColorImage, Context, Id, IdSalt, Pos2, Rect, Sense, TextureHandle, TextureOptions, Ui,
-    Vec2,
+    Color32, ColorImage, Context, Id, IdSalt, Pos2, Rect, Sense, TextureHandle, TextureOptions,
+    Ui, Vec2,
 };
 use futures::channel::oneshot;
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::paint::{paint_batch, PaintBatch, PaintBlendMode, TextureFormat};
 
@@ -27,6 +24,14 @@ const TILE_PX: f32 = 1024.0;
 const PAGE_GAP_PT: f32 = 14.0;
 const MIN_SCALE: f32 = 0.1;
 const MAX_SCALE: f32 = 8.0;
+const PAGE_INDICATOR_WIDTH: f32 = 80.0;
+const PAGE_INDICATOR_HEIGHT: f32 = 40.0;
+const PAGE_INDICATOR_INSET_X: f32 = 50.0;
+const PAGE_INDICATOR_INSET_Y: f32 = 30.0;
+const PAGE_INDICATOR_RADIUS: f32 = 8.0;
+const PAGE_INDICATOR_HOLD: Duration = Duration::from_millis(1500);
+const PAGE_INDICATOR_FADE_IN: Duration = Duration::from_millis(200);
+const PAGE_INDICATOR_FADE_OUT: Duration = Duration::from_millis(300);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ZoomMode {
@@ -41,11 +46,7 @@ pub struct ReaderState {
     zoom_mode: ZoomMode,
     zoom: f32,
     last_scale: f32,
-    /// Local texture-cache epoch: bumped whenever cached rasters must be dropped
-    /// (scale changes, edits, structural reloads).
     generation: u64,
-    /// Worker-side content generation; render guards must carry this value or
-    /// the worker rejects every request as stale.
     content_generation: u64,
     initialized: bool,
     target_format: TextureFormat,
@@ -58,8 +59,6 @@ pub struct ReaderState {
     >,
     search_hits: Vec<TextSearchHit>,
     focused_search_hit: Option<(usize, arc_pdf_model::Rect)>,
-    /// UI-only state for one text-selection gesture (mirrors GPUI
-    /// `SelectionState`): no document mutation, so it never enters save/undo.
     selection: SelectionState,
     selection_pending: Option<SelectionRequest>,
     hover_text: bool,
@@ -70,10 +69,10 @@ pub struct ReaderState {
     last_scale_logged: f32,
     last_raster_scale_logged: f32,
     last_visible_log: String,
-    /// Last scroll offsets of the page area, used to keep the document point
-    /// under the pointer fixed while zooming.
     scroll_offset: f32,
     horizontal_scroll_offset: f32,
+    page_indicator: PageIndicatorState,
+    page_indicator_page: usize,
     pending_go_to_page: Option<usize>,
     pending_go_to_offset: Option<f32>,
     edit_mode_active: bool,
@@ -99,6 +98,50 @@ pub struct ReaderState {
     pub pending_overlay_action: Option<crate::overlays::OverlayAction>,
 }
 
+struct PageIndicatorState {
+    last_activity: Option<Instant>,
+    alpha: f32,
+    alpha_at: Instant,
+}
+
+impl Default for PageIndicatorState {
+    fn default() -> Self {
+        Self {
+            last_activity: None,
+            alpha: 0.0,
+            alpha_at: Instant::now(),
+        }
+    }
+}
+
+impl PageIndicatorState {
+    fn show(&mut self) {
+        self.last_activity = Some(Instant::now());
+    }
+
+    fn opacity(&mut self, ctx: &Context) -> f32 {
+        let now = Instant::now();
+        let holding = self
+            .last_activity
+            .is_some_and(|t| now.duration_since(t) < PAGE_INDICATOR_HOLD);
+        let target = if holding { 1.0 } else { 0.0 };
+        if target > self.alpha {
+            let step = now.duration_since(self.alpha_at).as_secs_f32()
+                / PAGE_INDICATOR_FADE_IN.as_secs_f32();
+            self.alpha = (self.alpha + step).min(1.0);
+        } else if target < self.alpha {
+            let step = now.duration_since(self.alpha_at).as_secs_f32()
+                / PAGE_INDICATOR_FADE_OUT.as_secs_f32();
+            self.alpha = (self.alpha - step).max(0.0);
+        }
+        self.alpha_at = now;
+        if holding || self.alpha != target {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+        self.alpha
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct PagePoint {
     page: usize,
@@ -112,27 +155,17 @@ impl PagePoint {
     }
 }
 
-/// Transient text-selection gesture. `request_id` is bumped on every new
-/// request so stale actor replies are dropped; `committed` prevents a late
-/// reply from creating a second markup after mouse up.
 #[derive(Clone, Debug, Default)]
 struct SelectionState {
     anchor: Option<PagePoint>,
     head: Option<PagePoint>,
     selection: Option<TextSelection>,
     request_id: u64,
-    /// Pointer was released while the final request was still in flight;
-    /// commit once that reply arrives.
     releasing: bool,
     committed: bool,
-    /// Screen origin and layout scale of the page where the gesture began,
-    /// captured while the pointer was down. `visible_page_rects` is cleared
-    /// mid-frame before `finish_selection` runs, so it cannot be relied on at
-    /// commit time to anchor the markup panel.
     page_origin: Option<(Pos2, f32)>,
 }
 
-/// One in-flight actor request belonging to `SelectionState::request_id`.
 #[derive(Debug)]
 enum SelectionRequest {
     HitPoint {
@@ -154,7 +187,6 @@ enum SelectionRequest {
         rx: oneshot::Receiver<Result<Option<TextSelection>, ActorError>>,
     },
 }
-
 
 impl ReaderState {
     pub fn new(
@@ -198,6 +230,8 @@ impl ReaderState {
             last_visible_log: String::new(),
             scroll_offset: 0.0,
             horizontal_scroll_offset: 0.0,
+            page_indicator: PageIndicatorState::default(),
+            page_indicator_page: 0,
             pending_go_to_page: None,
             pending_go_to_offset: None,
             edit_mode_active: false,
@@ -285,18 +319,18 @@ impl ReaderState {
         self.pending_go_to_page = Some(page);
         self.pending_go_to_offset = None;
         self.current_page = page.min(self.page_count().saturating_sub(1));
+        self.page_indicator_page = self.current_page;
+        self.page_indicator.show();
     }
 
-    /// Navigate to a page and align the outline destination's y (in page
-    /// points) to the top of the viewport, matching old `SelectPageWithOffset`.
     pub fn go_to_page_with_offset(&mut self, page: usize, y: f32) {
         self.pending_go_to_page = Some(page);
         self.pending_go_to_offset = Some(y);
         self.current_page = page.min(self.page_count().saturating_sub(1));
+        self.page_indicator_page = self.current_page;
+        self.page_indicator.show();
     }
 
-    /// Visible page textures and their screen rects, used by the Pages view
-    /// flight animation.
     pub fn visible_flight_sources(&self) -> Vec<(usize, TextureHandle, Rect)> {
         self.visible_page_rects
             .iter()
@@ -310,8 +344,6 @@ impl ReaderState {
             .collect()
     }
 
-    /// Edit mode reveals the corresponding Format panel only when an element
-    /// is actually clicked, never on mode selection alone.
     pub fn set_edit_mode(
         &mut self,
         active: bool,
@@ -334,7 +366,6 @@ impl ReaderState {
         self.pending_text_click.take()
     }
 
-    /// Focus one search hit: scroll it into view and paint it distinctly.
     pub fn focus_search_hit(&mut self, page: usize, rect: arc_pdf_model::Rect) {
         self.focused_search_hit = Some((page, rect));
         self.go_to_page_with_offset(page, rect.origin.y);
@@ -368,7 +399,6 @@ impl ReaderState {
         self.set_absolute_scale((self.current_scale() / 1.25).clamp(MIN_SCALE, MAX_SCALE));
     }
 
-    /// Layout scale used by the last rendered frame.
     fn current_scale(&self) -> f32 {
         if self.initialized {
             self.last_scale
@@ -388,7 +418,6 @@ impl ReaderState {
         self.cache.invalidate_generation(self.generation);
     }
 
-    /// Adopt a worker generation after an edit so page textures are re-rendered.
     pub fn apply_edit_generation(&mut self, generation: u64) {
         if generation != self.content_generation {
             self.content_generation = generation;
@@ -396,8 +425,6 @@ impl ReaderState {
         }
     }
 
-    /// Rebuild after a structural page operation (insert/append/rotate/delete/move),
-    /// matching the old `set_document` + `set_content_generation` path.
     pub fn reload_document(&mut self, info: DocumentInfo, actor: &PdfiumActor) {
         self.content_generation = info.generation.0;
         self.generation = info.generation.0;
@@ -549,8 +576,6 @@ impl ReaderState {
         });
     }
 
-    /// Mouse-up: commit immediately if there is no in-flight reply, otherwise
-    /// wait for the last request to resolve before committing.
     fn finish_selection(&mut self, actor: &PdfiumActor, ctx: &Context) {
         self.selection.anchor = None;
         self.selection.head = None;
@@ -786,8 +811,6 @@ impl ReaderState {
         }
     }
 
-    /// Async text hit test for the I-beam cursor, throttled to 4pt cells
-    /// (mirrors GPUI `update_hover_cursor`).
     fn update_hover_cursor(&mut self, actor: &PdfiumActor, page: usize, point: arc_pdf_model::Vec2) {
         let cell = (
             page,
@@ -1517,10 +1540,16 @@ impl ReaderState {
                 ui.add_space(PAGE_GAP_PT);
             }
         });
-        self.scroll_offset = scroll_output.state.clamped_offset().y;
+        let scroll_offset = scroll_output.state.clamped_offset().y;
+        let scrolled = (scroll_offset - self.scroll_offset).abs() > 0.5;
+        self.scroll_offset = scroll_offset;
         self.horizontal_scroll_offset = scroll_output.state.clamped_offset().x;
         if first_visible < self.page_count() {
             self.current_page = first_visible;
+        }
+        if scrolled {
+            self.page_indicator_page = self.current_page;
+            self.page_indicator.show();
         }
         let mut visible_vec: Vec<usize> = visible.iter().copied().collect();
         visible_vec.sort_unstable();
@@ -1545,6 +1574,67 @@ impl ReaderState {
         if let Some(action) = overlay_action {
             self.pending_overlay_action = Some(action);
         }
+        self.draw_page_indicator(ui, viewport);
+    }
+
+    fn draw_page_indicator(&mut self, ui: &mut Ui, viewport: Rect) {
+        let alpha = self.page_indicator.opacity(ui.ctx());
+        if alpha <= 0.0 {
+            return;
+        }
+        let dark = ui.visuals().dark_mode;
+        let total = self.page_count().max(1);
+        let current = (self.page_indicator_page + 1).min(total);
+        let rect = Rect::from_min_size(
+            Pos2::new(
+                viewport.max.x - PAGE_INDICATOR_INSET_X - PAGE_INDICATOR_WIDTH,
+                viewport.max.y - PAGE_INDICATOR_INSET_Y - PAGE_INDICATOR_HEIGHT,
+            ),
+            Vec2::new(PAGE_INDICATOR_WIDTH, PAGE_INDICATOR_HEIGHT),
+        );
+        let fill = if dark {
+            Color32::from_rgb(0x2C, 0x2C, 0x2E)
+        } else {
+            Color32::from_rgb(0xF6, 0xF6, 0xF6)
+        };
+        let muted = if dark {
+            Color32::from_rgb(0x98, 0x98, 0x9D)
+        } else {
+            Color32::from_rgb(0x6E, 0x6E, 0x73)
+        };
+        let fade = |color: Color32| {
+            Color32::from_rgba_unmultiplied(
+                color.r(),
+                color.g(),
+                color.b(),
+                (color.a() as f32 * alpha) as u8,
+            )
+        };
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::centered_and_justified(egui::Direction::TopDown)),
+            |ui| {
+                egui::Frame::default()
+                    .fill(fade(fill))
+                    .corner_radius(PAGE_INDICATOR_RADIUS)
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, -2],
+                        blur: 8,
+                        spread: 0,
+                        color: Color32::from_black_alpha((51.0 * alpha) as u8),
+                    })
+                    .show(ui, |ui| {
+                        ui.centered_and_justified(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!("{current} / {total}"))
+                                    .size(12.0)
+                                    .color(fade(muted)),
+                            );
+                        });
+                    });
+            },
+        );
     }
 
     fn draw_annotations(
@@ -1832,8 +1922,6 @@ struct TileTexture {
 
 struct PageEntry {
     handle: Option<TextureHandle>,
-    /// Raster scale of `handle`; a stand-in from a much smaller zoom must be
-    /// re-rendered when zooming back in, otherwise the page stays blurry.
     handle_scale: f32,
     pending: Option<PendingWhole>,
     tiles: HashMap<(u32, u32), TileTexture>,
@@ -2209,8 +2297,6 @@ fn page_to_view(point: arc_pdf_model::Vec2, page_rect: Rect, page_size: Vec2, sc
     )
 }
 
-/// Map a top-left-origin page rect (e.g. `TextSelection.rects`) into screen
-/// space without flipping Y.
 fn page_view_rect(rect: arc_pdf_model::Rect, page_rect: Rect, scale: f32) -> Rect {
     Rect::from_min_size(
         Pos2::new(
@@ -2288,9 +2374,6 @@ fn raster_to_color_image(raster: &Raster) -> ColorImage {
     ColorImage::new([raster.width, raster.height], pixels)
 }
 
-/// Load a texture while enforcing wgpu's `max_texture_dimension_2d`.
-/// egui-wgpu forwards `ColorImage` dimensions verbatim to `Device::create_texture`,
-/// where an oversized image is a fatal validation error by default.
 pub(crate) fn load_bounded_texture(
     ctx: &Context,
     name: impl Into<String>,
@@ -2451,9 +2534,6 @@ mod tests {
         assert_eq!(image.pixels()[2], Color32::BLUE);
     }
 
-    /// Regression test for the egui selection migration: `press_origin` is
-    /// cleared on release, so the anchor must be captured while the button is
-    /// down rather than in `drag_stopped()`.
     #[test]
     fn drag_selects_text_through_egui_pointer_flow() {
         use egui::{Event, PointerButton, RawInput};

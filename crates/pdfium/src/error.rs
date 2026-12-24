@@ -1,5 +1,3 @@
-//! Engine errors shared by the Rust PDFium wrapper classes.
-
 use thiserror::Error;
 
 #[derive(Debug, Error)]

@@ -1,6 +1,3 @@
-//! Cross-platform recent-documents store, mirroring macOS
-//! `RecentDocumentsStore`: newest first, deduplicated, capped at 50.
-
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs;
@@ -14,11 +11,8 @@ pub struct RecentEntry {
     pub path: PathBuf,
     pub starred: bool,
     pub last_opened: u64,
-    /// Last viewed page index (0-based), mirroring macOS `RecentDocument.pageIndex`.
     #[serde(default)]
     pub page_index: usize,
-    /// Vertical reading offset within that page, in PDF points from the page
-    /// top. Mirrors macOS `RecentDocument.yOffset`.
     #[serde(default)]
     pub y_offset: f32,
 }
@@ -74,7 +68,6 @@ fn now_millis() -> u64 {
         .unwrap_or(0)
 }
 
-/// Remember a document as the most recent one, preserving its starred state.
 pub fn record(path: &Path) {
     let mut entries = load();
     let now = now_millis();
@@ -101,7 +94,6 @@ pub fn record(path: &Path) {
     save(&entries);
 }
 
-/// Reading position for a document, if it is in the recent-documents store.
 pub fn reading_position(path: &Path) -> Option<(usize, f32)> {
     load()
         .into_iter()
@@ -109,8 +101,6 @@ pub fn reading_position(path: &Path) -> Option<(usize, f32)> {
         .map(|entry| (entry.page_index, entry.y_offset))
 }
 
-/// Update only the reading position (page index + page-relative y offset).
-/// Mirrors macOS `RecentDocumentsStore.updateReadingPosition`.
 pub fn update_reading_position(path: &Path, page_index: usize, y_offset: f32) {
     let mut entries = load();
     if let Some(entry) = entries
@@ -123,8 +113,6 @@ pub fn update_reading_position(path: &Path, page_index: usize, y_offset: f32) {
     }
 }
 
-/// Mark a document as just opened: bump `last_opened` and move it to the
-/// front so it sorts to the top. Mirrors macOS `touchLastOpenedAt`.
 pub fn touch_last_opened_at(path: &Path) {
     let mut entries = load();
     if let Some(index) = entries
@@ -149,7 +137,6 @@ pub fn set_starred(path: &Path, starred: bool) {
     }
 }
 
-/// Remove all recent documents (`File ▸ Open Recent ▸ Clear Menu`).
 pub fn clear() {
     save(&[]);
 }

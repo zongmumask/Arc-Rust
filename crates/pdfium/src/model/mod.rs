@@ -1,6 +1,3 @@
-//! PDFium handle wrappers. Every type here owns or borrows an FPDF handle and
-//! must be accessed through the crate's serial domain.
-
 pub(crate) mod annotation;
 pub(crate) mod bookmark;
 pub(crate) mod document;

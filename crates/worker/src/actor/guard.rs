@@ -1,23 +1,9 @@
-//! Shared request state used by preview and tile renders.
-//!
-//! A guard carries three independent things:
-//! * cancellation (`valid`) and content generation,
-//! * render identity (document/page/role/tile/scale bucket/flags) and priority,
-//! * the latest published thread-safe viewport snapshot for its page.
-//!
-//! The UI publishes viewport changes; the PDFium worker only reads atomics and
-//! this snapshot. It never touches GPUI state. `can_render_in_region` is the
-//! second checkpoint, evaluated immediately before an FPDF call.
-
 use arc_pdf_model::{ContentGeneration, DocumentId, PageId, Rect};
 use arc_pdf_render::{Priority, RenderKey, ScaleBucket, Viewport};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex;
 
-/// Which band a request belongs to. This decides the region re-check at the
-/// second checkpoint. `TilePrefetch` exists for the explicitly bounded tile
-/// prefetch strategy and is never implied by preview prefetch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenderScope {
     VisibleTile,
@@ -58,8 +44,6 @@ impl Default for RenderGuard {
 }
 
 impl RenderGuard {
-    /// Legacy constructor for requests without viewport semantics (thumbnails,
-    /// tests). Prefer `for_preview` / `for_tile` on reader paths.
     pub fn new(valid: bool) -> Self {
         let key = RenderKey::preview(
             DocumentId(0),
@@ -123,7 +107,6 @@ impl RenderGuard {
         )
     }
 
-    /// Snapshot the content generation this request participates in.
     pub fn with_generation(valid: bool, generation: ContentGeneration) -> Self {
         let guard = Self::new(valid);
         guard.set_generation(generation);
@@ -138,8 +121,6 @@ impl RenderGuard {
         ContentGeneration(self.version.load(Ordering::SeqCst))
     }
 
-    /// Render key with the live generation applied (the stored key may have been
-    /// built before a `set_generation` call).
     pub fn key(&self) -> RenderKey {
         let mut key = self.identity.key;
         key.generation = self.generation();
@@ -154,8 +135,6 @@ impl RenderGuard {
         self.identity.scope
     }
 
-    /// Publish the most recent viewport for this request. Called on the UI
-    /// thread; the worker only reads the resulting snapshot.
     pub fn publish_viewport(&self, viewport: &Viewport, page_rect: Rect, content_height: f32) {
         let mut state = self
             .region
@@ -167,14 +146,10 @@ impl RenderGuard {
         state.has_viewport = true;
     }
 
-    /// Visible and unchanged since the request was enqueued.
     pub fn can_render(&self, current: ContentGeneration) -> bool {
         self.valid() && self.generation() == current
     }
 
-    /// Second checkpoint: identity, generation and the published region must
-    /// all still match. Without a published viewport this degrades to the
-    /// generation check, preserving behaviour for non-reader callers.
     pub fn can_render_in_region(&self, current: ContentGeneration) -> bool {
         if !self.can_render(current) {
             return false;
@@ -200,8 +175,6 @@ impl RenderGuard {
         }
     }
 
-    /// Visibility re-check across a generation boundary after the worker has
-    /// already started a request.
     pub fn matches(&self, visible: bool, current: ContentGeneration) -> bool {
         self.can_render(current) && visible
     }

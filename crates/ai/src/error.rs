@@ -1,5 +1,3 @@
-//! Typed errors ported from Arc-AI-Core `Models/AIError.swift:12-134`.
-
 use thiserror::Error;
 
 pub type Result<T> = std::result::Result<T, AIError>;

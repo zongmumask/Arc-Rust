@@ -1,43 +1,24 @@
-//! Undo/redo command infrastructure for the L2 wrapper.
-//!
-//! Mirrors ArcPDFKit's command pattern: a command owns the replay parameters
-//! for both directions, and the per-document history keeps undo and redo
-//! stacks symmetrical. Returning from `undo`/`redo` leaves the in-memory model
-//! consistent; persistence is a later, explicit step.
-
 use std::collections::VecDeque;
 
-/// An executable, reversible editing command.
 pub trait Command: std::fmt::Debug {
     fn label(&self) -> &'static str;
-    /// Apply the command, returning its inverse. The inverse captures all
-    /// replay parameters so undo never depends on ephemeral view state.
     fn execute(&self) -> super::Result<Box<dyn Command>>;
-    /// Whether replaying this command rewrites page content (text objects).
-    /// Content commands must advance the content generation so the view drops
-    /// stale tiles; annotation-only commands keep the cheap annotation path.
     fn touches_content(&self) -> bool {
         false
     }
 }
 
-/// One history entry; both fields own their command, matching the Swift
-/// "action lifetime = undo item lifetime" invariant.
 #[derive(Debug)]
 struct Entry {
     undo: Box<dyn Command>,
     redo: Box<dyn Command>,
 }
 
-/// Per-document undo/redo stacks. UI/model code registers commands; the
-/// engine serial segment must not touch this type.
 #[derive(Debug, Default)]
 pub struct UndoStack {
     undo: VecDeque<Entry>,
     redo: VecDeque<Entry>,
     limit: usize,
-    /// Whether the most recent undo/redo replay rewrote page content, so the
-    /// editor can advance the content generation (and repaint) accordingly.
     last_content_touched: bool,
 }
 
@@ -51,13 +32,10 @@ impl UndoStack {
         }
     }
 
-    /// Whether the last `undo`/`redo` replay touched page content.
     pub fn last_content_touched(&self) -> bool {
         self.last_content_touched
     }
 
-    /// Register the result of an executed command. The caller supplies the
-    /// inverse returned by `Command::execute`.
     pub fn register(&mut self, undo: Box<dyn Command>, redo: Box<dyn Command>) {
         if self.undo.len() >= self.limit {
             self.undo.pop_front();
@@ -82,9 +60,6 @@ impl UndoStack {
         self.redo.back().map(|entry| entry.redo.label())
     }
 
-    /// Execute the inverse, then symmetrically register the redo side. The
-    /// inverse may itself return a different inverse; prefer it when present
-    /// so repeated undo/redo keeps working after parameter-changing executors.
     pub fn undo(&mut self) -> super::Result<()> {
         self.last_content_touched = false;
         let Some(entry) = self.undo.pop_back() else {
@@ -115,8 +90,6 @@ impl UndoStack {
         Ok(())
     }
 
-    /// Drop undo entries owned by a temporary session token while preserving
-    /// committed model-level entries. The token identity is the grouping key.
     pub fn remove_session_actions(&mut self, token: usize) {
         self.undo
             .retain(|entry| entry.undo.session_token() != token);
@@ -125,7 +98,6 @@ impl UndoStack {
     }
 }
 
-/// Default hook for commands that don't belong to a temporary session.
 pub trait CommandExt: Command {
     fn session_token(&self) -> usize {
         0

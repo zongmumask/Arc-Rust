@@ -1,9 +1,3 @@
-//! High-DPI SVG icon loading for egui.
-//!
-//! The old GPUI path rasterized icons at device scale. Here we do the same:
-//! rasterize each SVG at `size_pt * pixels_per_point`, then tint it to white so
-//! callers can apply their own color via `Image::tint`.
-
 use egui::{Color32, ColorImage, Context, SizeHint, TextureHandle, TextureOptions};
 
 pub fn white_icon(

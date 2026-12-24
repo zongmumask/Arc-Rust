@@ -1,13 +1,3 @@
-//! Document-scoped, compressed preview cache with the Swift app's eviction
-//! policy: WebP bytes, insertion timestamp, one oldest entry evicted when the
-//! byte budget is exceeded. Reads decode off the UI thread.
-//!
-//! Keys encode every parameter that changes the rendered pixels: page, scale
-//! bucket, theme/annotation/form flags and content generation. The legacy
-//! page-only key is a known defect in the Swift app (§5.3 / §8 of the
-//! migration spec) and must not be reproduced here: a stale preview rendered
-//! with different parameters must never be served.
-
 use arc_pdf_model::{ContentGeneration, DocumentId, PageId};
 use arc_pdf_render::{decode_rgba, encode_rgba, RenderFlags, ScaleBucket};
 use std::collections::HashMap;
@@ -22,18 +12,11 @@ pub struct DecodeResult {
     pub pixels: Vec<u8>,
 }
 
-/// Full preview cache identity. `generation` is deliberately part of the key
-/// so a mutation can never serve pixels from before the edit, even if the
-/// request is still in flight when the edit lands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PreviewKey {
     pub document: DocumentId,
     pub page: PageId,
     pub bucket: ScaleBucket,
-    /// Exact raster scale (f32 bits). pdfcraft puts the render side into the
-    /// revision so a different zoom never reuses a resampled raster; the
-    /// coarse bucket alone would serve a blurry same-bucket image. `0` means
-    /// legacy callers that did not pin an exact scale.
     pub scale_bits: u32,
     pub flags: RenderFlags,
     pub generation: ContentGeneration,
@@ -57,7 +40,6 @@ impl PreviewKey {
         }
     }
 
-    /// Exact-scale key: the raster is rendered at `scale` and pinned to it.
     pub fn exact(
         document: DocumentId,
         page: PageId,
@@ -100,8 +82,6 @@ impl PreviewCache {
         }
     }
 
-    /// Compressed bytes. Encoding happens on the caller's (background) thread;
-    /// the cache itself is owned by the UI entity and never crosses threads.
     pub fn insert_rgba(&mut self, key: PreviewKey, pixels: &[u8], width: u32, height: u32) -> bool {
         let Ok(encoded) = encode_rgba(pixels, width, height) else {
             return false;
@@ -119,7 +99,6 @@ impl PreviewCache {
         while self.used > self.budget && self.evict_oldest() {}
     }
 
-    /// Compressed bytes; a hit refreshes LRU recency.
     pub fn compressed(&mut self, key: &PreviewKey) -> Option<&[u8]> {
         let now = Instant::now();
         let entry = self.entries.get_mut(key)?;
@@ -132,8 +111,6 @@ impl PreviewCache {
         while self.used > self.budget && self.evict_oldest() {}
     }
 
-    /// Response to a platform memory warning: halve the byte budget and evict
-    /// immediately instead of waiting for the next insertion.
     pub fn on_memory_pressure(&mut self) {
         self.set_budget(self.budget / 2);
     }
@@ -153,8 +130,6 @@ impl PreviewCache {
         }
     }
 
-    /// Drop every cached entry for a page, regardless of parameters. Used on
-    /// structural page changes where the generation alone is insufficient.
     pub fn remove_page(&mut self, page: PageId) {
         let keys: Vec<PreviewKey> = self
             .entries
@@ -167,7 +142,6 @@ impl PreviewCache {
         }
     }
 
-    /// Drop every entry whose content generation differs from `current`.
     pub fn retain_generation(&mut self, current: ContentGeneration) {
         let stale: Vec<PreviewKey> = self
             .entries
@@ -180,9 +154,6 @@ impl PreviewCache {
         }
     }
 
-    /// Re-key retained previews after an in-place text edit. The pixels are
-    /// stale only inside the reflowed paragraph, which the tile layer repaints;
-    /// keeping them avoids dropping to an empty page when the page is revisited.
     pub fn rekey_generation(&mut self, from: ContentGeneration, to: ContentGeneration) {
         if from == to {
             return;
@@ -196,10 +167,6 @@ impl PreviewCache {
         }
     }
 
-    /// Re-key retained previews like `rekey_generation`, but discard entries
-    /// for `dirty_page`. A preview rendered before a page-object move still
-    /// shows the object at its old position; reusing it would flash that stale
-    /// image until fresh tiles arrive. The page re-renders its preview instead.
     pub fn rekey_generation_except_page(
         &mut self,
         from: ContentGeneration,
@@ -240,8 +207,6 @@ impl PreviewCache {
         self.entries.is_empty()
     }
 
-    /// Oldest-by-recency victim. Returns `false` when the cache is empty so
-    /// budget loops terminate.
     fn evict_oldest(&mut self) -> bool {
         let oldest = self
             .entries

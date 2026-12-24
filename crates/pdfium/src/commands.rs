@@ -1,12 +1,6 @@
-//! Executor-side current document and shared command DTOs.
-//!
-//! A command never captures an `FPDF_DOCUMENT` handle; the actor installs its
-//! owned document here before running history.
-
 use crate::{Document, EngineError, Result};
 use arc_pdf_model::{PageId, WatermarkDefinition};
 
-/// Send-safe description of one watermark commit.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WatermarkSnapshot {
     pub page: PageId,

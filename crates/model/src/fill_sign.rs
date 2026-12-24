@@ -1,10 +1,3 @@
-//! Send-safe Fill & Sign content description shared by UI, actor and engine.
-//!
-//! Mirrors the Swift kernel mapping: Text/Date are FreeText annotations,
-//! Check/Cross/Signature/Stamp are text stamps (with `/Name`), and a drawn
-//! signature is an Ink annotation. Widget form fields use the separate
-//! `FormHandler` path and never create these edits.
-
 use crate::{PageId, Rect, Vec2};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,7 +8,6 @@ pub enum FillSignTool {
     Check,
     Cross,
     Stamp,
-    /// Image stamp (`/Name=/Image Stamp`), same as Swift `.image`.
     Image,
 }
 
@@ -32,8 +24,6 @@ impl FillSignTool {
         }
     }
 
-    /// Stamp `/Name` markers, aligned byte-for-byte with Swift
-    /// `FillSignContentType.stampName` so files cross-read on both sides.
     pub fn annot_name(self) -> &'static str {
         match self {
             Self::Text => "FillSignText",
@@ -63,16 +53,11 @@ impl FillSignTool {
 pub struct FillSignEdit {
     pub page: PageId,
     pub tool: FillSignTool,
-    /// Bounding box in page view space (top-left origin, PDF points).
     pub rect: Rect,
-    /// Content for text/date/stamp blocks. Drawn signatures ignore this.
     pub text: String,
-    /// Ink path in page view space; only used by `FillSignTool::Signature`
-    /// when the user draws instead of dropping a text signature.
     pub points: Vec<Vec2>,
     pub color: (f32, f32, f32),
     pub font_size: f32,
-    /// Encoded PNG/JPEG bytes for `Image` (and image-backed signatures).
     pub image_bytes: Option<Vec<u8>>,
 }
 

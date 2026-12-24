@@ -1,9 +1,3 @@
-//! Send-safe description of a drawing annotation.
-//!
-//! Used as the payload for creation/removal commands so every toolbar tool
-//! has one reversible representation, matching Swift's `DrawingStroke` /
-//! `DrawingShape` snapshots crossing the pdfium queue boundary.
-
 use crate::{PageId, Rect, Vec2};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,28 +33,19 @@ impl AnnotationKind {
 pub struct AnnotationEdit {
     pub page: PageId,
     pub kind: AnnotationKind,
-    /// Bounding box in page view space (top-left origin, PDF points).
     pub rect: Rect,
-    /// Ink path points in page view space; empty for non-ink kinds.
     pub points: Vec<Vec2>,
     pub color: (f32, f32, f32),
     pub opacity: f32,
     pub line_width: f32,
-    /// Sticky-note contents or sticker glyph.
     pub contents: String,
 }
 
-/// Send-safe editable description of an existing annotation.
-///
-/// Unlike `AnnotationEdit` (which describes a drawable annotation suitable for
-/// creation/removal), this snapshot carries every field a typed annotation
-/// inspector can edit, including PDF dictionary keys and markup quad points.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnnotationState {
     pub page: PageId,
     pub index: usize,
     pub subtype_raw: i32,
-    /// Bounding box in page view space (top-left origin, PDF points).
     pub rect: Rect,
     pub color: (f32, f32, f32),
     pub alpha: f32,
@@ -71,7 +56,6 @@ pub struct AnnotationState {
     pub title: String,
     pub name: String,
     pub date_format: String,
-    /// PDF user space quad points: `[x1, y1, x2, y2, x3, y3, x4, y4]`.
     pub quads: Vec<[f32; 8]>,
     pub shape_type: String,
 }

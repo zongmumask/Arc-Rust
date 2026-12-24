@@ -1,5 +1,3 @@
-//! egui replacement for the old GPUI right inspector and its format panels.
-
 use egui::{Color32, Context, Image, Response, TextureHandle, Ui, Vec2};
 use std::collections::HashMap;
 use crate::icons::white_icon;
@@ -146,7 +144,6 @@ impl IconSet {
     }
 }
 
-
 pub struct InspectorState {
     open: bool,
     width: f32,
@@ -200,7 +197,6 @@ impl InspectorState {
         }
     }
 
-    /// Rendered width, easing to/from zero when toggling the inspector.
     pub fn animated_width(&mut self, ctx: &egui::Context) -> f32 {
         if self.dragging {
             self.anim.snap(self.width());
@@ -444,8 +440,6 @@ impl InspectorState {
             self.pending_object_action = Some(crate::edit_objects::ObjectAction::ApplyLink);
         }
     }
-
-
 
 }
 

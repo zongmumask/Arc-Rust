@@ -1,10 +1,3 @@
-//! Generic drawing-annotation creation/removal and read-back.
-//!
-//! Mirrors Swift's `InkDrawingSession`, `ShapeDrawingSession`,
-//! `StickyNoteTool` and `EmojiStickerTool`: the tool only supplies a
-//! send-safe snapshot, this module writes the PDFium annotation and a
-//! hand-built appearance stream, and undo/redo replay uses the same snapshot.
-
 use crate::markup;
 use arc_pdf_model::{AnnotationEdit, AnnotationKind, AnnotationState, Rect};
 use arc_pdfium::{to_pdfium, with_pdfium, Annotation, EngineError, Page, Result};
@@ -18,7 +11,6 @@ const SHAPE_TYPE_KEY_NAME: &str = "QLShapeType";
 
 type InkStrokes = Vec<Vec<sys::FS_POINTF>>;
 
-/// Create one drawing annotation and return its index on the page.
 pub fn create_annotation(page: &Page<'_>, edit: &AnnotationEdit) -> Result<usize> {
     let height = page.size()?.height;
     let raw = match edit.kind {
@@ -122,7 +114,6 @@ pub fn create_annotation(page: &Page<'_>, edit: &AnnotationEdit) -> Result<usize
     Ok(index as usize)
 }
 
-/// Remove one annotation. Symmetric with `create_annotation` for undo/redo.
 pub fn remove_annotation(page: &Page<'_>, index: usize) -> Result<()> {
     let ok = with_pdfium(|| unsafe {
         sys::FPDFPage_RemoveAnnot(page.handle(), index as std::os::raw::c_int)
@@ -133,11 +124,6 @@ pub fn remove_annotation(page: &Page<'_>, index: usize) -> Result<()> {
     Ok(())
 }
 
-/// Snapshot every inspector-editable field of an existing annotation.
-///
-/// Geometry stays in page-view space (top-left origin) so it can be compared
-/// directly with the UI's annotation layer rect. Quad points stay in PDF user
-/// space, matching `FPDFAnnot_GetAttachmentPoints`.
 pub fn annotation_state_at(page: &Page<'_>, index: usize) -> Option<AnnotationState> {
     let raw = with_pdfium(|| unsafe {
         sys::FPDFPage_GetAnnot(page.handle(), index as std::os::raw::c_int)
@@ -206,9 +192,6 @@ pub fn annotation_state_at(page: &Page<'_>, index: usize) -> Option<AnnotationSt
     })
 }
 
-/// Write the edited inspector state back without changing the annotation's
-/// identity. Markup subtypes may be converted among 9..=12; every other
-/// subtype is left untouched.
 pub fn update_annotation(page: &Page<'_>, index: usize, state: &AnnotationState) -> Result<()> {
     let raw = with_pdfium(|| unsafe {
         sys::FPDFPage_GetAnnot(page.handle(), index as std::os::raw::c_int)
@@ -289,8 +272,6 @@ pub fn update_annotation(page: &Page<'_>, index: usize, state: &AnnotationState)
     Ok(())
 }
 
-/// Read back enough state to recreate an annotation. Used by the eraser so a
-/// whole drag is one reversible command.
 pub fn annotation_edit_at(page: &Page<'_>, index: usize) -> Option<AnnotationEdit> {
     let annot = with_pdfium(|| unsafe {
         sys::FPDFPage_GetAnnot(page.handle(), index as std::os::raw::c_int)
@@ -387,11 +368,6 @@ pub fn annotation_edit_at(page: &Page<'_>, index: usize) -> Option<AnnotationEdi
     })
 }
 
-/// Translate an ink annotation by `dx`/`dy` in PDF user space (bottom-left
-/// origin). Mirrors macOS `InkAnnotationView.commitChangesToAnnotation`:
-/// transform every `/InkList` stroke, update `/Rect`, and rebuild the
-/// appearance stream. Returns the old and new strokes so the caller can
-/// register a reversible undo command.
 pub fn move_ink_annotation(
     page: &Page<'_>,
     index: usize,
@@ -750,10 +726,6 @@ impl AnnotationSubtypeLocal {
     }
 }
 
-/// Build the Sticky Note appearance from `assets/svg/markup_note.svg`.
-///
-/// The SVG's viewBox is 0 0 20 20 with a top-left origin; PDF annotation
-/// appearance coordinates use a bottom-left origin, so `y` is flipped here.
 fn build_note_icon(rect: &sys::FS_RECTF, color: (f32, f32, f32)) -> String {
     let x = |value: f32| rect.left + value;
     let y = |value: f32| rect.bottom + 20.0 - value;

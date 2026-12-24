@@ -1,7 +1,3 @@
-//! Per-document chat history, ported from Arc-AI-Core
-//! `Services/AIChatHistoryStore.swift`. Dual cap: 40 in memory / 200 on disk,
-//! 0.5s debounced writes, image data stripped before every write.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -19,8 +15,6 @@ pub struct ChatHistoryFile {
     pub messages: Vec<AIMessage>,
 }
 
-/// Filesystem-safe document key: base64 of the standardized path with `/`,
-/// `+`, `=` replaced/stripped (Document+ChatHistory.swift:9-32).
 pub fn document_key(path: &str) -> String {
     let standardized = std::fs::canonicalize(path)
         .unwrap_or_else(|_| PathBuf::from(path))
@@ -63,7 +57,6 @@ fn strip_image_data(messages: &mut [AIMessage]) {
     }
 }
 
-/// Disk-backed store. Writes are explicit (the host schedules the 0.5s debounce).
 pub struct ChatHistoryStore {
     base_dir: PathBuf,
 }
@@ -119,7 +112,6 @@ impl ChatHistoryStore {
         let _ = std::fs::remove_file(self.file_for(document_id));
     }
 
-    /// Evict oldest documents beyond `max_documents` (AIChatHistoryStore:107-123).
     pub fn evict_if_needed(&self, max_documents: usize) {
         let Ok(entries) = std::fs::read_dir(&self.base_dir) else {
             return;
@@ -142,8 +134,6 @@ impl ChatHistoryStore {
     }
 }
 
-/// In-memory multi-document history with the 40-message cap
-/// (AIServiceManager.swift:59,80-96).
 pub struct HistoryManager {
     pub current_document_id: String,
     pub messages: Vec<AIMessage>,

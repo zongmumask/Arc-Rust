@@ -1,5 +1,3 @@
-//! Engine façade for UI, CLI and C ABI adapters.
-
 pub use arc_pdf_comment as comment;
 pub use arc_pdf_edit as edit;
 pub use arc_pdf_export as export;

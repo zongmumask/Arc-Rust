@@ -1,14 +1,8 @@
-//! Read-only AI tools, ported from Arc-AI-Core `Tools/`.
-//! The model may only read/understand the document; the sole side-effect tool
-//! is `go_to_page` (NavigationTools.swift:10-34). Write tools are deliberately
-//! absent from the registry, matching AIToolExecutionService.swift:297-311.
-
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AIError, Result};
 
-/// `AIToolDefinition` — AIToolModels.swift:13-...
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AIToolDefinition {
     pub name: String,
@@ -16,7 +10,6 @@ pub struct AIToolDefinition {
     pub parameters: serde_json::Value,
 }
 
-/// `AIToolCall` — AIToolModels.swift
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AIToolCall {
     pub id: String,
@@ -30,8 +23,6 @@ pub struct AIToolResult {
     pub content: String,
 }
 
-/// A read-only tool the model can call. The PDF side is supplied by the host
-/// through `ToolContext` so this crate stays PDFium-free.
 #[async_trait]
 pub trait AITool: Send + Sync {
     fn definition(&self) -> AIToolDefinition;
@@ -39,13 +30,11 @@ pub trait AITool: Send + Sync {
         -> Result<String>;
 }
 
-/// Host-provided document seam. Mirrors `PDFDocumentContext` protocol.
 pub struct ToolContext {
     pub title: String,
     pub page_count: usize,
     pub file_path: String,
     pub supports_vision: bool,
-    /// Implementing these is supplied by the host (arc-pdf-shell) via closures.
     pub page_text: PageTextFn,
     pub search: SearchFn,
     pub list_annotations: ListAnnotationsFn,
@@ -281,9 +270,6 @@ impl AITool for ProcessDocument {
     }
 }
 
-/// The read-only registry — exactly the eight tools above. Write tools
-/// (`create_bookmarks`, annotation editing, page manipulation) are intentionally
-/// NOT registered; bookmark insertion is a user-confirmed UI action.
 pub fn read_only_tools() -> Vec<Box<dyn AITool>> {
     vec![
         Box::new(GetDocumentInfo),
@@ -297,13 +283,10 @@ pub fn read_only_tools() -> Vec<Box<dyn AITool>> {
     ]
 }
 
-/// Tool-loop constants from AIToolExecutionService.swift:30-37.
 pub const MAX_ITERATIONS: usize = 100;
 pub const TOKEN_BUDGET: usize = 50_000;
 pub const CONVERGENCE_CHARS: usize = 60;
 
-/// Compress a tool result to head 2000 + tail 1000 when longer than 3000 chars
-/// (AIToolExecutionService.swift:321-334).
 pub fn compress_tool_result(text: &str) -> String {
     if text.chars().count() <= 3000 {
         return text.to_string();

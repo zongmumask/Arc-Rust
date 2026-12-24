@@ -1,10 +1,3 @@
-//! Direct PDF content-object edits used by Edit work mode.
-//!
-//! Swift's `ImageEditSession` / `VectorGraphicEditSession` operate on
-//! `FPDF_PAGEOBJECT` and write the content stream. This module exposes the
-//! same primitive operations through send-safe snapshots so the actor can
-//! register symmetric undo commands.
-
 use arc_pdf_model::{PageId, Rect, Vec2};
 use arc_pdfium::{with_pdfium, EngineError, Page, PdfMatrix, Result};
 use arc_pdfium_ext as ext;
@@ -85,7 +78,6 @@ unsafe extern "C" fn read_block(
     1
 }
 
-/// Insert a JPEG/PNG image object at `rect` and return its object index.
 pub fn create_image(page: &Page<'_>, edit: &ImageEdit) -> Result<usize> {
     let bytes = std::fs::read(&edit.path)
         .map_err(|error| EngineError::new(format!("read image failed: {error}")))?;
@@ -114,10 +106,6 @@ pub fn create_image(page: &Page<'_>, edit: &ImageEdit) -> Result<usize> {
     object_index(page, object)
 }
 
-/// Create an empty text object at a top-left page point. macOS
-/// `TextCreateSession` shows an empty input box first and only writes a text
-/// object when the user types; PDFium needs the object to exist before our
-/// `TextModel` write-back can address it, so we insert it with no characters.
 pub fn create_text(page: &Page<'_>, point: Vec2, font_size: f32) -> Result<usize> {
     let page_height = page.size()?.height;
     let font = CString::new("Helvetica").map_err(|_| EngineError::new("invalid font name"))?;

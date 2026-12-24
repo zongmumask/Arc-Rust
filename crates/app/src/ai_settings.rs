@@ -1,6 +1,3 @@
-//! Persisted AI settings, mirroring old GPUI `crates/shell/src/settings.rs`.
-//! API keys are stored in plaintext JSON by design, matching the old port.
-
 use serde::{Deserialize, Serialize};
 use std::{env, fs, path::PathBuf};
 
@@ -69,7 +66,6 @@ impl Default for AiSettings {
 struct Store {
     #[serde(default)]
     ai: AiSettings,
-    /// Preserve keys written by the old GPUI settings store.
     #[serde(flatten)]
     extra: std::collections::HashMap<String, serde_json::Value>,
 }

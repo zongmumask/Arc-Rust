@@ -1,9 +1,5 @@
-//! Value types ported from Arc-AI-Core `Models/AIModels.swift`.
-//! Enum serde names match the Swift rawValues exactly for history compatibility.
-
 use serde::{Deserialize, Serialize};
 
-/// `AIProviderType` — AIModels.swift:13-38
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AIProviderType {
@@ -54,7 +50,6 @@ impl AIProviderType {
         }
     }
 
-    /// `supportsVision` in Swift — the `render_page` tool is withheld when false.
     pub fn supports_vision(self) -> bool {
         matches!(
             self,
@@ -63,7 +58,6 @@ impl AIProviderType {
     }
 }
 
-/// `AIMessageRole` — AIModels.swift:43-48
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AIMessageRole {
@@ -73,7 +67,6 @@ pub enum AIMessageRole {
     Tool,
 }
 
-/// `AIResponseType` — AIModels.swift:124-146
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AIResponseType {
@@ -113,15 +106,12 @@ pub enum DiagramType {
     Mermaid,
 }
 
-/// `AIMessage` — AIModels.swift:53-109. `displayText` is the short bubble text;
-/// `content` is the full prompt text sent to the model.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AIMessage {
     pub role: AIMessageRole,
     pub content: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_text: Option<String>,
-    /// Unix milliseconds. Swift uses Date; JSON history stores a number here.
     pub timestamp: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<serde_json::Value>,
@@ -158,7 +148,6 @@ impl AIMessage {
     }
 }
 
-/// `AIResponse` — AIModels.swift:151-191
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AIResponse {
     pub content: String,
@@ -174,7 +163,6 @@ pub struct AIResponse {
     pub content_type: Option<AIResponseType>,
 }
 
-/// `PDFContext` — AIModels.swift:196-220. `page_number` is 1-based.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PDFContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -187,7 +175,6 @@ pub struct PDFContext {
     pub context_string: Option<String>,
 }
 
-/// `Language` — AIModels.swift:225-291. rawValue is the language code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Language {
     #[serde(rename = "zh-Hans")]
@@ -267,7 +254,6 @@ impl Language {
     }
 }
 
-/// `AIModelDefinition` — AIModels.swift:296-302
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AIModelDefinition {
     pub id: String,
@@ -283,7 +269,6 @@ fn models(ids: &[(&str, &str)]) -> Vec<AIModelDefinition> {
         .collect()
 }
 
-/// `AIProviderModels` — AIModels.swift:307-389 (exact IDs preserved).
 pub fn models_for(provider: AIProviderType) -> Vec<AIModelDefinition> {
     match provider {
         AIProviderType::Anthropic => models(&[
@@ -334,7 +319,6 @@ pub fn default_models(provider: AIProviderType) -> Vec<String> {
         .collect()
 }
 
-/// `ProcessAction` — AIDocumentProcessor.swift:14-27
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ProcessAction {

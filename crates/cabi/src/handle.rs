@@ -11,13 +11,10 @@ pub(crate) fn hooks() -> &'static Mutex<Option<ArcPdfHostHooks>> {
     HOST_HOOKS.get_or_init(|| Mutex::new(None))
 }
 
-/// Opaque document handle; zero is never valid.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ArcPdfDocument(pub u64);
 
-/// Opaque page handle. The high 32 bits are the document slot, the low 32 bits
-/// are the zero-based page index. It carries no pointer or host object.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ArcPdfPage(pub u64);

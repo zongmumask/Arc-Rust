@@ -1,16 +1,9 @@
-//! Bookmark / destination navigation wrappers, ported from ArcPDFKit's
-//! `Bookmark` and `Destination` handle classes.
-//!
-//! The FPDF handles are borrowed and only valid while the parent document is
-//! alive. All calls run through the process-wide serial boundary.
-
 use crate::{serial, Document};
 use arc_pdf_model::PageId;
 use arc_pdfium_sys as sys;
 use std::marker::PhantomData;
 use std::ptr::NonNull;
 
-/// Snapshot of one outline node, including its resolved title and children.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bookmark {
     pub title: String,
@@ -20,7 +13,6 @@ pub struct Bookmark {
 }
 
 impl Bookmark {
-    /// Read the whole outline tree of a document.
     pub fn tree(document: &Document) -> Vec<Bookmark> {
         serial::with_pdfium(|| {
             let first = unsafe {
@@ -70,7 +62,6 @@ fn read_siblings(document: &Document, first: sys::FPDF_BOOKMARK) -> Vec<Bookmark
     result
 }
 
-/// Snapshot of an `FPDF_DEST`: target page and optional PDF-space location.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Destination {
     page: Option<PageId>,
@@ -118,14 +109,11 @@ impl Destination {
         self.page
     }
 
-    /// Destination point, with unspecified components reported as `-1.0`
-    /// (matching ArcPDFKit's `getLocationInPage`).
     pub fn location(&self) -> (f32, f32) {
         (self.x.unwrap_or(-1.0), self.y.unwrap_or(-1.0))
     }
 }
 
-/// Convert a handle-based outline tree into an owned, `Send` snapshot.
 pub fn outline_snapshot(nodes: &[Bookmark]) -> Vec<crate::OutlineNode> {
     nodes
         .iter()

@@ -1,8 +1,3 @@
-//! egui replacement for the GPUI left navigation panel.
-//!
-//! Tab order matches Swift: Thumbnail, Outline, Bookmark, Layers, Annotations,
-//! Search. All data comes from the existing `PdfiumActor` snapshots.
-
 use arc_pdf_model::{ContentGeneration, PageId, Size};
 use arc_pdf_search::TextSearchHit;
 use arc_pdf_worker::{ActorError, LayerSnapshot, PdfiumActor, RenderGuard};
@@ -20,7 +15,6 @@ use crate::icons::white_icon;
 use crate::theme::{accent_alpha, ACCENT, TOOLBAR_ICON_SIZE, TOOLBAR_ICON_TOP_INSET};
 
 const HEADER_HEIGHT: f32 = 52.0;
-/// Matches old GPUI thumbnail `ScaleBucket::from_scale(2.0)`.
 const THUMB_SCALE: f32 = 2.0;
 const THUMB_LIST_PAD: f32 = 10.0;
 const THUMB_LIST_GAP: f32 = 10.0;
@@ -168,7 +162,6 @@ impl IconSet {
         .on_hover_text(hover)
     }
 }
-
 
 #[derive(Clone)]
 struct OutlineRowView {
@@ -419,8 +412,6 @@ impl NavigationState {
         self.thumb_pending.clear();
     }
 
-    /// Rekey thumbnails after a single page move so the Pages grid stays stable
-    /// instead of flashing every tile back to its placeholder.
     pub fn reload_after_page_move(
         &mut self,
         page_count: usize,
@@ -442,7 +433,6 @@ impl NavigationState {
         self.last_scrolled_page = Some(to);
     }
 
-    /// Sidebar header buttons, sharing the Library titlebar's icon baseline.
     fn header_buttons_ui(ui: &mut Ui, header_rect: Rect, icons: &IconSet) -> (bool, bool) {
         // Keep the full header height for the tab strip below, but place the
         // icons at the shared distance from the top of the window.
@@ -504,9 +494,6 @@ impl NavigationState {
         });
     }
 
-    /// Segmented tab bar matching old `NavigationPanelState::render`: rounded
-    /// track, sliding white/15% selection pill, 16pt icons with a single text
-    /// color, and no divider underneath.
     fn tab_strip(&mut self, ui: &mut Ui) {
         let icons = self.icons.as_ref().expect("icons initialized");
         let now = Instant::now();
@@ -787,9 +774,6 @@ impl NavigationState {
         self.thumb_pending.insert(page);
     }
 
-    /// Mirrors old GPUI `NavigationPanelState::render` / `render_thumbnail_row`:
-    /// 10pt list padding and row gaps, page-ratio row height, 8pt image inset,
-    /// 5pt accent selection ring, 13pt centred page number, no button chrome.
     fn thumbnail_panel(
         &mut self,
         ui: &mut Ui,
@@ -896,9 +880,6 @@ impl NavigationState {
         }
     }
 
-    /// Mirrors old GPUI `OutlinePanel::render`: capsule search field, 24pt
-    /// rows with 14pt chevrons, 13pt depth indent, hover/selection wash and
-    /// destination-y navigation.
     fn outline_panel(&mut self, ui: &mut Ui, mut reader: Option<&mut ReaderState>) {
         let icons = self.icons.as_ref().expect("icons initialized");
         let (muted, text_color, accent) =
@@ -1063,9 +1044,6 @@ impl NavigationState {
         }
     }
 
-    /// Mirrors old GPUI `render_bookmarks`: capsule search field, 24pt rows
-    /// with `Title — p.N`, hover wash, centred empty state. Adding bookmarks
-    /// lives in the menu, not in this panel.
     fn bookmark_panel(
         &mut self,
         ui: &mut Ui,
@@ -1147,8 +1125,6 @@ impl NavigationState {
         }
     }
 
-    /// Mirrors old GPUI `render_layers`: 32pt rounded rows, ◉/○ visibility
-    /// glyph, last row accent-filled, 8pt list padding and 4pt gaps.
     fn layers_panel(&mut self, ui: &mut Ui, actor: &PdfiumActor) {
         if self.layers.is_empty() {
             ui.add_space(60.0);
@@ -1221,8 +1197,6 @@ impl NavigationState {
         }
     }
 
-    /// Mirrors old GPUI `AnnotsViewController`: capsule search, page groups,
-    /// subtype icons, colour swatch/notes, selection wash and export menu.
     fn annotation_panel(
         &mut self,
         ui: &mut Ui,
@@ -1525,7 +1499,6 @@ impl NavigationState {
         self.draw_annotation_export(ui, &icons, muted);
     }
 
-    /// Bottom-right export control and its Text / HTML / Markdown menu.
     fn draw_annotation_export(&mut self, ui: &mut Ui, icons: &IconSet, muted: Color32) {
         let dark = ui.visuals().dark_mode;
         let border = if dark {
@@ -1627,8 +1600,6 @@ impl NavigationState {
         }
     }
 
-    /// Mirrors old GPUI `render_search`: capsule field with 500ms debounce,
-    /// surface cards `p.N snippet`, hover wash, and click-to-highlight.
     fn search_panel(
         &mut self,
         ui: &mut Ui,
@@ -1705,8 +1676,6 @@ impl NavigationState {
     }
 }
 
-/// Capsule search field shared by Outline and Bookmark tabs, copied from old
-/// `arc_pdf_canvas::editable_search_field` + `render_nav_search`.
 fn nav_search_field(
     ui: &mut Ui,
     icons: &IconSet,

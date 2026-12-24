@@ -10,7 +10,6 @@ pub enum SchedulerDecision {
     Stale,
 }
 
-/// Tracks in-flight requests and rejects stale generation results.
 #[derive(Default)]
 pub struct RenderScheduler {
     next_token: u64,
@@ -79,9 +78,6 @@ impl Ord for QueuedRender {
     }
 }
 
-/// Result of enqueuing into [`PriorityRenderQueue`]. `evicted` contains tokens
-/// of lower-priority queued requests removed to stay within capacity; callers
-/// must wake/cancel those waiters.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SubmitResult {
     pub decision: SchedulerDecision,
@@ -89,11 +85,6 @@ pub struct SubmitResult {
     pub evicted: Vec<RequestToken>,
 }
 
-/// Bounded, de-duplicated priority queue for render work.
-///
-/// This type is GPUI-free and does not execute anything. A single PDFium
-/// execution boundary owns one instance and pops requests one at a time, so
-/// priority never creates a second PDFium worker.
 pub struct PriorityRenderQueue {
     capacity: usize,
     next_seq: u64,
@@ -174,8 +165,6 @@ impl PriorityRenderQueue {
         }
     }
 
-    /// Token at the head of the queue without removing it. Used by waiters to
-    /// decide whether they are the next request to enter the serial boundary.
     pub fn peek_token(&self) -> Option<RequestToken> {
         self.heap.peek().map(|item| item.token)
     }
@@ -213,8 +202,6 @@ impl PriorityRenderQueue {
         self.in_flight.retain(|_, value| *value != token);
     }
 
-    /// Drop queued/in-flight requests for `generation`. Matches
-    /// `RenderScheduler::cancel_generation`.
     pub fn cancel_generation(&mut self, generation: ContentGeneration) {
         self.heap.retain(|item| item.key.generation != generation);
         self.queued

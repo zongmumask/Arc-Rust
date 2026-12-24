@@ -1,6 +1,3 @@
-//! egui Pages grid with the old GPUI show/dismiss flight animation,
-//! page selection, drag reorder and the Pages toolbar operations.
-
 use egui::{Color32, Context, Pos2, Rect, TextureHandle, Ui, Vec2};
 use futures::channel::oneshot;
 use std::collections::BTreeSet;
@@ -214,8 +211,6 @@ impl PagesViewState {
         self.pending_dismiss && self.transition.is_none()
     }
 
-    /// Match old `center_pages_grid`: scroll the current page to the grid
-    /// centre before target frames are captured for the flight animation.
     pub fn center_grid_on(&mut self, current_page: usize, rect: Rect, page_count: usize) {
         if page_count == 0 {
             self.scroll_offset = 0.0;
@@ -484,8 +479,6 @@ impl PagesViewState {
         self.pending_reorder = Some((from, to));
     }
 
-    /// Poll async page operations and rebuild reader/nav state on completion.
-    /// Returns a status message when something finished.
     pub fn poll_tasks(
         &mut self,
         ctx: &Context,
@@ -569,7 +562,6 @@ impl PagesViewState {
         status
     }
 
-    /// Paint grid and flight overlay. Returns exit / drag commit requests.
     pub fn ui(
         &mut self,
         ui: &mut Ui,

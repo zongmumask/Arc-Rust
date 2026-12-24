@@ -1,6 +1,3 @@
-//! AI core: provider-agnostic models, protocols, streaming and tools.
-//! Ported from Arc-macOS `Arc-AI-Core` with semantics preserved.
-
 pub mod error;
 pub mod history;
 pub mod models;

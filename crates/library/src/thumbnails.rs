@@ -1,7 +1,3 @@
-//! PDF first-page thumbnails for the Library, rendered by the shared PDFium
-//! engine. The cache key carries the file version (mtime + size), so an edit
-//! that changes the first page or deletes it cannot reuse a stale image.
-
 use arc_pdf_model::PageId;
 use image::imageops::{resize, FilterType};
 use image::RgbaImage;
@@ -31,8 +27,6 @@ pub struct ThumbnailKey {
     kind: ThumbnailKind,
 }
 
-/// A versioned cache key. `None` means the file is gone and no thumbnail can
-/// be produced, so callers should keep showing the placeholder.
 pub fn key_for(path: &Path, kind: ThumbnailKind) -> Option<ThumbnailKey> {
     let meta = std::fs::metadata(path).ok()?;
     let modified_ns = meta
@@ -51,21 +45,17 @@ pub fn key_for(path: &Path, kind: ThumbnailKind) -> Option<ThumbnailKey> {
 
 #[derive(Clone, Debug)]
 pub struct GeneratedThumbnail {
-    /// Exact raster dimensions of the rendered page, with no padding canvas.
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
 }
 
-/// PDFium rasters use BGRA byte order; egui/RgbaImage expect RGBA.
 fn bgra_to_rgba(pixels: &mut [u8]) {
     for chunk in pixels.as_chunks_mut::<4>().0 {
         chunk.swap(0, 2);
     }
 }
 
-/// Render page 0 of `path` into RGBA pixels fitted to the thumbnail box.
-/// The document is opened afresh so edits are reflected.
 pub fn generate(path: &Path, kind: ThumbnailKind) -> Option<GeneratedThumbnail> {
     let (target_width, target_height) = kind.target();
     let raster = arc_pdf_worker::render_thumbnail(path, PageId(0), target_width, target_height)?;

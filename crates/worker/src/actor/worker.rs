@@ -1,9 +1,3 @@
-//! Dedicated-thread loop that owns the `arc_pdfium::Document`.
-//!
-//! `Document` is `!Send`; all PDFium calls happen on this single worker.
-//! Requests are handled strictly in FIFO order, mirroring ArcPDFKit's
-//! process-wide serial `pdfiumQueue`.
-
 use super::edit::EditSnapshot;
 use super::guard::RenderGuard;
 use super::message::{LayerSnapshot, PagesSnapshot, Request};
@@ -33,9 +27,6 @@ use arc_pdfium::{Document, DocumentEditor, PendingSession};
 use futures::StreamExt;
 use std::path::PathBuf;
 
-/// Run one render job inside the single process-wide PDFium slot.
-/// The caller performs the first guard check before calling this; the engine
-/// performs the last check immediately before FPDF.
 fn with_pdfium_slot<T>(
     guard: &RenderGuard,
     job: impl FnOnce() -> Result<T, ActorError>,
@@ -84,7 +75,6 @@ fn document_info(doc: &Document) -> DocumentInfo {
     }
 }
 
-/// Send-safe page/generation snapshot returned by the page-structure requests.
 fn pages_snapshot_of(editor: &DocumentEditor) -> PagesSnapshot {
     PagesSnapshot {
         page_count: editor.document().page_count(),
@@ -95,7 +85,6 @@ fn pages_snapshot_of(editor: &DocumentEditor) -> PagesSnapshot {
     }
 }
 
-/// Processes one request against the actor's document.
 fn handle(
     request: Request,
     editor: &mut Option<DocumentEditor>,
@@ -1219,7 +1208,6 @@ fn render_page(
     Ok(raster)
 }
 
-/// Runs the actor loop until all senders are dropped.
 pub(super) async fn run(
     mut receiver: futures::channel::mpsc::UnboundedReceiver<Request>,
     _first_path: PathBuf,

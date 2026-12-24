@@ -1,5 +1,3 @@
-//! Rust equivalent of ArcPDFKit's `TextPage` handle wrapper.
-
 use crate::Page;
 use crate::{serial, wide};
 use crate::{EngineError, Result};
@@ -7,13 +5,6 @@ use arc_pdf_model::{Rect, TextSelection};
 use arc_pdfium_sys as sys;
 use std::ptr::NonNull;
 
-/// PDFium emits one rect per horizontal fragment of a visual line (spaces,
-/// kerning and mixed fonts all split a line). ArcPDFKit's
-/// `Selection.quadRects()` / `TextHighlightsView.renderSelections()` coalesce
-/// consecutive fragments whose vertical ranges overlap within 1pt into a
-/// single bounding union, so a line is painted as one connected rect. Mirror
-/// that here: both the transient overlay and the committed markup consume
-/// these rects as quads.
 fn merge_line_rects(rects: Vec<Rect>) -> Vec<Rect> {
     const SAME_LINE_TOLERANCE: f32 = 1.0;
 
@@ -47,7 +38,6 @@ fn merge_line_rects(rects: Vec<Rect>) -> Vec<Rect> {
     merged
 }
 
-/// Owning `FPDF_TEXTPAGE` handle, tied to the borrowed `Page`.
 pub struct TextPage<'page> {
     pub(crate) handle: NonNull<sys::fpdf_textpage_t__>,
     _page: &'page Page<'page>,
@@ -98,8 +88,6 @@ impl<'page> TextPage<'page> {
         Ok(String::from_utf16_lossy(&units[..len]))
     }
 
-    /// Text whose glyphs lie inside a PDF user-space rectangle. Mirrors
-    /// Swift's `FPDFText_GetBoundedText` call used for markup annotations.
     pub fn bounded_text(&self, left: f64, top: f64, right: f64, bottom: f64) -> String {
         let terminator = serial::with_pdfium(|| unsafe {
             sys::FPDFText_GetBoundedText(
@@ -159,8 +147,6 @@ impl<'page> TextPage<'page> {
         ))
     }
 
-    /// Character index at a PDF user-space point, with hit tolerance in
-    /// points. `-1` means no text nearby; `-3` means an engine error.
     pub fn char_index_at(
         &self,
         x: f64,
@@ -174,7 +160,6 @@ impl<'page> TextPage<'page> {
         (index >= 0).then_some(index as usize)
     }
 
-    /// Character range of the word containing `index`, used by double-click.
     pub fn word_range(&self, index: usize) -> (usize, usize) {
         let count = self.char_count();
         if count == 0 {
@@ -196,9 +181,6 @@ impl<'page> TextPage<'page> {
         (start, end)
     }
 
-    /// Immutable selection snapshot. PDFium fragments are coalesced into one
-    /// box per visual line, then converted from PDF's bottom-left origin to
-    /// the reader's top-left page space.
     pub fn selection_snapshot(
         &self,
         start: usize,
@@ -312,7 +294,6 @@ impl<'page> TextPage<'page> {
 }
 
 impl TextPage<'_> {
-    /// Web links (annotations) found on the text page.
     pub fn page_link(&self) -> Result<crate::PageLink> {
         crate::PageLink::load_under(self)
     }

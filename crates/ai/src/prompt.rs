@@ -1,11 +1,7 @@
-//! Prompt templates ported from Arc-AI-Core `Models/PromptTemplate.swift`.
-//! Chip options, values and resolver semantics are preserved exactly.
-
 use serde::{Deserialize, Serialize};
 
 use crate::models::{AIResponseType, Language};
 
-/// `ChipOption` — PromptTemplate.swift:13-23
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ChipOption {
     pub title: String,
@@ -24,7 +20,6 @@ impl ChipOption {
     }
 }
 
-/// `PromptChip` — PromptTemplate.swift:28-40
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PromptChip {
     pub selected_title: String,
@@ -33,7 +28,6 @@ pub struct PromptChip {
     pub options: Vec<ChipOption>,
 }
 
-/// `TemplateSegment` — PromptTemplate.swift:45-48
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "lowercase")]
 pub enum TemplateSegment {
@@ -41,7 +35,6 @@ pub enum TemplateSegment {
     Chip(PromptChip),
 }
 
-/// `PromptTemplate` — PromptTemplate.swift:53-68
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PromptTemplate {
     pub action: String,
@@ -49,7 +42,6 @@ pub struct PromptTemplate {
     pub response_type: AIResponseType,
 }
 
-/// `SuggestedAction` action strings (AIChatPanelController.swift:55-62).
 pub const ACTION_SUMMARIZE: &str = "summarize";
 pub const ACTION_TRANSLATE: &str = "translate";
 pub const ACTION_EXTRACT_TABLE: &str = "extract_table";
@@ -130,7 +122,6 @@ fn chip(title: &str, value: &str, placeholder: &str, options: Vec<ChipOption>) -
     })
 }
 
-/// `PromptTemplateDefinitions` — PromptTemplate.swift:117-205
 pub fn template_for(action: &str) -> Option<PromptTemplate> {
     let t = match action {
         ACTION_SUMMARIZE => PromptTemplate {
@@ -215,9 +206,6 @@ pub fn template_for(action: &str) -> Option<PromptTemplate> {
     Some(t)
 }
 
-/// Resolves the response type from a chip selection, mirroring
-/// `responseTypeResolver` on the diagram template: only `diagram_type`
-/// changes it; mindmap stays Mindmap, everything else becomes Diagram.
 pub fn resolved_response_type(
     template: &PromptTemplate,
     values: &[(String, String)],
@@ -237,8 +225,6 @@ pub fn resolved_response_type(
     template.response_type
 }
 
-/// Resolves the template segments into the display text shown in the input box.
-/// `page_range` chips render their extra page-range text instead of the option title.
 pub fn display_text(template: &PromptTemplate) -> String {
     let mut out = String::new();
     for segment in &template.segments {
@@ -250,8 +236,6 @@ pub fn display_text(template: &PromptTemplate) -> String {
     out
 }
 
-/// Resolves the detailed prompt sent to the model, substituting scope phrases.
-/// Mirrors PromptTemplate.swift:227-353.
 pub fn detailed_prompt(
     template: &PromptTemplate,
     values: &[(String, String)],

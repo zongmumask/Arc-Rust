@@ -1,9 +1,3 @@
-//! Library view shown inside the single Arc PDF window.
-//!
-//! The layout follows `crates/shell/src/library.rs`: optional left sidebar,
-//! toolbar, gallery/list browser, recent/starred sources, search, sort menu,
-//! view toggle and first-page thumbnails.
-
 use arc_pdf_library::{
     self as library, GeneratedThumbnail, RecentEntry, ThumbnailKey, ThumbnailKind,
 };
@@ -116,7 +110,6 @@ enum Icon {
 
 struct CachedThumbnail {
     texture: TextureHandle,
-    /// Exact rendered page dimensions, no padding canvas.
     size: Vec2,
 }
 
@@ -159,7 +152,6 @@ impl IconSet {
         }
     }
 }
-
 
 pub enum LibraryAction {
     OpenPath(PathBuf),
@@ -462,10 +454,6 @@ impl LibraryState {
         action
     }
 
-    /// Title bar contents, sharing the row with the native traffic lights.
-    ///
-    /// Left: traffic-light gap, sidebar toggle aligned with the sidebar's right
-    /// edge, view title. Right: folder, sort, view toggle and the search field.
     fn titlebar_ui(&mut self, ui: &mut Ui, split: &mut SplitState) -> Option<LibraryAction> {
         let icons = self.icons.as_ref()?;
         let mut action = None;
@@ -607,9 +595,6 @@ impl LibraryState {
         response
     }
 
-    /// Exact port of `FixedWidthLayout.prepareForVerticalLayout`: fixed card
-    /// width, fixed left/right insets, and the horizontal gap expands to fill
-    /// the remaining width symmetrically (with `CARD_GAP_MIN` as the floor).
     fn gallery_columns_and_gap(browser_width: f32) -> (usize, f32) {
         let content_width = browser_width - 2.0 * CONTENT_MARGIN;
         if content_width < CARD_WIDTH {
@@ -1006,8 +991,6 @@ impl LibraryState {
     }
 }
 
-/// Matches old GPUI `small_shadow()` in `crates/shell/src/style.rs`:
-/// `hsla(0, 0, 0, 0.15)`, offset `(0, 0)`, `blur_radius: 5`, no spread.
 fn small_shadow() -> egui::epaint::Shadow {
     // Original placeholder SVG shadow (unchanged).
     egui::epaint::Shadow {
@@ -1018,8 +1001,6 @@ fn small_shadow() -> egui::epaint::Shadow {
     }
 }
 
-/// DocumentThumbnailView.shadowLayer: 0x030E1A, opacity 0.18, down 1pt,
-/// radius 5 -> egui blur 6 (3pt tight halo).
 fn thumbnail_shadow() -> egui::epaint::Shadow {
     egui::epaint::Shadow {
         offset: [0, 1],
@@ -1029,8 +1010,6 @@ fn thumbnail_shadow() -> egui::epaint::Shadow {
     }
 }
 
-
-
 fn file_name(entry: &RecentEntry) -> String {
     entry
         .path
@@ -1039,7 +1018,6 @@ fn file_name(entry: &RecentEntry) -> String {
         .unwrap_or_else(|| "Untitled".to_owned())
 }
 
-/// Matches `NSLineBreakMode.byTruncatingMiddle`.
 fn truncate_middle(text: &str, max_width: f32, font_size: f32) -> String {
     let max_chars = ((max_width / (font_size * 0.55)).floor() as usize).max(3);
     if text.chars().count() <= max_chars {

@@ -3,7 +3,6 @@ use arc_pdfium::{Document, Result};
 
 use crate::TextSearchHit;
 
-/// Search one page for `needle`, returning sendable hits with snippets.
 pub fn search_page(document: &Document, page: PageId, needle: &str) -> Result<Vec<TextSearchHit>> {
     let page_handle = document.page(page)?;
     let text = page_handle.text_page()?;

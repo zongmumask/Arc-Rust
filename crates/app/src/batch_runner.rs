@@ -1,5 +1,3 @@
-//! Batch task execution for the egui batch window.
-
 use crate::batch_window::BatchTask;
 use arc_pdf_worker::PdfiumActor;
 use std::path::{Path, PathBuf};

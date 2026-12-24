@@ -1,5 +1,3 @@
-//! egui migration of the old GPUI watermark workspace.
-
 use arc_pdf_model::{PageId, Size, WatermarkDefinition, WatermarkFont, WatermarkLayout};
 use arc_pdf_worker::{ActorError, EditCommand, PdfiumActor, WatermarkEdit};
 use egui::{Color32, Context, FontId, Pos2, Rect, Ui, Vec2};

@@ -1,20 +1,11 @@
-//! Shared window chrome for Library and PDFWindow: traffic-light placement,
-//! titlebar drag/zoom, and split hover lines. Keeps both views identical.
-
 use egui::{Context, CursorIcon, Pos2, Rect, Sense, Ui, Vec2, ViewportCommand};
 
 use crate::theme::{
     ACCENT, SPLIT_HIT_WIDTH, SPLIT_LINE_WIDTH, TITLEBAR_HEIGHT, TRAFFIC_LIGHTS_INSET,
 };
 
-/// Duration of the sidebar expand/collapse animation, in seconds.
 pub const SIDEBAR_ANIMATION_DURATION: f32 = 0.2;
 
-/// Eased width for a collapsible sidebar (left or right).
-///
-/// The logical open/closed state lives in the caller; this only animates the
-/// rendered width toward `target` (0 when collapsed). Idempotent within a
-/// single egui frame so multiple callers observe the same width.
 #[derive(Clone, Copy, Debug)]
 pub struct SidebarAnimation {
     current: f32,
@@ -74,7 +65,6 @@ impl SidebarAnimation {
         self.current
     }
 
-    /// Adopt the target immediately, e.g. while the user drags the split handle.
     pub fn snap(&mut self, width: f32) {
         self.current = width;
         self.from = width;
@@ -148,7 +138,6 @@ mod tests {
     }
 }
 
-/// Place the native macOS traffic lights inside the shared 52pt titlebar row.
 pub fn sync_traffic_lights(frame: &mut eframe::Frame, ctx: &Context) {
     frame.set_traffic_lights_position(
         ctx,
@@ -157,9 +146,6 @@ pub fn sync_traffic_lights(frame: &mut eframe::Frame, ctx: &Context) {
     );
 }
 
-/// Drag the native window from blank titlebar space, and double-click that
-/// space to maximize/restore. `blank_rects` must exclude every interactive
-/// control as well as the native traffic lights.
 pub fn titlebar_gesture(
     ctx: &Context,
     ui: &mut Ui,
@@ -182,8 +168,6 @@ pub fn titlebar_gesture(
     }
 }
 
-/// 15pt hit strip with a 2pt accent hairline shown only on hover/drag.
-/// Dragging updates `width_out` for either a left sidebar or a right inspector.
 pub fn vertical_split(
     ui: &mut Ui,
     id_salt: impl egui::AsIdSalt,

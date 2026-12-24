@@ -32,9 +32,6 @@ impl ArcPdfStatus {
     pub const ERR_ENGINE: Self = Self { code: 3 };
 }
 
-/// Host-injected localization resolver. The host writes a UTF-8 string into
-/// `out` (capacity `out_len`) and returns 1 on success, 0 to fall back to
-/// `default_value`.
 pub type ArcPdfLocalizeFn = unsafe extern "C" fn(
     key: *const c_char,
     default_value: *const c_char,
@@ -42,13 +39,9 @@ pub type ArcPdfLocalizeFn = unsafe extern "C" fn(
     out_len: usize,
 ) -> c_int;
 
-/// Host-injected resource locator. Returns 1 and writes a UTF-8 path on
-/// success, 0 when the resource is unavailable.
 pub type ArcPdfResourceLocatorFn =
     unsafe extern "C" fn(kind: *const c_char, out: *mut c_char, out_len: usize) -> c_int;
 
-/// Injection slots assembled by the host. `version` must equal
-/// `ARCPDF_ABI_VERSION`. Slots can be installed once, before first use.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct ArcPdfHostHooks {

@@ -1,5 +1,3 @@
-//! Lightweight dependency-direction checks for the workspace.
-
 use std::{env, fs, path::PathBuf};
 
 fn main() {

@@ -1,11 +1,5 @@
 #![allow(dead_code)]
 
-//! egui shell foundation for the Arc PDF application.
-//!
-//! This module intentionally hosts only the window/tab/action skeleton. The
-//! GPUI implementation remains on disk as the migration reference until the
-//! egui canvas, panels and tools can carry the same functionality.
-
 use eframe::App;
 use egui::{Align2, Color32, FontId, Id, IdSalt, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Sense, Vec2};
 use futures::channel::oneshot;
@@ -23,7 +17,6 @@ use crate::native_glass::NativeSidebarGlass;
 use crate::window_chrome::{self, SplitEdge};
 use crate::theme::{TITLEBAR_HEIGHT, TRAFFIC_LIGHTS_WIDTH};
 
-/// Document tab-strip metrics from the old GPUI `TabbedPdfWindow::render_tabs`.
 const TAB_BAR_HEIGHT: f32 = 34.0;
 const TAB_BAR_MARGIN: f32 = 20.0;
 const TAB_HEIGHT: f32 = 26.0;
@@ -41,11 +34,8 @@ const TAB_CLOSE_SVG: &[u8] = include_bytes!("../../../assets/svg/tab_close.svg")
 pub(crate) const SIDEBAR_MIN: f32 = 180.0;
 pub(crate) const SIDEBAR_MAX: f32 = 400.0;
 
-/// Storage key for the persisted sidebar split state.
 const SPLIT_STORAGE_KEY: &str = "arc_pdf_split_state";
 
-/// Left split state shared by the Library and Document views so toggling or
-/// resizing the sidebar in one view carries over to the other.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SplitState {
     pub open: bool,
@@ -76,7 +66,6 @@ impl SplitState {
         }
     }
 
-    /// Rendered width, easing to/from zero when toggling the sidebar.
     pub fn animated_width(&mut self, ctx: &egui::Context) -> f32 {
         if self.dragging {
             self.anim.snap(self.width());
@@ -86,8 +75,6 @@ impl SplitState {
     }
 }
 
-/// Active view inside the single native window. `Document` keeps its tabs
-/// alive when switching to `Library` so "Back to App" can return instantly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum View {
     Library,
@@ -151,8 +138,6 @@ struct Binding {
     action: Action,
 }
 
-/// Framework-level action table. Widgets and future egui panels should dispatch
-/// through this registry instead of binding raw keys ad hoc.
 struct ActionRegistry {
     bindings: Vec<Binding>,
 }
@@ -284,8 +269,6 @@ impl DocumentTab {
     }
 }
 
-/// Root eframe application hosting the single native window and switching
-/// between the Library and Document views.
 pub struct ArcPdfApp {
     actions: ActionRegistry,
     target_format: egui_wgpu::wgpu::TextureFormat,
@@ -1010,7 +993,6 @@ impl ArcPdfApp {
         }
     }
 
-    /// Middle-truncate to the GPUI character cap, then end-truncate to fit the tab.
     fn tab_title_text(
         ui: &egui::Ui,
         title: &str,
@@ -1047,7 +1029,6 @@ impl ArcPdfApp {
         text
     }
 
-    /// Document tab strip, matching the old GPUI `TabbedPdfWindow::render_tabs`.
     fn tab_strip(&mut self, ui: &mut egui::Ui, rect: Rect) {
         if self.tabs.is_empty() {
             return;
@@ -1629,7 +1610,6 @@ impl ArcPdfApp {
         }
     }
 
-    /// Return from the Library view to the previously active document tab.
     fn show_document_view(&mut self) {
         if self.tabs.is_empty() {
             return;
@@ -1667,8 +1647,6 @@ impl ArcPdfApp {
 }
 
 impl ArcPdfApp {
-    /// Persist the sidebar split immediately after a drag so even a forced
-    /// restart remembers the last width without waiting for the autosave timer.
     fn persist_split(&self, frame: &mut eframe::Frame) {
         if let Some(storage) = frame.storage_mut() {
             eframe::set_value(storage, SPLIT_STORAGE_KEY, &self.split);

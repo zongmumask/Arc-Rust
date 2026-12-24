@@ -1,7 +1,3 @@
-//! egui Edit-mode object sessions: page elements, links, form fields and
-//! reversible object mutations. Mirrors old GPUI `image_edit.rs`,
-//! `vector_edit.rs`, `tool_state.rs` and Fill & Sign form handling.
-
 use arc_pdf_edit::{ObjectMatrix, PageElement, PageElementKind};
 use arc_pdf_model::{PageId, Vec2};
 use arc_pdf_worker::{ActorError, PdfiumActor};

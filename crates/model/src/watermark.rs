@@ -1,9 +1,3 @@
-//! Watermark data model, ported from ArcPDFKit `Models/Watermark.swift`.
-//!
-//! Pure data with serde support; no PDFium or platform types. `flatten` is a
-//! runtime-only flag and is deliberately excluded from serialization so old
-//! presets without the field keep decoding.
-
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,7 +188,6 @@ mod tests {
     }
 }
 
-/// Envelope metadata read back from a PDF watermark object.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WatermarkInfo {
     pub guid: String,
@@ -213,7 +206,6 @@ pub struct WatermarkInfo {
     pub is_image: bool,
 }
 
-/// BGRA pixels produced by a source image or a rasterised PDF first page.
 #[derive(Clone, Debug)]
 pub struct SourceBitmap {
     pub width: usize,

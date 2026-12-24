@@ -1,38 +1,22 @@
-//! Send-safe link snapshots for hover cursor and click navigation.
-//!
-//! Mirrors Arc-macOS `ElementDetector`: web links detected from page text and
-//! `/Link` annotations are both clickable. Links are kept out of the
-//! annotation snapshot list (macOS `displayableSubtypeMask` excludes them)
-//! and travel to the UI as plain data, never as live PDFium handles.
-
 use crate::{with_pdfium, AnnotationSubtype, Document};
 use arc_pdf_model::{PageId, Rect};
 use arc_pdfium_sys as sys;
 
-/// `PDFACTION_URI` from `fpdf_annot.h`.
 const PDFACTION_URI: u64 = 3;
 
-/// Where a link goes when activated. Mirrors Swift `LinkNavigationResult`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LinkTarget {
-    /// External URL, opened with the system browser (`NSWorkspace.open`).
     Uri(String),
-    /// Page-local destination: 0-based page index and Y in PDF page space.
     Destination { page: usize, y: f32 },
 }
 
-/// Send-safe snapshot of one clickable link region.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinkSnapshot {
     pub page: PageId,
-    /// Rect in PDF page space (bottom-left origin), matching annotation rects.
     pub rect: Rect,
     pub target: LinkTarget,
 }
 
-/// Collect links on every page. Prefer `link_snapshots_for_pages` from the UI
-/// path: `FPDF_LoadPage` reparses a page object graph and web-link detection
-/// loads its text page, so scanning a whole document on open is expensive.
 pub fn link_snapshots(document: &Document) -> Vec<LinkSnapshot> {
     let pages: Vec<PageId> = (0..document.page_count())
         .map(|index| PageId(index as u32))
@@ -40,10 +24,6 @@ pub fn link_snapshots(document: &Document) -> Vec<LinkSnapshot> {
     link_snapshots_for_pages(document, &pages)
 }
 
-/// Collect links only on the requested pages: web links first (macOS
-/// `elementAt` checks them before annotations), then `/Link` annotations.
-/// Caller runs this on the PDFium serial actor; the returned snapshots are
-/// safe to send to the UI.
 pub fn link_snapshots_for_pages(document: &Document, pages: &[PageId]) -> Vec<LinkSnapshot> {
     let mut result = Vec::new();
     for &id in pages {

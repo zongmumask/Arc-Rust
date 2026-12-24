@@ -1,5 +1,3 @@
-//! PDFium actor: client handle plus its internal message/worker modules.
-
 pub(crate) mod edit;
 mod guard;
 pub(crate) mod message;
@@ -16,17 +14,12 @@ use futures::channel::{mpsc, oneshot};
 use message::Request;
 use std::path::{Path, PathBuf};
 
-/// Cloneable client handle. Requests are delivered in order to one dedicated
-/// thread that owns the PDFium document.
 #[derive(Clone)]
 pub struct PdfiumActor {
     sender: mpsc::UnboundedSender<Request>,
 }
 
 impl PdfiumActor {
-    /// Start the actor on a dedicated OS thread, independent of any GUI framework.
-    ///
-    /// The worker loop exits once every `PdfiumActor` sender has been dropped.
     pub fn spawn_thread() -> Self {
         let (sender, receiver) = mpsc::unbounded::<Request>();
         std::thread::Builder::new()
@@ -64,7 +57,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Add or remove a bookmark on `page`; the reply is the new state.
     pub fn toggle_user_bookmark(
         &self,
         page: usize,
@@ -118,9 +110,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Snapshot a page's text model on the engine worker. The returned value
-    /// is immutable and send-safe; the UI may mutate a clone to build an
-    /// `EditText` command.
     pub fn extract_text(
         &self,
         page: PageId,
@@ -132,8 +121,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Apply an edited text model to the page and regenerate its content,
-    /// returning the fresh generation snapshot for a region repaint.
     pub fn preview_text(
         &self,
         page: PageId,
@@ -159,8 +146,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Character index at a page-view point. The worker performs the FPDF
-    /// call; only the resulting index crosses the boundary.
     pub fn hit_test_text(
         &self,
         page: PageId,
@@ -173,7 +158,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Editable paragraph containing a top-left page point.
     pub fn paragraph_at(
         &self,
         page: PageId,
@@ -186,7 +170,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// All editable elements of one page, mirroring Swift's per-page detector.
     pub fn extract_elements(
         &self,
         page: PageId,
@@ -198,7 +181,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Immutable selection snapshot for a character range.
     pub fn select_text(
         &self,
         page: PageId,
@@ -219,7 +201,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Create one text markup annotation through the engine worker.
     pub fn create_markup(
         &self,
         edit: edit::MarkupEdit,
@@ -231,7 +212,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Create one drawing annotation through the engine worker.
     pub fn create_annotation(
         &self,
         edit: arc_pdf_model::AnnotationEdit,
@@ -243,7 +223,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Create one Fill & Sign block and register its undo pair.
     pub fn create_fill_sign(
         &self,
         edit: arc_pdf_model::FillSignEdit,
@@ -255,7 +234,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Rotate one page clockwise.
     pub fn rotate_page(&self, index: usize) -> oneshot::Receiver<Result<bool, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self
@@ -264,7 +242,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Delete one page; undo restores it from an in-memory single-page PDF.
     pub fn delete_page(&self, index: usize) -> oneshot::Receiver<Result<bool, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self
@@ -273,7 +250,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Move one page to another position.
     pub fn move_page(&self, from: usize, to: usize) -> oneshot::Receiver<Result<bool, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self
@@ -282,7 +258,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Insert a blank page at `index` with `width`/`height` in PDF points.
     pub fn insert_blank_page(
         &self,
         index: usize,
@@ -299,8 +274,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Import all pages of `path` at `index`. The reply carries the inserted
-    /// count together with the fresh page/generation snapshot.
     pub fn append_pages(
         &self,
         path: impl AsRef<Path>,
@@ -315,8 +288,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Export selected pages as one in-memory PDF. This is read-only and does
-    /// not register an undo command.
     pub fn export_pages(
         &self,
         indices: Vec<usize>,
@@ -328,8 +299,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Insert pages from a clipboard/backup PDF at `index`, validating that
-    /// exactly `expected_count` pages were imported.
     pub fn insert_pages_from_bytes(
         &self,
         data: Vec<u8>,
@@ -346,7 +315,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Widget snapshot at a page-view point.
     pub fn form_field_at(
         &self,
         page: PageId,
@@ -359,7 +327,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Write a widget value through the Swift `setTextFieldValue` bridge.
     pub fn set_form_field_value(
         &self,
         page: PageId,
@@ -376,12 +343,10 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Flush uncommitted form state before a tool/page switch.
     pub fn reset_form_focus(&self) {
         let _ = self.sender.unbounded_send(Request::ResetFormFocus);
     }
 
-    /// Remove one annotation and register a reversible command for it.
     pub fn remove_annotation(
         &self,
         page: PageId,
@@ -394,8 +359,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Apply an edited annotation state (colour, contents, style, quads) and
-    /// register a reversible command on the worker.
     pub fn update_annotation(
         &self,
         page: PageId,
@@ -412,8 +375,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Translate an ink annotation by a page-space delta (top-left origin,
-    /// PDF points). Registers a symmetric undo pair on the worker.
     pub fn move_ink_annotation(
         &self,
         page: PageId,
@@ -543,7 +504,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Register an active session and return its slot id.
     pub fn begin_session(
         &self,
         command: edit::EditCommand,
@@ -555,7 +515,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Commit one session through the four-phase protocol.
     pub fn commit_session(
         &self,
         id: u64,
@@ -568,7 +527,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Cancel/end an active session without committing.
     pub fn end_session(&self, id: u64) -> oneshot::Receiver<Result<(), ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self
@@ -577,7 +535,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Single write entry: capture, commit, flush, atomic save.
     pub fn save(
         &self,
         path: impl AsRef<Path>,
@@ -604,7 +561,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Render one annotation AP for the view's annotation layer.
     pub fn render_annotation(
         &self,
         page: PageId,
@@ -623,8 +579,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Extract a page image object's transparent rendered bitmap for the
-    /// Edit-mode drag overlay (Swift `extractedImage`).
     pub fn extract_image(
         &self,
         page: PageId,
@@ -635,7 +589,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Detach an image object for the drag overlay (remove without destroy).
     pub fn detach_image(
         &self,
         page: PageId,
@@ -646,7 +599,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Reattach a detached image object before writing back its matrix.
     pub fn reattach_image(
         &self,
         page: PageId,
@@ -663,7 +615,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Read the vector geometry backing the annotation's on-screen layer.
     pub fn annotation_geometry(
         &self,
         page: PageId,
@@ -676,7 +627,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Read one annotation's snapshot after an incremental edit.
     pub fn annotation_snapshot_at(
         &self,
         page: PageId,
@@ -689,7 +639,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Read a full annotation state for field-by-field inspector edits.
     pub fn annotation_state_at(
         &self,
         page: PageId,
@@ -702,7 +651,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Read an annotation's editable snapshot for a live drag preview.
     pub fn annotation_edit_at(
         &self,
         page: PageId,
@@ -721,7 +669,6 @@ impl PdfiumActor {
         receiver
     }
 
-    /// Query whether the in-memory document has unsaved changes.
     pub fn is_dirty(&self) -> oneshot::Receiver<Result<bool, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self.sender.unbounded_send(Request::IsDirty(reply));

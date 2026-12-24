@@ -1,26 +1,5 @@
 #![allow(clippy::missing_safety_doc)]
 
-//! Frozen C ABI for the Arc PDF engine (P0).
-//!
-//! Contract:
-//! - Documents and pages are opaque integer handles. No Rust pointer, host
-//!   object, or mutable state crosses the boundary.
-//! - Geometry and status are plain C value snapshots.
-//! - Hosts inject callbacks (localizer, OCR resource locator, font resource
-//!   locator) by value; the ABI never reaches into host data structures.
-//! - Engine handles are `!Send` and therefore live in thread-local ABI state.
-//!   A handle is valid only on the thread that opened it, which mirrors the
-//!   "handles pinned to the engine executor" invariant.
-//! - Every engine call goes through the engine's process-wide serial domain.
-//!
-//! # Safety
-//!
-//! All `extern "C"` entry points taking raw pointers require those pointers to
-//! be valid for the duration of the call: NUL-terminated UTF-8 for input
-//! strings, writable buffers of the stated capacity for outputs, and handles
-//! obtained from this ABI on the same thread. Violating these preconditions is
-//! undefined behavior, as with any C API.
-
 mod export;
 mod handle;
 mod types;

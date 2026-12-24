@@ -1,8 +1,3 @@
-//! Page organizer selection, ported from ArcPDFKit `PageSelectionManager`.
-//!
-//! The set is the source of truth; `last_selected` anchors Shift-range
-//! selection. Pure data only, so it can be unit-tested without GPUI.
-
 use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -16,14 +11,12 @@ impl PageSelection {
         Self::default()
     }
 
-    /// Single click: clear all other selections.
     pub fn select_single(&mut self, index: usize) {
         self.selected.clear();
         self.selected.insert(index);
         self.last_selected = Some(index);
     }
 
-    /// Command/Control click: toggle one page.
     pub fn toggle(&mut self, index: usize) {
         if self.selected.remove(&index) {
             if self.last_selected == Some(index) {
@@ -35,7 +28,6 @@ impl PageSelection {
         }
     }
 
-    /// Shift click: extend from the last anchor through `index`.
     pub fn select_range(&mut self, from: usize, to: usize) {
         let (start, end) = (from.min(to), from.max(to));
         for index in start..=end {
@@ -54,7 +46,6 @@ impl PageSelection {
         self.last_selected = count.checked_sub(1);
     }
 
-    /// Drop indices invalidated by a delete/reorder.
     pub fn clamp(&mut self, count: usize) {
         self.selected.retain(|index| *index < count);
         if self.last_selected.is_some_and(|last| last >= count) {

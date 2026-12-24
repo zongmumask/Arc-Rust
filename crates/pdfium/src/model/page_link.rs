@@ -1,11 +1,8 @@
-//! Web-link detection wrapper, ported from ArcPDFKit `PageLink`.
-
 use crate::serial;
 use arc_pdf_model::Rect;
 use arc_pdfium_sys as sys;
 use std::ptr::NonNull;
 
-/// Owns an `FPDF_PAGELINK` created from a text page.
 pub struct PageLink {
     handle: NonNull<sys::fpdf_pagelink_t__>,
 }

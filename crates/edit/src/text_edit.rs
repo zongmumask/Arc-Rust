@@ -1,17 +1,3 @@
-//! L2 text editing: extraction and write-back of a page's text objects.
-//!
-//! Mirrors ArcPDFKit's `ParagraphDataModel`/`CharacterInfo` contract using the
-//! architecture in `Arc-macOS/docs/text/text-reflow-architecture.md`:
-//!
-//! - raw `charCode` is the primary key (write-back bypasses Unicode reverse
-//!   lookup, preserving ligatures such as `ﬁ`);
-//! - semantic text comes from `FPDFTextObj_GetCharUnicodeString` so a single
-//!   glyph can map to several Unicode characters;
-//! - the resulting `TextModel` keeps characters and objects order-isomorphic.
-//!
-//! All PDFium calls go through `serial::with_pdfium`; no handle is stored in
-//! the snapshot, so it can cross the actor boundary for undo replay.
-
 use arc_pdf_model::{
     CharacterInfo, GlyphInfo, PageId, Rect, SemanticTextSource, TextModel, TextRun, Vec2,
 };
@@ -19,9 +5,6 @@ use arc_pdfium::{current_document, with_pdfium, Command, EngineError, Result};
 use arc_pdfium_ext as ext;
 use arc_pdfium_sys as sys;
 
-/// Extract a page's text objects as an immutable `TextModel` in object order.
-/// Object order is the canonical reading order for the model; the historical
-/// Swift undo bug came from trusting an unordered `Set` here.
 pub fn extract_text_model(page: &arc_pdfium::Page<'_>) -> Result<TextModel> {
     let objects = page.objects();
     let mut runs = Vec::new();
@@ -168,15 +151,12 @@ pub fn extract_text_model(page: &arc_pdfium::Page<'_>) -> Result<TextModel> {
     Ok(model)
 }
 
-/// One editable paragraph detected from page objects. `rect` is converted to
-/// top-left page space for the reader overlay.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParagraphSnapshot {
     pub page: arc_pdf_model::PageId,
     pub start: usize,
     pub end: usize,
     pub rect: Rect,
-    /// Character boxes in top-left page space, in reading order.
     pub char_rects: Vec<Rect>,
     pub text: String,
 }
@@ -255,9 +235,6 @@ fn paragraph_geometry(group: &[usize], infos: &[ParagraphObjectInfo]) -> (Rect, 
     (bounds, char_rects)
 }
 
-/// Direct port of Swift `ParagraphDetector.detectParagraphs`: group every
-/// text object into paragraphs in reading order. Geometry is returned in the
-/// reader's top-left page space; PDFium geometry is bottom-left.
 pub fn paragraphs_in(page: &arc_pdfium::Page<'_>) -> Result<Vec<ParagraphSnapshot>> {
     let page_height = page.size()?.height;
     let objects = page.objects();
@@ -379,19 +356,12 @@ pub fn paragraphs_in(page: &arc_pdfium::Page<'_>) -> Result<Vec<ParagraphSnapsho
     Ok(paragraphs)
 }
 
-/// Editable paragraph containing a top-left page point. Kept as the single
-/// hit-test entry used by the text tool; `paragraphs_in` supplies the full
-/// per-page element cache.
 pub fn paragraph_at(page: &arc_pdfium::Page<'_>, point: Vec2) -> Result<Option<ParagraphSnapshot>> {
     Ok(paragraphs_in(page)?
         .into_iter()
         .find(|paragraph| rect_contains(paragraph.rect, point)))
 }
 
-/// Direct port of Swift `ParagraphDataModel.getCursorIndex(at:)`. Returns a
-/// **paragraph-local** caret index in `0..=char_rects.len()`, matching the
-/// index space of `ParagraphSnapshot::char_rects`. `point` is in the reader's
-/// top-left page space (the same space as `char_rects`).
 pub fn paragraph_caret_at(paragraph: &ParagraphSnapshot, point: Vec2) -> usize {
     let mut closest_index = 0usize;
     let mut closest_distance = f32::INFINITY;
@@ -434,8 +404,6 @@ fn invalid_charcode(code: u32) -> bool {
     code == 0 || code == u32::MAX
 }
 
-/// Mirror Swift `String.withoutSubsetPrefix`: inherited font family is tried
-/// before the CJK system fallback when extending a subset font.
 fn preferred_system_font_name(handle: ext::FPDF_PAGEOBJECT) -> Option<String> {
     use std::ffi::CStr;
     use std::os::raw::c_char;
@@ -519,10 +487,6 @@ fn postscript_name_in_face(data: &[u8], base: usize, num_tables: usize) -> Optio
     None
 }
 
-/// Port of ArcPDFKit `SystemFontInfo.singleFaceData`: a CJK family is packed
-/// into a TTC; HarfBuzz's `hb_face_create(blob, 0)` would always pick the first
-/// member. Rebuild the member matching `postscript_name` as a standalone sfnt
-/// so the requested weight is actually embedded.
 #[cfg(target_os = "macos")]
 fn single_face_data(postscript_name: &str, data: &[u8]) -> Vec<u8> {
     if data.len() < 12 || be_u32(data, 0) != Some(0x7474_6366) {
@@ -612,11 +576,6 @@ fn load_system_font_bytes(_name: &str) -> Option<Vec<u8>> {
     None
 }
 
-/// Port of ArcPDFKit `FontSelector.selectFontForCharacter` + `createAndAddFont`
-/// for the write-back path: when the object's existing (usually already
-/// subsetted) font cannot encode a newly typed character, build a fresh
-/// Type0/Identity-H subset that covers the whole object, register it on the
-/// page and rebind the text object to it before writing charcodes.
 fn ensure_cjk_charcodes(
     page: &arc_pdfium::Page<'_>,
     handle: ext::FPDF_PAGEOBJECT,
@@ -738,10 +697,6 @@ fn ensure_cjk_charcodes(
     Ok(codes)
 }
 
-/// Write a `TextModel` back to the page objects it came from. Each object's
-/// glyph run is encoded through `FPDFTextObj_SetCharcodesWithKerning2`, which
-/// takes explicit raw charcodes and lengths (the safe variant that preserves
-/// ligatures and bounds all buffers).
 pub fn apply_text_model(page: &arc_pdfium::Page<'_>, model: &TextModel) -> Result<()> {
     if !model.is_order_isomorphic() {
         return Err(EngineError::new("text model violates order isomorphism"));
@@ -816,13 +771,6 @@ pub fn apply_text_model(page: &arc_pdfium::Page<'_>, model: &TextModel) -> Resul
     Ok(())
 }
 
-/// Apply a `TextModel` back to the page objects it came from and immediately
-/// regenerate the page's content stream on the same page handle.
-///
-/// PDFium rebuilds page objects from the content stream on every
-/// `FPDF_LoadPage`. Doing write-back and `FPDFPage_GenerateContent` on
-/// separate handles loses the in-memory edit, so this combined entry point is
-/// the only safe way to persist a text change.
 pub fn apply_text_model_and_generate_content(
     page: &arc_pdfium::Page<'_>,
     model: &TextModel,
@@ -838,10 +786,6 @@ pub fn apply_text_model_and_generate_content(
     Ok(())
 }
 
-/// Resolve each character's raw charcode for write-back. Inserted glyphs use
-/// `char_code == 0` plus a semantic char and are mapped through the object's
-/// font (`FPDFFont_GetCharCode`); unmapped or pre-existing glyphs keep their
-/// stored charcode.
 fn resolve_charcodes(handle: ext::FPDF_PAGEOBJECT, characters: &[CharacterInfo]) -> Vec<u32> {
     let font = with_pdfium(|| unsafe { ext::FPDFTextObj_GetFont(handle) });
     characters
@@ -929,8 +873,6 @@ fn font_name_of(handle: ext::FPDF_PAGEOBJECT) -> String {
     String::from_utf8_lossy(&valid).into_owned()
 }
 
-/// Snapshot for undo/redo of a text edit: full before/after models plus the
-/// page identity. No PDFium handle is stored.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextEditSnapshot {
     pub page: PageId,
@@ -938,8 +880,6 @@ pub struct TextEditSnapshot {
     pub after: TextModel,
 }
 
-/// A reversible text-model command. `target` is the model to install;
-/// `inverse` is installed on the next replay so undo/redo stay symmetric.
 #[derive(Debug)]
 pub struct TextModelCommand {
     page: PageId,
@@ -979,8 +919,6 @@ impl Command for TextModelCommand {
 }
 
 impl TextEditSnapshot {
-    /// Undo/redo commands for this committed snapshot. Undo installs
-    /// `before`, redo installs `after`; each returns its symmetric inverse.
     pub fn commands(&self) -> (Box<dyn Command>, Box<dyn Command>) {
         (
             Box::new(TextModelCommand::new(

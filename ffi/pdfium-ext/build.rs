@@ -1,11 +1,3 @@
-//! Build the consumer-side PDFium extensions migrated from Arc-PDFium.
-//!
-//! The C++ sources use PDFium internal headers, so they compile against the
-//! internal header mirror exported with the prebuilt artifact. No live
-//! PDFium source checkout is required: consumers only need `artifacts/pdfium/<target>`.
-//! HarfBuzz headers are part of that mirror; the HarfBuzz symbols are already
-//! present in the PDFium archive (`harfbuzz.enabled = false` in the config).
-
 use std::env;
 use std::path::{Path, PathBuf};
 

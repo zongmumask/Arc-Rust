@@ -1,5 +1,3 @@
-//! Send-safe annotation snapshots for the UI/actor boundary.
-
 use crate::annotation_state_at;
 use arc_pdf_model::PageId;
 use arc_pdfium::{
@@ -8,11 +6,6 @@ use arc_pdfium::{
 };
 use arc_pdfium_ext as ext;
 
-/// Collect reading-only annotation snapshots across all pages.
-///
-/// Mirrors Arc-macOS `AnnotsViewController`: pages without a displayable
-/// subtype never reach `FPDF_LoadPage`, which reparses the whole page object
-/// graph. The original page-annotation index is preserved for edit lookups.
 pub fn annotation_snapshots(document: &Document) -> Vec<AnnotationSnapshot> {
     let mut result = Vec::new();
     for index in 0..document.page_count() {

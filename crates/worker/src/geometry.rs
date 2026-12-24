@@ -1,37 +1,16 @@
-//! Pure geometry helpers mirroring `DocumentView` in the Swift app.
-//!
-//! Coordinates are in unscaled PDF points, top-left origin. Zoom is applied
-//! only when painting; tile keys and visibility calculations stay stable
-//! across zoom changes.
-
 use arc_pdf_model::{Rect, Size};
 use arc_pdf_render::Viewport;
 
-/// Vertical gap between pages. Swift `DocumentView.lineSpacing` defaults to
-/// 4pt; the Rust reader uses a 6pt gap for clear separation at any zoom.
 pub const LINE_SPACING_PT: f32 = 6.0;
-/// Horizontal page margin.
 pub const PAGE_MARGIN_PT: f32 = 2.0;
-/// Bottom toolbar clearance supplied by PDFViewController.
 pub const BOTTOM_INSET_PT: f32 = 52.0;
-/// Tile cell size in points (Swift PageView.fixedTileSize).
 pub const TILE_SIZE_PT: f32 = 128.0;
-/// Preview base scale and pixel cap (Swift Constants.previewScale).
 pub const PREVIEW_BASE_SCALE: f32 = 2.0;
 pub const PREVIEW_MAX_PIXELS: f32 = 1600.0;
 
-/// pdfcraft-style whole-page rendering: the ordinary page picture is one
-/// whole-page render at the exact device scale, clamped only by the GPU
-/// texture side limit. `BASE_SIDE=2048` in pdfcraft belongs to signature drag
-/// and editing backgrounds, not to ordinary reading pages.
 pub const PAGE_MAX_SIDE_PX: f32 = 4096.0;
 pub const PAGE_MAX_PIXELS: f32 = 64.0e6;
 
-/// Exact device scale for a whole-page raster: `zoom × device`. If the exact
-/// raster exceeds the texture side/area budget, the whole-page picture is
-/// capped to that budget and detail is supplied by separately requested
-/// tiles. Returns `(scale, capped)` where `capped == true` means tiles are
-/// eligible for the page.
 pub fn whole_page_scale(page_size: Size, zoom: f32, device: f32) -> (f32, bool) {
     let exact = (zoom * device).max(1e-6);
     let w = page_size.width.max(1.0);
@@ -58,7 +37,6 @@ pub struct PageFrame {
     pub size_pt: Size,
 }
 
-/// Compute the vertically-stacked, horizontally-centered page frames.
 pub fn page_frame(page_sizes: &[Size]) -> Vec<PageFrame> {
     let content_width = page_sizes
         .iter()
@@ -85,7 +63,6 @@ pub fn page_frame(page_sizes: &[Size]) -> Vec<PageFrame> {
         .collect()
 }
 
-/// Content height used to clamp the fixed prefetch band at document edges.
 pub fn content_height(page_frames: &[PageFrame]) -> f32 {
     page_frames
         .last()
@@ -94,12 +71,6 @@ pub fn content_height(page_frames: &[PageFrame]) -> f32 {
         + BOTTOM_INSET_PT
 }
 
-/// Pages whose frames intersect the fixed extended prefetch band.
-///
-/// Matches macOS `DocumentView.didScrollSinglePageScroll`:
-/// `visibleRect.insetBy(dx: 0, dy: -preloadVerticalMargin)` with
-/// `preloadVerticalMargin = visibleRect.height * 0.8`. Width is unchanged and
-/// the band is bounded by the document's top and bottom.
 pub fn visible_pages(page_frames: &[PageFrame], viewport: &Viewport) -> Vec<usize> {
     let prefetch = viewport.prefetch_bounded(content_height(page_frames));
     page_frames
@@ -109,7 +80,6 @@ pub fn visible_pages(page_frames: &[PageFrame], viewport: &Viewport) -> Vec<usiz
         .collect()
 }
 
-/// Pages whose frames intersect the strict visible rect.
 pub fn strictly_visible_pages(page_frames: &[PageFrame], viewport: &Viewport) -> Vec<usize> {
     page_frames
         .iter()
@@ -118,7 +88,6 @@ pub fn strictly_visible_pages(page_frames: &[PageFrame], viewport: &Viewport) ->
         .collect()
 }
 
-/// Preview scale: base 2x, capped so neither dimension exceeds 1600 px.
 pub fn preview_scale(page_size: Size) -> f32 {
     let raw_width = page_size.width * PREVIEW_BASE_SCALE;
     let raw_height = page_size.height * PREVIEW_BASE_SCALE;

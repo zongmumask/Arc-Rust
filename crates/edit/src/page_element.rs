@@ -1,9 +1,3 @@
-//! Send-safe editable page elements, ported from Swift `EditableElement`.
-//!
-//! Mirrors `EditableElementDetector.computeAllElements`: paragraphs, images,
-//! vector paths and link annotations. Elements carry page-view space
-//! (top-left origin) rectangles so the UI never has to touch PDFium handles.
-
 use crate::{paragraphs_in, ObjectMatrix, ParagraphSnapshot};
 use arc_pdf_model::{PageId, Rect, Vec2};
 use arc_pdfium::{with_pdfium, AnnotationSnapshot, AnnotationSubtype, Page, PageObject, Result};
@@ -29,7 +23,6 @@ pub enum PageElementKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageElement {
     pub page: PageId,
-    /// Page-object index for content elements, annotation index for links.
     pub index: usize,
     pub rect: Rect,
     pub kind: PageElementKind,
@@ -44,9 +37,6 @@ fn top_left_rect(bounds: Rect, page_height: f32) -> Rect {
     )
 }
 
-/// Extract every editable element of one page. `link_annotations` is the
-/// document-level annotation snapshot filtered to this page by the caller,
-/// matching Swift's main-thread annotation snapshot before the PDFium hop.
 pub fn extract_page_elements(
     page: &Page<'_>,
     link_annotations: &[AnnotationSnapshot],
@@ -134,16 +124,11 @@ pub fn extract_page_elements(
 }
 
 impl PageElementKind {
-    /// Helper used while building an element: attach the already converted
-    /// page-view rectangle to a kind that does not carry one itself.
     fn with_rect(self, rect: Rect) -> (Rect, Self) {
         (rect, self)
     }
 }
 
-/// Swift `EditableElementDetector.elementAt`: links first (their anchor text
-/// must not be mistaken for a paragraph), then the first paragraph/image hit,
-/// then the front-most vector path.
 pub fn element_at(elements: &[PageElement], point: Vec2) -> Option<PageElement> {
     for element in elements {
         if matches!(element.kind, PageElementKind::Link { .. }) && contains(element.rect, point) {

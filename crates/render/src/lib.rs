@@ -1,9 +1,3 @@
-//! GPUI-free render scheduling and caching.
-//!
-//! `viewport` owns geometry, `scheduler` owns priority dispatch and
-//! `RenderCache` owns the tile/preview LRU. This crate deliberately has no
-//! GPUI dependency so its policies can be tested in isolation.
-
 mod cache;
 mod scheduler;
 mod viewport;

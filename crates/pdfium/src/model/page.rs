@@ -1,5 +1,3 @@
-//! Rust equivalent of ArcPDFKit's `Page` handle wrapper.
-
 use crate::{serial, BitmapGuard};
 use crate::{Document, TextPage};
 use crate::{EngineError, Raster, Result};
@@ -8,9 +6,6 @@ use arc_pdfium_ext as ext;
 use arc_pdfium_sys as sys;
 use std::ptr::NonNull;
 
-/// Stable diagnostic colour for one page-space render region. Deriving it from
-/// the region coordinates keeps each tile distinguishable across redraws
-/// instead of flickering with a fresh random value.
 #[allow(dead_code)]
 pub fn region_background_color(page_id: u32, x_pt: f32, y_pt: f32, scale: f32) -> u64 {
     let mut hash = 0xcbf29ce484222325u64;
@@ -26,7 +21,6 @@ pub fn region_background_color(page_id: u32, x_pt: f32, y_pt: f32, scale: f32) -
     0xFF00_0000 | ((r as u64) << 16) | ((g as u64) << 8) | b as u64
 }
 
-/// A loaded `FPDF_PAGE`. The borrow of `Document` keeps the owner alive.
 pub struct Page<'doc> {
     pub(crate) handle: NonNull<sys::fpdf_page_t__>,
     pub(crate) id: PageId,
@@ -51,14 +45,10 @@ impl<'doc> Page<'doc> {
         self.id
     }
 
-    /// Raw page handle for functional crates implementing FPDF operations.
-    /// Callers must wrap FPDF calls in [`crate::with_pdfium`].
     pub fn handle(&self) -> sys::FPDF_PAGE {
         self.handle.as_ptr()
     }
 
-    /// Page size in PDF points, needed to map bottom-origin annotation rects
-    /// into the top-origin render device.
     pub fn size(&self) -> Result<arc_pdf_model::Size> {
         let (width, height) = self._doc.page_size(self.id)?;
         Ok(arc_pdf_model::Size::new(width, height))
@@ -68,23 +58,12 @@ impl<'doc> Page<'doc> {
         self._doc.handle.as_ptr()
     }
 
-    /// Render the whole page into a fresh RGBA raster at `scale`.
-    /// `guard` is checked twice by `render_region`, including immediately
-    /// before the FPDF call, so whole-page previews get the same cancellation
-    /// guarantees as tiles.
     pub fn render_page(&self, scale: f32, guard: &dyn Fn() -> bool) -> Result<Raster> {
         let (width_pt, height_pt) = self._doc.page_size(self.id)?;
         self.render_region(0.0, 0.0, width_pt, height_pt, scale, guard)?
             .ok_or_else(|| EngineError::new("render guard rejected whole-page render"))
     }
 
-    /// Render one page-space rectangle into a fresh RGBA raster.
-    ///
-    /// `guard` is checked immediately before the FPDF render call, while the
-    /// serial PDFium boundary is held. Fast scrolling can enqueue many tiles
-    /// that are already outside the viewport by the time they reach the head
-    /// of the queue; the guard lets callers drop that work before it reaches
-    /// PDFium. Returning `false` produces `Ok(None)`.
     pub fn render_region(
         &self,
         x_pt: f32,
@@ -213,7 +192,6 @@ impl<'doc> Page<'doc> {
         }))
     }
 
-    /// Read annotations as owned snapshots (matching ArcPDFKit's cached view).
     pub fn annotations(&self) -> Vec<crate::Annotation<'_>> {
         crate::serial::with_pdfium(|| {
             let count =
@@ -228,11 +206,6 @@ impl<'doc> Page<'doc> {
         })
     }
 
-    /// Extract a page image object's rendered content as a BGRA raster with
-    /// transparent background (ported from Swift `extractedImage` via
-    /// `FPDFImageObj_GetRenderedBitmap`). Used by Edit-mode drag so the
-    /// floating image can follow the pointer without touching PDFium each
-    /// frame. Returns `None` when the object at `index` is not an image.
     pub fn extract_image_bitmap(&self, object_index: usize) -> Result<Option<crate::Raster>> {
         let object = crate::serial::with_pdfium(|| unsafe {
             sys::FPDFPage_GetObject(self.handle.as_ptr(), object_index as std::os::raw::c_int)
@@ -292,10 +265,6 @@ impl<'doc> Page<'doc> {
         }))
     }
 
-    /// Detach an image object from the page without destroying it, returning
-    /// an opaque token (the object pointer) plus its original index. Mirrors
-    /// Swift `beginDetachForDrag`'s `FPDFPage_RemoveObject` step. The token is
-    /// valid until the document closes; pass it to `reattach_object`.
     pub fn detach_object(&self, object_index: usize) -> Option<(usize, usize)> {
         let object = crate::serial::with_pdfium(|| unsafe {
             sys::FPDFPage_GetObject(self.handle.as_ptr(), object_index as std::os::raw::c_int)
@@ -315,9 +284,6 @@ impl<'doc> Page<'doc> {
         Some((object as usize, object_index))
     }
 
-    /// Reattach a previously detached object at its original index, then
-    /// regenerate the content stream. Mirrors Swift `applyVisualStateToObject`'s
-    /// insert + reorder + `FPDFPage_GenerateContent` step.
     pub fn reattach_object(&self, token: usize, index: usize) -> Result<()> {
         let object = token as sys::FPDF_PAGEOBJECT;
         let ok = crate::serial::with_pdfium(|| unsafe {
@@ -332,7 +298,6 @@ impl<'doc> Page<'doc> {
         Ok(())
     }
 
-    /// Borrowed views of all page objects.
     pub fn objects(&self) -> Vec<crate::PageObject<'_>> {
         crate::serial::with_pdfium(|| {
             let count = unsafe { sys::FPDFPage_CountObjects(self.handle.as_ptr()) }.max(0) as usize;
@@ -346,7 +311,6 @@ impl<'doc> Page<'doc> {
         })
     }
 
-    /// Lazily create a text page for this page, mirroring `Page.textPage`.
     pub fn text_page(&self) -> Result<TextPage<'_>> {
         TextPage::load(self)
     }

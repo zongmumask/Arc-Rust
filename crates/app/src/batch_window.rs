@@ -1,10 +1,3 @@
-//! egui migration of the old GPUI `crates/shell/src/batch_window.rs`.
-//!
-//! The window owns the three-column batch shell: task categories, the file
-//! list, and the per-task options pane. Job execution is a later migration;
-//! all entry points already go through `BatchState` so task/file prefill behaves
-//! like `BatchWindowController.present`.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -170,10 +163,6 @@ impl BatchFile {
     }
 }
 
-/// egui counterpart of the old GPUI `BatchWindow` singleton state.
-///
-/// The host application mounts this as an overlay or dedicated view and routes
-/// `LibraryAction::BatchProcessing` / Tools popover tasks into `present`.
 pub struct BatchState {
     task: BatchTask,
     files: Vec<BatchFile>,
@@ -203,9 +192,6 @@ impl Default for BatchState {
 }
 
 impl BatchState {
-    /// Mirrors `BatchWindowController.present`: selects the task (when given)
-    /// and prefills allowed files, then returns `true` if the window needs to
-    /// be shown/raised.
     pub fn present(&mut self, task: Option<BatchTask>, initial_files: Vec<PathBuf>) -> bool {
         let mut changed = false;
         if let Some(task) = task {
@@ -242,7 +228,6 @@ impl BatchState {
         format!("Batch Processing · {}", self.task.title())
     }
 
-    /// Draw the full batch shell into `ui` (typically a floating egui Window).
     pub fn ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let icons = self

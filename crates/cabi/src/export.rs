@@ -10,8 +10,6 @@ pub extern "C" fn arcpdf_abi_version() -> u32 {
     ARCPDF_ABI_VERSION
 }
 
-/// Installs host injection slots. Must be called before first use; a second
-/// call returns `ERR_ENGINE`. A null `hooks_ptr` installs empty slots.
 #[no_mangle]
 pub unsafe extern "C" fn arcpdf_set_host_hooks(hooks_ptr: *const ArcPdfHostHooks) -> ArcPdfStatus {
     let mut guard = hooks().lock().expect("hooks lock");
@@ -37,7 +35,6 @@ pub unsafe extern "C" fn arcpdf_set_host_hooks(hooks_ptr: *const ArcPdfHostHooks
     ArcPdfStatus::OK
 }
 
-/// Resolves a localized string through the installed hook (or the fallback).
 #[no_mangle]
 pub unsafe extern "C" fn arcpdf_resolve_string(
     key: *const c_char,
@@ -56,7 +53,6 @@ pub unsafe extern "C" fn arcpdf_resolve_string(
     ArcPdfStatus::OK
 }
 
-/// Resolves an injected resource path (`ocr` / `font`) through the host hook.
 #[no_mangle]
 pub unsafe extern "C" fn arcpdf_resource_path(
     kind: *const c_char,
@@ -87,7 +83,6 @@ pub unsafe extern "C" fn arcpdf_resource_path(
     }
 }
 
-/// Opens a document from a UTF-8 path. Caller owns the returned handle.
 #[no_mangle]
 pub unsafe extern "C" fn arcpdf_document_open(
     path: *const c_char,
@@ -121,7 +116,6 @@ pub unsafe extern "C" fn arcpdf_document_open(
     })
 }
 
-/// Returns the page count as a value snapshot.
 #[no_mangle]
 pub unsafe extern "C" fn arcpdf_document_page_count(
     handle: ArcPdfDocument,
@@ -139,7 +133,6 @@ pub unsafe extern "C" fn arcpdf_document_page_count(
     })
 }
 
-/// Closes a document handle and invalidates all page handles derived from it.
 #[no_mangle]
 pub extern "C" fn arcpdf_document_close(handle: ArcPdfDocument) -> ArcPdfStatus {
     with_state(|state| {
@@ -157,7 +150,6 @@ pub extern "C" fn arcpdf_document_close(handle: ArcPdfDocument) -> ArcPdfStatus 
     })
 }
 
-/// Returns an opaque page handle for the requested index.
 #[no_mangle]
 pub unsafe extern "C" fn arcpdf_page_load(
     document: ArcPdfDocument,
@@ -183,7 +175,6 @@ pub unsafe extern "C" fn arcpdf_page_load(
     status
 }
 
-/// Returns a page-size value snapshot in PDF points.
 #[no_mangle]
 pub unsafe extern "C" fn arcpdf_page_size(page: ArcPdfPage, out: *mut ArcPdfRect) -> ArcPdfStatus {
     if out.is_null() {
@@ -209,8 +200,6 @@ pub unsafe extern "C" fn arcpdf_page_size(page: ArcPdfPage, out: *mut ArcPdfRect
     })
 }
 
-/// Renders a page into a caller-owned ARGB buffer. The engine's visibility
-/// guard is always true here; this is the minimal C ABI smoke render.
 #[no_mangle]
 pub unsafe extern "C" fn arcpdf_page_render_argb(
     document: ArcPdfDocument,
@@ -257,8 +246,6 @@ pub unsafe extern "C" fn arcpdf_page_render_argb(
     })
 }
 
-/// Extracts up to `capacity` UTF-16 code units of page text into `out`.
-/// Returns the number of code units written (0 on error).
 #[no_mangle]
 pub unsafe extern "C" fn arcpdf_page_text(
     document: ArcPdfDocument,
@@ -296,8 +283,6 @@ pub unsafe extern "C" fn arcpdf_page_text(
     })
 }
 
-/// One-shot ABI smoke: open → render page 0 → extract text → close.
-/// Returns `OK` only when every step succeeds with non-empty output.
 #[no_mangle]
 pub unsafe extern "C" fn arcpdf_smoke(
     path: *const c_char,

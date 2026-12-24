@@ -1,5 +1,3 @@
-//! Editing operations: objects, text, watermarks and reversible commands.
-
 mod object_edit;
 mod page_element;
 mod text_edit;

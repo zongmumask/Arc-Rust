@@ -1,7 +1,3 @@
-//! egui migration of the old GPUI AI chat panel (`crates/shell/src/ai_panel.rs`).
-//! Keeps the same seven layout bands, suggested actions, streaming bubbles,
-//! read-only tool loop, per-document history and model/language popovers.
-
 use arc_pdf_ai::{
     history::{ChatHistoryStore, HistoryManager},
     models::{
@@ -29,8 +25,6 @@ const SUGGESTED_ACTIONS: [(&str, &str); 6] = [
     ("questions", "Questions"),
 ];
 
-/// Snapshot host built from the active document tab, matching old
-/// `AiHostSnapshot`. Page text is prefetched from the PDF actor.
 #[derive(Clone)]
 pub struct AiHostSnapshot {
     pub title: String,
@@ -187,7 +181,6 @@ impl AiPanelState {
         self.host = host;
     }
 
-    /// Mirror old `setDocument`: switch per-document history.
     pub fn set_document(&mut self, id: String, ctx: &Context) {
         if self.document_id == id {
             return;
@@ -218,7 +211,6 @@ impl AiPanelState {
             .collect();
     }
 
-    /// Prefetch all page text from the PDF actor, as in the old window.
     pub fn prefetch_page_texts(&mut self, actor: &arc_pdf_worker::PdfiumActor, page_count: usize) {
         let texts = self.host.page_texts.clone();
         let actor = actor.clone();
@@ -578,8 +570,6 @@ impl AiPanelState {
         self.menu_open = None;
     }
 
-    /// Poll streamed chunks and completion. Called every frame even when the
-    /// panel is collapsed, so a request can finish in the background.
     pub fn poll(&mut self, ctx: &Context) {
         let mut done = None;
         let mut changed = false;
@@ -1218,8 +1208,6 @@ fn render_message(
     ));
 }
 
-/// Minimal markdown rendering, matching old `render_markdown`: headings,
-/// bold/inline code text, bullet lists and fenced code blocks.
 fn render_markdown(ui: &mut Ui, rect: Rect, text: &str, fg: Color32) {
     let mut y = rect.min.y;
     let mut in_code_block = false;

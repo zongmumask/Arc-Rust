@@ -1,5 +1,3 @@
-//! PDFium actor, cache policy and geometry helpers for the GPUI reader.
-
 use arc_pdf_model::PageId;
 use arc_pdfium::{PdfiumRuntime, Raster};
 use std::path::Path;
@@ -21,8 +19,6 @@ pub use geometry::{
 };
 pub use pdfium_gate::PdfiumGate;
 
-/// Render one page fitted to a thumbnail box. Kept here so UI crates never
-/// open PDFium documents directly; all engine access stays behind runtime.
 pub fn render_thumbnail(
     path: &Path,
     page: PageId,

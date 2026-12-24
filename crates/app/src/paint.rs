@@ -1,10 +1,3 @@
-//! egui-wgpu paint callback helpers.
-//!
-//! The shell draws PDF overlays through a batch of commands instead of one
-//! hard-coded rectangle. Each command is converted into vertices, grouped by
-//! blend mode, uploaded during `prepare`, and drawn inside egui's wgpu render
-//! pass during `paint`.
-
 // The batch builder is wired into the PDF canvas in the next migration phase.
 #![allow(dead_code)]
 
@@ -439,7 +432,6 @@ impl CallbackTrait for BatchCallback {
     }
 }
 
-/// Register GPU resources once eframe has created the wgpu backend.
 pub fn install(cc: &eframe::CreationContext<'_>) -> TextureFormat {
     let state = cc
         .wgpu_render_state
@@ -451,7 +443,6 @@ pub fn install(cc: &eframe::CreationContext<'_>) -> TextureFormat {
     format
 }
 
-/// Submit a batch of overlay commands into the current egui frame.
 pub fn paint_batch(
     ui: &mut egui::Ui,
     id: Id,

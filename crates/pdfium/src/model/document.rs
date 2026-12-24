@@ -1,23 +1,13 @@
-//! Rust equivalent of ArcPDFKit's `Document` handle wrapper.
-
 use crate::{serial, Bookmark, EngineError, FormHandler, LayerRegistry, Page, Result};
 use arc_pdf_model::{ContentGeneration, PageId};
 use arc_pdfium_sys as sys;
 use std::path::Path;
 use std::ptr::NonNull;
 
-/// Owns an `FPDF_DOCUMENT` and the in-memory bytes backing it.
-///
-/// All FPDF calls in this crate must happen on one thread/serial executor,
-/// mirroring ArcPDFKit's process-wide `pdfiumQueue`. The types are `!Send`
-/// because the raw handles themselves are not thread-safe.
 pub struct Document {
     pub(crate) handle: NonNull<sys::fpdf_document_t__>,
     _bytes: Vec<u8>,
     generation: ContentGeneration,
-    /// Minimal form environment: version 2, XFA disabled. The Fill & Sign
-    /// bridge uses direct value writes and widget geometry, which do not need
-    /// host drawing/timer callbacks.
     form_info: Option<Box<sys::FPDF_FORMFILLINFO>>,
     form_handle: Option<NonNull<sys::fpdf_form_handle_t__>>,
     _not_send: std::marker::PhantomData<*const ()>,
@@ -56,8 +46,6 @@ impl Document {
         self.generation
     }
 
-    /// Raw document handle for functional crates implementing FPDF operations.
-    /// Callers must wrap FPDF calls in [`crate::with_pdfium`].
     pub fn handle(&self) -> sys::FPDF_DOCUMENT {
         self.handle.as_ptr()
     }
@@ -86,13 +74,10 @@ impl Document {
         Ok((width as f32, height as f32))
     }
 
-    /// Load a page handle; the returned `Page` borrows this document.
     pub fn page(&self, id: PageId) -> Result<Page<'_>> {
         Page::load(self, id)
     }
 
-    /// Render a whole page. `guard` is evaluated twice inside the engine, the
-    /// second time immediately before FPDF_RenderPageBitmapWithMatrix.
     pub fn render_page(
         &self,
         page: PageId,
@@ -102,8 +87,6 @@ impl Document {
         self.page(page)?.render_page(scale, guard)
     }
 
-    /// Render a page-space rectangle. `guard` is evaluated twice inside the
-    /// engine, the second time immediately before FPDF_RenderPageBitmapWithMatrix.
     pub fn render_region(
         &self,
         page: PageId,
@@ -121,23 +104,18 @@ impl Document {
         )
     }
 
-    /// Form interaction facade. Hosts that own a form environment can attach
-    /// one handle; `FormHandler` itself never creates or destroys it.
     pub fn form_handler(&self) -> Option<FormHandler<'_>> {
         self.form_handle.map(FormHandler::from_handle)
     }
 
-    /// Load annotation layers (OCGs) from this document.
     pub fn layers(&self) -> LayerRegistry<'_> {
         LayerRegistry::load(self)
     }
 
-    /// Read the PDF outline as an owned tree of bookmark snapshots.
     pub fn bookmarks(&self) -> Vec<Bookmark> {
         Bookmark::tree(self)
     }
 
-    /// Send-safe outline snapshot for a UI actor reply.
     pub fn outline(&self) -> Vec<crate::OutlineNode> {
         crate::bookmark::outline_snapshot(&self.bookmarks())
     }

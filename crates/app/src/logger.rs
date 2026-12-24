@@ -1,8 +1,5 @@
 static LOG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Focused log for the text-selection / overlay coordinate pipeline. Written
-/// in both debug and release builds so a bundle launched with `open` can be
-/// diagnosed by reading this file directly.
 pub fn selection_log(args: std::fmt::Arguments<'_>) {
     use std::io::Write;
     let path = std::path::PathBuf::from(concat!(
@@ -29,7 +26,6 @@ pub fn selection_log(args: std::fmt::Arguments<'_>) {
     eprintln!("{line}");
 }
 
-/// Throttled variant for per-frame coordinate logs.
 pub fn selection_log_throttled(interval_ms: u64, args: std::fmt::Arguments<'_>) {
     use std::sync::atomic::{AtomicU64, Ordering};
     static LAST_MS: AtomicU64 = AtomicU64::new(0);
@@ -53,7 +49,6 @@ fn debug_log_path() -> std::path::PathBuf {
     ))
 }
 
-/// Install a logger. Safe to call more than once.
 pub fn init() {
     #[cfg(debug_assertions)]
     let level = log::LevelFilter::Debug;

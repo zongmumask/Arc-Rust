@@ -1,8 +1,3 @@
-//! Logical page labels, ported from ArcPDFKit `Models/PageLabel.swift`.
-//!
-//! Raw values match the `FPDFPAGELABEL_STYLE` C enum so ranges cross the FFI
-//! boundary unchanged.
-
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,7 +11,6 @@ pub enum PageLabelStyle {
 }
 
 impl PageLabelStyle {
-    /// Format a 1-based number exactly like PDFium's `GetLabelNumPortion`.
     pub fn format(self, number: i64) -> String {
         match self {
             Self::NoNumber => String::new(),
@@ -58,8 +52,6 @@ fn letters(n: i64) -> String {
     std::iter::repeat_n(letter, count).collect()
 }
 
-/// A contiguous page-label range: pages `[first_index, next.first_index)`
-/// share one numbering rule, with `start_number` numbering `first_index`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageLabelRange {
     pub first_index: usize,
@@ -83,13 +75,11 @@ impl PageLabelRange {
         }
     }
 
-    /// `label = prefix + style(page_index - first_index + start_number)`.
     pub fn label(&self, index: usize) -> String {
         let n = index as i64 - self.first_index as i64 + self.start_number;
         format!("{}{}", self.prefix, self.style.format(n))
     }
 
-    /// A plain decimal range starting at the physical page number equals no label.
     pub fn is_default(&self, index: usize) -> bool {
         self.style == PageLabelStyle::Decimal
             && self.first_index == index
@@ -98,9 +88,6 @@ impl PageLabelRange {
     }
 }
 
-/// Migrate label specs after pages move/delete. `old_to_new` maps an original
-/// page index to its new position; removed pages have no entry. Ported from
-/// ArcPDFKit `Document.rebasingPageLabels` so labels follow content.
 pub fn rebasing_page_labels(
     ranges: &[PageLabelRange],
     old_page_count: usize,

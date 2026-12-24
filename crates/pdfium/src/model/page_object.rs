@@ -1,12 +1,9 @@
-//! Page-object handle wrapper, ported from ArcPDFKit `PageObject`.
-
 use crate::{serial, EngineError, Result};
 use arc_pdf_model::{Rect, Vec2};
 use arc_pdfium_sys as sys;
 use std::marker::PhantomData;
 use std::ptr::NonNull;
 
-/// 2D affine matrix matching PDFium's `FS_MATRIX` / ArcPDFKit's `PDFMatrix`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PdfMatrix {
     pub a: f32,
@@ -50,7 +47,6 @@ impl PdfMatrix {
     }
 }
 
-/// A borrowed `FPDF_PAGEOBJECT`; the handle belongs to its page.
 pub struct PageObject<'page> {
     pub(crate) handle: NonNull<sys::fpdf_pageobject_t__>,
     _page: PhantomData<&'page ()>,
@@ -64,8 +60,6 @@ impl<'page> PageObject<'page> {
         }
     }
 
-    /// Raw page-object handle for functional crates. FPDF calls must run
-    /// inside [`crate::with_pdfium`].
     pub fn handle(&self) -> sys::FPDF_PAGEOBJECT {
         self.handle.as_ptr()
     }
@@ -148,7 +142,6 @@ impl<'page> PageObject<'page> {
         }
     }
 
-    /// Point form of `e/f` (translation components) of the object matrix.
     pub fn position(&self) -> Vec2 {
         let m = self.matrix();
         Vec2::new(m.e, m.f)

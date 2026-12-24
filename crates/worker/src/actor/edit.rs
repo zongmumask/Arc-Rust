@@ -1,11 +1,5 @@
-//! Send-safe editing commands and commit snapshots for actor boundaries.
-//!
-//! No PDFium handle appears in this module. The worker receives snapshots,
-//! applies them on its owned document, and returns snapshots or plain results.
-
 use arc_pdf_model::{MarkupStyle, PageId, Rect, TextModel};
 
-/// Snapshot of a text watermark to add, with its stable GUID.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WatermarkEdit {
     pub page: PageId,
@@ -21,9 +15,6 @@ impl WatermarkEdit {
     }
 }
 
-/// A text edit carries the complete before/after `TextModel` snapshots.
-/// Both are immutable send-safe values (no PDFium handles), satisfying §5.9's
-/// "two order-isomorphic sequences" contract across the actor boundary.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextEdit {
     pub before: TextModel,
@@ -35,8 +26,6 @@ impl TextEdit {
         self.before.page
     }
 
-    /// Empty when the semantic text did not change; prevents a no-op session
-    /// from registering an undo entry.
     pub fn is_empty(&self) -> bool {
         self.before.page != self.after.page
             || !self.before.is_order_isomorphic()
@@ -45,24 +34,16 @@ impl TextEdit {
     }
 }
 
-/// A reversible edit request. `AddWatermark` commits to memory on the worker;
-/// `RemoveWatermark` removes a committed watermark by its GUID; `EditText`
-/// rewrites a page's text objects from a send-safe snapshot pair.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EditCommand {
     AddWatermark(Box<WatermarkEdit>),
     RemoveWatermark(PageId, String),
-    /// One logical watermark applied to several pages; undo removes the whole
-    /// group, mirroring macOS `WatermarkManager.apply`.
     AddWatermarkGroup(Vec<WatermarkEdit>),
-    /// One logical watermark removed from several pages. Each edit carries the
-    /// full definition so redo restores it faithfully.
     RemoveWatermarkGroup(Vec<WatermarkEdit>),
     EditText(Box<TextEdit>),
 }
 
 impl EditCommand {
-    /// Mirrors `PDFSession.isEmpty`: an empty GUID means no replayable work.
     pub fn is_empty(&self) -> bool {
         match self {
             Self::AddWatermark(edit) => edit.definition.id.is_empty(),
@@ -74,7 +55,6 @@ impl EditCommand {
         }
     }
 
-    /// Return the inverse command for undo/redo replay.
     pub fn inverse(&self) -> Self {
         match self {
             Self::AddWatermark(edit) => {
@@ -98,8 +78,6 @@ impl EditCommand {
     }
 }
 
-/// Send-safe request to create one text markup annotation. Quads are page-view
-/// space line boxes; the worker converts them to PDF user space.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MarkupEdit {
     pub page: PageId,
@@ -113,22 +91,15 @@ impl MarkupEdit {
     }
 }
 
-/// Live state snapshot returned to the UI after a command.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditSnapshot {
     pub generation: u64,
     pub content_generation: arc_pdf_model::ContentGeneration,
     pub annotation_count: usize,
     pub watermark_guids: Vec<String>,
-    /// Full reconstructed watermark envelopes, used by the watermark
-    /// workspace's Manage list and reverse lookup.
     pub watermarks: Vec<arc_pdfium::WatermarkInfo>,
-    /// Page id for each entry in `watermarks`, in the same order.
     pub watermark_pages: Vec<PageId>,
-    /// PNG source bytes for image watermarks, parallel to `watermarks`.
     pub watermark_sources: Vec<Option<Vec<u8>>>,
-    /// History availability for the per-document UndoManager, mirroring Swift's
-    /// `canUndo` / `canRedo` menu validation.
     pub can_undo: bool,
     pub can_redo: bool,
 }

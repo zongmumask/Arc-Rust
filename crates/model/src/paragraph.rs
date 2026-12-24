@@ -1,19 +1,6 @@
-//! Port of Swift `ParagraphDataModel`'s reflow/editing core (PDFium-free).
-//!
-//! Phase 1 building block for aligning Edit-mode text editing with macOS: owns
-//! the character sequence, performs word-wrap reflow, and answers cursor
-//! geometry. No PDFium handle, no GPUI widget — unit-testable. The engine feeds
-//! glyph metrics in and folds the model back into a `TextModel`; the UI feeds
-//! keystrokes.
-//!
-//! Coordinate space: PDF user space (bottom-left origin), matching Swift. A
-//! `Rect`'s `origin.y` is the glyph-box bottom; `em = font_size * |matrix.d|`.
-//! The engine/UI layers convert to the reader's top-left space at the boundary.
-
 use crate::{PageId, Rect, SemanticTextSource, Vec2};
 use std::ops::Range;
 
-/// 2D affine matrix matching PDF's `FS_MATRIX` (a,b,c,d,e,f).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Matrix {
     pub a: f32,
@@ -49,7 +36,6 @@ impl Default for Matrix {
     }
 }
 
-/// Horizontal alignment (only `Left` is exercised in phase 1).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TextAlignment {
     #[default]
@@ -59,7 +45,6 @@ pub enum TextAlignment {
     Justify,
 }
 
-/// One editable glyph. Mirrors the editable subset of Swift `CharacterInfo`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParagraphChar {
     pub char_code: u32,
@@ -67,9 +52,7 @@ pub struct ParagraphChar {
     pub semantic_source: SemanticTextSource,
     pub matrix: Matrix,
     pub font_size: f32,
-    /// Raw glyph advance in user space (before spacing). `<= 0` means "skip".
     pub advance: f32,
-    /// Glyph bounding box in PDF user space (bottom-left origin).
     pub rect: Rect,
     pub char_spacing: f32,
     pub word_spacing: f32,
@@ -80,13 +63,10 @@ pub struct ParagraphChar {
 }
 
 impl ParagraphChar {
-    /// Display em-box height used for caret sizing.
     pub fn em(&self) -> f32 {
         self.font_size * self.matrix.d.abs()
     }
 
-    /// Effective user-space width used for layout. Approximates Swift
-    /// `CharacterInfo.effectiveWidth` by adding spacing on top of the advance.
     pub fn effective_width(&self) -> f32 {
         let mut width = self.advance + self.char_spacing;
         if self.semantic_text == " " {
@@ -116,25 +96,20 @@ impl Default for ParagraphChar {
     }
 }
 
-/// One visually laid-out line produced by reflow.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReflowedLine {
-    /// Range into `ParagraphModel::characters`, inclusive of any line break.
     pub char_range: Range<usize>,
     pub baseline_y: f32,
     pub width: f32,
     pub y_offset: f32,
 }
 
-/// Editable paragraph working copy.
 #[derive(Clone, Debug)]
 pub struct ParagraphModel {
     pub page: PageId,
     pub characters: Vec<ParagraphChar>,
     pub cursor: usize,
-    /// IME composition range (character-index range over `characters`).
     pub marked: Option<Range<usize>>,
-    /// Paragraph bounds in PDF user space (Swift `originalBounds`).
     pub bounds: Rect,
     pub baseline_matrix: Matrix,
     pub baseline_y_offset: f32,
@@ -179,7 +154,6 @@ impl ParagraphModel {
         self.characters.is_empty()
     }
 
-    /// Port of Swift `perLineSpacing`. The measured branch ignores prev/next.
     pub fn per_line_spacing(&self) -> f32 {
         if self.has_measured_line_spacing && self.original_line_spacing > 0.001 {
             self.original_line_spacing
@@ -195,13 +169,11 @@ impl ParagraphModel {
             .fold(0.0, f32::max)
     }
 
-    /// Reflow the paragraph in place and store the resulting lines.
     pub fn reflow(&mut self) {
         let lines = self.build_reflowed_lines();
         self.reflowed_lines = lines;
     }
 
-    /// Port of Swift `buildReflowedLines`. Horizontal text only in phase 1.
     #[allow(unused_assignments)]
     fn build_reflowed_lines(&mut self) -> Vec<ReflowedLine> {
         if self.characters.is_empty()
@@ -335,7 +307,6 @@ impl ParagraphModel {
         lines
     }
 
-    /// Line containing `pos` (inclusive at the end boundary).
     pub fn line_at(&self, pos: usize) -> Option<&ReflowedLine> {
         self.reflowed_lines
             .iter()
@@ -347,7 +318,6 @@ impl ParagraphModel {
             })
     }
 
-    /// Port of Swift `getCursorIndex(at:)`. Returns a paragraph-local index.
     pub fn cursor_index_at(&self, point: Vec2) -> usize {
         if self.bounds.size.width <= 0.0 || self.bounds.size.height <= 0.0 {
             return 0;
@@ -391,8 +361,6 @@ impl ParagraphModel {
         self.characters.len()
     }
 
-    /// Port of Swift `getCursorRect`. Returns the caret rectangle in PDF user
-    /// space (bottom-left origin); the caret anchors to the line baseline.
     pub fn cursor_rect(&self) -> Rect {
         if self.bounds.size.width <= 0.0 || self.bounds.size.height <= 0.0 {
             return Rect::default();
@@ -490,10 +458,6 @@ impl ParagraphModel {
         caret(ch.matrix.e, baseline, ch)
     }
 
-    /// Insert `text` at `position` (character index), then reflow. Mirrors Swift
-    /// `applyInsertText` in the ways that matter for phase 1: new glyphs inherit
-    /// the previous glyph's font size/matrix/spacing and cursor advances past
-    /// the inserted run.
     pub fn insert_text(&mut self, text: &str, position: usize) {
         if text.is_empty() {
             return;
@@ -546,7 +510,6 @@ impl ParagraphModel {
         self.reflow();
     }
 
-    /// Delete the characters in `range`, then reflow. Mirrors Swift `deleteText`.
     pub fn delete_text(&mut self, range: Range<usize>) {
         let start = range.start.min(self.characters.len());
         let end = range.end.min(self.characters.len());

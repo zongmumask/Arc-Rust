@@ -1,9 +1,3 @@
-//! Native macOS glass behind the Library sidebar.
-//!
-//! Mirrors the old GPUI `NativeSidebarGlass`: an `NSGlassEffectView` is inserted
-//! behind egui's view and sized to the sidebar plus a small underlap. egui keeps
-//! drawing text and handling input; the native view only supplies the material.
-
 #[cfg(target_os = "macos")]
 mod macos {
     use objc2::msg_send;

@@ -1,5 +1,3 @@
-//! Text extraction and search.
-
 mod search;
 mod snapshot;
 

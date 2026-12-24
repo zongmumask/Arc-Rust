@@ -1,9 +1,3 @@
-//! Form interaction facade, ported from ArcPDFKit `FormHandler`.
-//!
-//! All coordinates are PDF user space (y-up); platform event modifiers are
-//! supplied by the embedding app as `FWL_EVENTFLAG_*` values. The FormFillInfo
-//! callbacks remain an app-side seam and are intentionally not ported.
-
 use crate::{serial, wide, Page};
 use arc_pdf_model::Rect;
 use arc_pdfium_ext as ext;
@@ -11,8 +5,6 @@ use arc_pdfium_sys as sys;
 use std::marker::PhantomData;
 use std::ptr::NonNull;
 
-/// Send-safe snapshot of an AcroForm widget under a point. `rect` is converted
-/// to page-view space (top-left origin) so the UI can place an editor overlay.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FormFieldInfo {
     pub field_type: i32,
@@ -20,7 +12,6 @@ pub struct FormFieldInfo {
     pub rect: Rect,
 }
 
-/// Borrowed `FPDF_FORMHANDLE`. The handle belongs to the document.
 pub struct FormHandler<'doc> {
     pub(crate) handle: NonNull<sys::fpdf_form_handle_t__>,
     _doc: PhantomData<&'doc ()>,
@@ -34,7 +25,6 @@ impl<'doc> FormHandler<'doc> {
         }
     }
 
-    /// -1 means no form field at the point; otherwise an `FPDF_FORMFIELD_*` type.
     pub fn field_type_at(&self, point: (f64, f64), page: &Page<'_>) -> i32 {
         serial::with_pdfium(|| unsafe {
             sys::FPDFPage_HasFormFieldAtPoint(
@@ -134,17 +124,14 @@ impl<'doc> FormHandler<'doc> {
         }) != 0
     }
 
-    /// Flush uncommitted field edits before switching tools / closing a page.
     pub fn reset_focus(&self) {
         serial::with_pdfium(|| unsafe { sys::FORM_ForceToKillFocus(self.handle.as_ptr()) });
     }
 
-    /// Current value of the form field at `point` (UTF-16 decoded).
     pub fn field_value_at(&self, point: (f64, f64), page: &Page<'_>) -> Option<String> {
         Some(self.value_of(self.widget_at(point, page)?))
     }
 
-    /// Full widget snapshot for the Fill & Sign editor overlay.
     pub fn field_info_at(&self, point: (f64, f64), page: &Page<'_>) -> Option<FormFieldInfo> {
         let annot = self.widget_at(point, page)?;
         let mut field_type = 0i32;
@@ -177,9 +164,6 @@ impl<'doc> FormHandler<'doc> {
         })
     }
 
-    /// Write a complete value to the widget at `point` and regenerate its
-    /// appearance. Mirrors Swift `setTextFieldValue` (bypasses PWL focus so
-    /// non-ASCII values render immediately).
     pub fn set_text_field_value(&self, point: (f64, f64), value: &str, page: &Page<'_>) -> bool {
         let value = wide::to_pdfium(value);
         serial::with_pdfium(|| unsafe {

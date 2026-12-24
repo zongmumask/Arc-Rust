@@ -13,8 +13,6 @@ impl Viewport {
         Self { visible }
     }
 
-    /// The existing Swift implementation expands only vertically, by 0.8 of
-    /// the visible height on each side (`DocumentView.preloadVerticalMargin`).
     pub fn prefetch(&self) -> Rect {
         let margin = self.visible.size.height * PREFETCH_VERTICAL_FACTOR;
         Rect::new(
@@ -29,10 +27,6 @@ impl Viewport {
         self.visible.intersects(rect)
     }
 
-    /// The same vertical expansion, clamped to the document's content bounds.
-    /// macOS lets `insetBy` produce negative y / beyond-last-page rects and relies
-    /// on frame intersection; clamping makes the intent explicit and keeps the
-    /// geometry well defined at the top and bottom of a document.
     pub fn prefetch_bounded(&self, content_height: f32) -> Rect {
         let raw = self.prefetch();
         if content_height <= 0.0 {
@@ -53,13 +47,10 @@ impl Viewport {
     }
 }
 
-/// Discrete pixel scale. Continuous zoom must be quantized before it enters a
-/// cache key; otherwise every zoom frame invalidates all tiles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ScaleBucket(pub i16);
 
 impl ScaleBucket {
-    /// Quarter-octave buckets: bucket = round(log2(scale) * 4).
     pub fn from_scale(scale: f32) -> Self {
         let s = scale.max(1e-6);
         let bucket = (s.log2() * 4.0).round() as i16;
@@ -145,13 +136,6 @@ impl RenderKey {
     }
 }
 
-/// Higher variants are served first by [`PriorityRenderQueue`].
-///
-/// The mapping mirrors the two-band reader model:
-/// * `VisibleTile`   - high resolution tile in the strict visible rect
-/// * `Preview`       - low resolution whole page in the visible rect
-/// * `Prefetch`      - preview or bounded tile prefetch in the fixed extended band
-/// * `Thumbnail`     - off-screen/navigation work
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Priority {
     Thumbnail,
@@ -175,7 +159,6 @@ pub struct RenderRequest {
 pub struct TileGrid;
 
 impl TileGrid {
-    /// 128pt cells clipped to the page rectangle.
     pub fn visible_tiles(page_rect: Rect, viewport: &Viewport) -> Vec<(TileCoord, Rect)> {
         let visible = viewport.visible;
         let first_col = (visible.origin.x / TILE_SIZE_PT).floor() as i32;

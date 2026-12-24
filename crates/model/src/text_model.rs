@@ -1,87 +1,48 @@
-//! Semantic character model for text editing.
-//!
-//! Ported from ArcPDFKit/Quill's `CharacterInfo` + `ParagraphDataModel` using
-//! the architecture documented in `Arc-macOS/docs/text/text-reflow-architecture.md`.
-//!
-//! The key invariant (§5.9 of the migration spec) is that a text model's
-//! `characters` sequence and its `objects` sequence are **order-isomorphic**:
-//! each character names the object that owns it by index, and each object
-//! records the exact character range it covers. The Swift baseline had a
-//! historical undo bug where the two sequences were reordered independently
-//! during snapshot restore; encoding the mapping explicitly removes that
-//! implicit assumption.
-
 use crate::{PageId, Rect, Vec2};
 use std::ops::Range;
 
-/// Where a character's semantic text came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum SemanticTextSource {
-    /// ToUnicode CMap lookup produced one code point.
     #[default]
     UnicodeMapping,
-    /// An ActualText span produced the semantic text (may cover several
-    /// code points for a single glyph).
     ActualText,
 }
 
-/// One visual glyph in a PDF text object, with its semantic interpretation.
-///
-/// `char_code` is the anchor (primary key): PDF stores raw charcodes, not
-/// Unicode, so write-back uses this value directly. A ligature glyph carries
-/// one charcode but several semantic characters; `semantic_span_id` ties the
-/// glyphs that belong to one such span and `semantic_span_glyph_count`
-/// records how many glyphs produced it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CharacterInfo {
     pub char_code: u32,
-    /// Full semantic string for this glyph (may be several chars for a
-    /// ligature or ActualText span).
     pub semantic_text: String,
     pub semantic_source: SemanticTextSource,
-    /// Shared id for glyphs contributing to one multi-character span.
     pub semantic_span_id: Option<u64>,
-    /// Position of this glyph within its semantic span.
     pub semantic_span_index: usize,
-    /// Number of glyphs in the semantic span (1 for ordinary characters).
     pub semantic_span_glyph_count: usize,
     pub font_name: String,
     pub font_size: f32,
-    /// Text object index in the owning `TextModel`.
     pub object_index: usize,
-    /// Character index within that object's charcode sequence.
     pub char_index: usize,
     pub origin: Vec2,
     pub advance: f32,
     pub rect: Rect,
     pub char_spacing: f32,
     pub word_spacing: f32,
-    /// Kerning applied after this glyph, in 1/1000 em units.
     pub kerning_after: f32,
     pub is_hard_line_break: bool,
     pub is_soft_line_break: bool,
 }
 
 impl CharacterInfo {
-    /// The single semantic character for simple glyphs, or the first code
-    /// point of a multi-character span. Ligatures should use
-    /// `semantic_text` instead.
     pub fn semantic_char(&self) -> Option<char> {
         self.semantic_text.chars().next()
     }
 
-    /// Whether this glyph starts a semantic span that must be emitted once
-    /// when reconstructing semantic text.
     pub fn starts_semantic_span(&self) -> bool {
         self.semantic_span_index == 0
     }
 }
 
-/// One PDF text object in a page's reading order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextObjectInfo {
     pub object_index: usize,
-    /// Range into `TextModel.characters` (start..end, half-open).
     pub char_start: usize,
     pub char_end: usize,
     pub font_name: String,
@@ -92,8 +53,6 @@ pub struct TextObjectInfo {
     pub word_spacing: f32,
 }
 
-/// Immutable snapshot of a page's text, safe to carry across thread and undo
-/// boundaries. No PDFium handles are stored.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextModel {
     pub page: PageId,
@@ -110,9 +69,6 @@ impl TextModel {
         }
     }
 
-    /// Build a model from per-object glyph runs in reading order. The runs'
-    /// order becomes the canonical object index order; offsets are computed
-    /// here so callers cannot desynchronise the two sequences.
     pub fn from_runs(page: PageId, runs: Vec<TextRun>) -> Self {
         let mut model = Self::new(page);
         for (object_index, run) in runs.into_iter().enumerate() {
@@ -154,7 +110,6 @@ impl TextModel {
         model
     }
 
-    /// Reconstruct semantic text, emitting each semantic span once.
     pub fn semantic_string(&self) -> String {
         let mut out = String::new();
         let mut seen_spans: Vec<u64> = Vec::new();
@@ -177,8 +132,6 @@ impl TextModel {
         out
     }
 
-    /// Check the order-isomorphic invariant: every character's object/range
-    /// matches the recorded object sequence, and ranges are contiguous.
     pub fn is_order_isomorphic(&self) -> bool {
         let mut cursor = 0usize;
         for (index, object) in self.objects.iter().enumerate() {
@@ -199,10 +152,6 @@ impl TextModel {
         cursor == self.characters.len()
     }
 
-    /// Insert `glyphs` at `index`, assigning them to the object that owns that
-    /// character position (the last object when inserting at the end). Object
-    /// ranges are recomputed so the order-isomorphic invariant keeps holding;
-    /// the object's PDF side is resized by `FPDFTextObj_SetCharcodesWithKerning2`.
     pub fn insert_glyphs(&mut self, index: usize, glyphs: Vec<GlyphInfo>) -> bool {
         if glyphs.is_empty() || self.objects.is_empty() || index > self.characters.len() {
             return false;
@@ -244,10 +193,6 @@ impl TextModel {
         true
     }
 
-    /// Delete the characters in `range`. Ranges are recomputed; an object whose
-    /// characters are all removed becomes empty (its PDF content is cleared on
-    /// write-back) rather than being dropped, because `objects` must stay 1:1
-    /// with the page's text objects in order.
     pub fn delete_range(&mut self, range: Range<usize>) -> bool {
         let start = range.start.min(self.characters.len());
         let end = range.end.min(self.characters.len());
@@ -277,8 +222,6 @@ impl TextModel {
             .or_else(|| self.objects.last().map(|object| object.object_index))
     }
 
-    /// Re-scan `characters` (grouped by object in order) and refresh each
-    /// object's half-open range plus every character's `char_index`.
     fn rebuild_ranges(&mut self) {
         let mut cursor = 0usize;
         for (object_slot, object) in self.objects.iter_mut().enumerate() {
@@ -294,7 +237,6 @@ impl TextModel {
     }
 }
 
-/// Input to `TextModel::from_runs`: one object's glyph run in reading order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextRun {
     pub font_name: String,
@@ -323,7 +265,6 @@ pub struct GlyphInfo {
 }
 
 impl GlyphInfo {
-    /// A simple one-codepoint glyph with default span parameters.
     pub fn simple(char_code: u32, semantic: char, origin: Vec2, rect: Rect) -> Self {
         Self {
             char_code,

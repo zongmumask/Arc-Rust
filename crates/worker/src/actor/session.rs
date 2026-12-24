@@ -1,9 +1,3 @@
-//! Send-safe four-phase session and reversible commands for the actor.
-//!
-//! Sessions and commands carry only owned snapshots. The PDFium worker
-//! installs its owned document before executing a command; no raw PDFium
-//! handle crosses the actor boundary.
-
 use arc_pdf_comment::{
     annotation_state_at, create_annotation, create_text_markup, move_ink_annotation,
     remove_annotation, remove_text_markup, update_annotation,
@@ -21,7 +15,6 @@ use arc_pdfium::{current_document, Command, CommitPayload, EngineError, PdfSessi
 
 use super::edit::{EditCommand, MarkupEdit};
 
-/// Concrete four-phase session for one watermark edit.
 #[derive(Debug)]
 pub struct WatermarkSession {
     command: EditCommand,
@@ -117,9 +110,6 @@ impl PdfSession for WatermarkSession {
     }
 }
 
-/// Reversible markup creation. The undo command captures the concrete
-/// annotation index returned by PDFium so removal does not depend on
-/// geometry guessing.
 #[derive(Debug)]
 pub struct CreateMarkupCommand {
     edit: MarkupEdit,
@@ -170,7 +160,6 @@ impl Command for RemoveMarkupCommand {
     }
 }
 
-/// Undo/redo pair for a markup that was just created on the worker.
 pub fn markup_commands(edit: &MarkupEdit, index: usize) -> (Box<dyn Command>, Box<dyn Command>) {
     (
         Box::new(RemoveMarkupCommand {
@@ -182,7 +171,6 @@ pub fn markup_commands(edit: &MarkupEdit, index: usize) -> (Box<dyn Command>, Bo
     )
 }
 
-/// Reversible drawing-annotation creation.
 #[derive(Debug)]
 pub struct CreateAnnotationCommand {
     edit: arc_pdf_model::AnnotationEdit,
@@ -241,10 +229,6 @@ pub fn annotation_commands(
     )
 }
 
-/// Reversible edit of an existing annotation's inspector state.
-///
-/// Each execution snapshots the current state first and returns a command that
-/// writes it back, so undo/redo also restores markup subtype conversions.
 #[derive(Debug)]
 pub struct UpdateAnnotationCommand {
     page: arc_pdf_model::PageId,
@@ -281,8 +265,6 @@ impl Command for UpdateAnnotationCommand {
     }
 }
 
-/// Translate an ink annotation; the inverse applies the opposite delta.
-/// Mirrors macOS `EditAnnotationAction` for `.setInkStrokes` + `.setRect`.
 #[derive(Debug)]
 pub struct MoveInkCommand {
     page: arc_pdf_model::PageId,
@@ -378,8 +360,6 @@ pub fn fillsign_commands(
     )
 }
 
-/// Undo pair for a removal performed by the eraser. The snapshot is read from
-/// PDFium before deletion, so any annotation we can describe can be restored.
 pub fn annotation_removal_commands(
     page: arc_pdf_model::PageId,
     index: usize,
@@ -673,8 +653,6 @@ pub fn move_page_commands(
     )
 }
 
-/// Undo of a page insertion. The affected pages are exported first so redo
-/// re-imports their current state, even if they were edited after insertion.
 #[derive(Debug)]
 struct DeletePagesCommand {
     index: usize,
@@ -703,8 +681,6 @@ impl Command for DeletePagesCommand {
     }
 }
 
-/// Redo of a page insertion (blank, appended or pasted). Re-imports the
-/// single in-memory PDF captured by the matching `DeletePagesCommand`.
 #[derive(Debug)]
 struct InsertPagesCommand {
     index: usize,
@@ -731,8 +707,6 @@ impl Command for InsertPagesCommand {
     }
 }
 
-/// Initial redo entry for a newly inserted blank page. After the first undo,
-/// the history prefers the freshly exported `InsertPagesCommand` instead.
 #[derive(Debug)]
 struct InsertBlankPageCommand {
     index: usize,
@@ -785,7 +759,6 @@ pub fn insert_pages_commands(
     )
 }
 
-/// Build the symmetric undo/redo pair from one edit snapshot.
 pub fn commands_for(command: &EditCommand) -> (Box<dyn Command>, Box<dyn Command>) {
     match command {
         EditCommand::EditText(edit) => {

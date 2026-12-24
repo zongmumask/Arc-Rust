@@ -1,18 +1,12 @@
-//! Local document extraction, chunking and Map-Reduce, ported from
-//! Arc-AI-Core `Services/AIDocumentProcessor.swift:48-405`.
-//! Chunks never split pages; Map runs with 2 attempts per chunk.
-
 use crate::error::{AIError, Result};
 use crate::models::ProcessAction;
 
-/// `charsPerToken = 1.3` (AIDocumentProcessor.swift:54).
 pub const CHARS_PER_TOKEN: f32 = 1.3;
 
 pub fn estimate_tokens(text: &str) -> usize {
     ((text.chars().count() as f32) / CHARS_PER_TOKEN).ceil() as usize
 }
 
-/// `parsePageRange` — supports `all`, `N-M`, `a,b-c` (AIDocumentProcessor.swift:278-...).
 pub fn parse_page_range(range: &str, page_count: usize) -> Result<Vec<usize>> {
     let range = range.trim().to_ascii_lowercase();
     if range == "all" || range.is_empty() {
@@ -44,7 +38,6 @@ pub fn parse_page_range(range: &str, page_count: usize) -> Result<Vec<usize>> {
     Ok(pages)
 }
 
-/// A chunk of pages: never splits a page (AIDocumentProcessor.swift:103-135).
 #[derive(Clone, Debug)]
 pub struct PageChunk {
     pub pages: Vec<usize>,
@@ -77,7 +70,6 @@ pub fn chunk_pages(pages: &[usize], max_tokens: usize) -> Vec<PageChunk> {
     chunks
 }
 
-/// Map-Reduce prompt for one chunk/action (AIDocumentProcessor.swift:324-375).
 pub fn map_prompt(action: ProcessAction, text: &str, language: Option<&str>) -> String {
     let instruction = match action {
         ProcessAction::Summarize => "Summarize the following document pages concisely.",

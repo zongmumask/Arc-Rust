@@ -1,10 +1,3 @@
-//! Page-level document operations, ported from ArcPDFKit `Document`.
-//!
-//! Only the kernel-backed operations exposed by the Swift pod are provided:
-//! rotate one page, delete one page (with a single-page PDF backup for undo),
-//! and reorder pages via `FPDF_ReorderPages`. Every FPDF call runs inside the
-//! serial domain; no `UndoManager` equivalent is touched here.
-
 use arc_pdfium::{with_document_handle, Document, EngineError, Result};
 use arc_pdfium_ext as ext;
 use arc_pdfium_sys as sys;
@@ -57,7 +50,6 @@ fn save_to_bytes(document: *mut sys::fpdf_document_t__) -> Result<Vec<u8>> {
     Ok(state.bytes)
 }
 
-/// Rotate `index` clockwise 90° and return `(old_rotation, new_rotation)`.
 pub fn rotate_page(document: &Document, index: usize) -> Result<(i32, i32)> {
     with_document_handle(document, |document| unsafe {
         let page = sys::FPDF_LoadPage(document, index as c_int);
@@ -80,7 +72,6 @@ pub fn rotate_page(document: &Document, index: usize) -> Result<(i32, i32)> {
     })
 }
 
-/// Apply an absolute rotation. Used by undo/redo replay only.
 pub fn set_page_rotation(document: &Document, index: usize, rotation: i32) -> Result<()> {
     with_document_handle(document, |document| unsafe {
         let page = sys::FPDF_LoadPage(document, index as c_int);
@@ -95,8 +86,6 @@ pub fn set_page_rotation(document: &Document, index: usize, rotation: i32) -> Re
     })
 }
 
-/// Delete one page. The page is first exported to a single-page PDF so undo
-/// can re-import it at the same index, mirroring ArcPDFKit `DeletePageAction`.
 pub fn delete_page(document: &Document, index: usize) -> Result<Vec<u8>> {
     with_document_handle(document, |document| unsafe {
         let count = sys::FPDF_GetPageCount(document) as usize;
@@ -124,7 +113,6 @@ pub fn delete_page(document: &Document, index: usize) -> Result<Vec<u8>> {
     })
 }
 
-/// Re-import a previously deleted page at `index`. Undo path only.
 pub fn insert_page(document: &Document, data: &[u8], index: usize) -> Result<()> {
     with_document_handle(document, |document| unsafe {
         let source = sys::FPDF_LoadMemDocument(
@@ -145,7 +133,6 @@ pub fn insert_page(document: &Document, data: &[u8], index: usize) -> Result<()>
     })
 }
 
-/// Move one page and return `(old_order, new_order)` for a symmetric undo.
 pub fn move_page(document: &Document, from: usize, to: usize) -> Result<(Vec<i32>, Vec<i32>)> {
     with_document_handle(document, |document| unsafe {
         let count = sys::FPDF_GetPageCount(document) as usize;
@@ -165,7 +152,6 @@ pub fn move_page(document: &Document, from: usize, to: usize) -> Result<(Vec<i32
     })
 }
 
-/// Apply a stored page order. Used by move undo/redo replay.
 pub fn reorder_pages(document: &Document, order: &[i32]) -> Result<()> {
     with_document_handle(document, |document| unsafe {
         let handle = document as ext::FPDF_DOCUMENT;
@@ -177,8 +163,6 @@ pub fn reorder_pages(document: &Document, order: &[i32]) -> Result<()> {
     })
 }
 
-/// Insert one blank page of `width` x `height` PDF points at `index`.
-/// `index == page_count` appends, mirroring PDFium's insertion semantics.
 pub fn insert_blank_page(document: &Document, index: usize, width: f32, height: f32) -> Result<()> {
     with_document_handle(document, |document| unsafe {
         let count = sys::FPDF_GetPageCount(document) as usize;
@@ -203,8 +187,6 @@ pub fn insert_blank_page(document: &Document, index: usize, width: f32, height: 
     })
 }
 
-/// Import every page of the PDF at `path` into `document` at `index`.
-/// Returns the number of pages actually inserted.
 pub fn append_pages_from_path(document: &Document, path: &Path, index: usize) -> Result<usize> {
     let bytes = std::fs::read(path)
         .map_err(|error| EngineError::new(format!("read PDF for append failed: {error}")))?;
@@ -242,8 +224,6 @@ pub fn append_pages_from_path(document: &Document, path: &Path, index: usize) ->
     })
 }
 
-/// Export the selected pages into one in-memory PDF. Used as the undo backup
-/// for page insertions and deletions; no file is written.
 pub fn export_pages(document: &Document, indices: &[usize]) -> Result<Vec<u8>> {
     with_document_handle(document, |document| unsafe {
         if indices.is_empty() {
@@ -280,9 +260,6 @@ pub fn export_pages(document: &Document, indices: &[usize]) -> Result<Vec<u8>> {
     })
 }
 
-/// Import pages from in-memory PDF bytes at `index`. `expected_count` guards
-/// the undo/redo replay: a mismatch means the backup no longer describes the
-/// insertion being replayed.
 pub fn insert_pages_from_bytes(
     document: &Document,
     data: &[u8],
@@ -321,9 +298,6 @@ pub fn insert_pages_from_bytes(
     })
 }
 
-/// Delete `count` consecutive pages starting at `index`. Unlike
-/// [`delete_page`], this does not reject an empty result: an insertion undo may
-/// legitimately remove the document's only page.
 pub fn delete_pages(document: &Document, index: usize, count: usize) -> Result<()> {
     with_document_handle(document, |document| unsafe {
         let total = sys::FPDF_GetPageCount(document) as usize;

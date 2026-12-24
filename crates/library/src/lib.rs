@@ -1,5 +1,3 @@
-//! Library domain: recent documents, starred flags and thumbnails.
-
 pub mod recents;
 pub mod thumbnails;
 

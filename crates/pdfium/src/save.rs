@@ -1,11 +1,3 @@
-//! Atomic save path for the PDFium wrapper.
-//!
-//! Mirrors ArcPDFKit's single write entry: every FPDF call (including the
-//! custom `FPDF_FILEWRITE` callback) runs inside the process-wide serial
-//! domain. Bytes go to a temp file in the destination directory, are flushed
-//! and `fsync`ed, then atomically renamed over the destination. On any failure
-//! the destination is left untouched and the error is returned to the caller.
-
 use super::{serial, Document, EngineError, Result};
 use arc_pdf_model::PageId;
 use arc_pdfium_sys as sys;
@@ -15,7 +7,6 @@ use std::io::Write;
 use std::os::raw::{c_int, c_ulong, c_void};
 use std::path::Path;
 
-/// Returned when the write callback fails; PDFium treats any zero as failure.
 #[repr(C)]
 struct WriteState {
     header: sys::FPDF_FILEWRITE_,
@@ -23,8 +14,6 @@ struct WriteState {
     error: Option<EngineError>,
 }
 
-/// Exactly one `FPDF_FILEWRITE.WriteBlock` call. The struct's `self` points to
-/// `WriteState`; no raw bytes escape the serial call.
 unsafe extern "C" fn write_block(
     self_ptr: *mut sys::FPDF_FILEWRITE_,
     data: *const c_void,
@@ -50,9 +39,6 @@ unsafe extern "C" fn write_block(
     1
 }
 
-/// Flush metadata as well as bytes before the rename. On macOS `sync_all` is
-/// an `fsync` on the file descriptor; directory fsync is best-effort through
-/// `open` because std has no portable directory handle.
 fn sync_temp_file(file: &mut File) -> Result<()> {
     file.sync_all()
         .map_err(|error| EngineError::new(format!("save fsync failed: {error}")))
@@ -66,9 +52,6 @@ fn sync_parent(path: &Path) {
     }
 }
 
-/// Generate content streams for pages whose page objects have been modified
-/// in memory. Content-channel changes are invisible to `FPDF_SaveAsCopy`
-/// until this step runs (see ArcPDFKit's content-stream persistence contract).
 pub(crate) fn generate_content(document: &Document, page: PageId) -> Result<()> {
     let page_handle = document.page(page)?;
     let ok = serial::with_pdfium(|| unsafe {
@@ -83,7 +66,6 @@ pub(crate) fn generate_content(document: &Document, page: PageId) -> Result<()> 
     Ok(())
 }
 
-/// Write the current PDFium document to `destination` atomically.
 pub(crate) fn save_document(document: &Document, destination: &Path) -> Result<()> {
     let file_name = destination
         .file_name()
@@ -134,8 +116,6 @@ pub(crate) fn save_document(document: &Document, destination: &Path) -> Result<(
     })
 }
 
-/// Monotonic per-process counter; the PID makes collisions across processes
-/// unlikely, and the temp name only needs to be unique for one save attempt.
 fn save_nonce() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NONCE: AtomicU64 = AtomicU64::new(0);

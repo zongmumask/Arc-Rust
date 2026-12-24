@@ -1,10 +1,3 @@
-//! Text markup annotation creation and removal.
-//!
-//! Mirrors ArcPDFKit's `AppearanceBuilder` + `AnnotationCreationBuilder`:
-//! the AP is a hand-built content stream written through the ArcPDFium
-//! `FPDFAnnot_SetAppearance` extension, because PDFium's public C API has no
-//! generic AP generator for markup subtypes.
-
 use arc_pdf_model::{MarkupStyle, MarkupSubtype, Rect};
 use arc_pdfium::Page;
 use arc_pdfium::{to_pdfium, with_pdfium, EngineError, Result};
@@ -12,9 +5,6 @@ use arc_pdfium_ext as ext;
 use arc_pdfium_sys as sys;
 use std::os::raw::c_char;
 
-/// Create one markup annotation. `quads` are line boxes in page view space
-/// (top-left origin, PDF points); they are converted to PDF user space here.
-/// Returns the annotation index on the page.
 pub fn create_text_markup(page: &Page<'_>, style: MarkupStyle, quads: &[Rect]) -> Result<usize> {
     if quads.is_empty() {
         return Err(EngineError::new("markup requires at least one quad"));
@@ -117,12 +107,6 @@ pub fn create_text_markup(page: &Page<'_>, style: MarkupStyle, quads: &[Rect]) -
     Ok(index as usize)
 }
 
-/// Rebuild the normal appearance of an existing markup annotation.
-///
-/// Editing dictionary colour keys is not enough once an AP stream exists:
-/// viewers render the AP, so the stream must be rewritten with the new colour
-/// and current quad points. The blend mode stays `Multiply`, matching newly
-/// created markup annotations.
 pub(crate) fn regenerate_appearance(
     annot: sys::FPDF_ANNOTATION,
     subtype_raw: i32,
@@ -166,7 +150,6 @@ pub(crate) fn regenerate_appearance(
     Ok(())
 }
 
-/// Remove the annotation at `index`. Used by undo/redo replay.
 pub fn remove_text_markup(page: &Page<'_>, index: usize) -> Result<()> {
     let ok = with_pdfium(|| unsafe {
         sys::FPDFPage_RemoveAnnot(page.handle(), index as std::os::raw::c_int)
@@ -177,8 +160,6 @@ pub fn remove_text_markup(page: &Page<'_>, index: usize) -> Result<()> {
     Ok(())
 }
 
-/// Build the appearance content stream. Coordinates are absolute PDF page
-/// points, matching the Form XObject BBox written by `FPDFAnnot_SetAppearance`.
 fn appearance_stream(style: MarkupStyle, quads: &[(f32, f32, f32, f32)]) -> String {
     let (r, g, b) = style.color;
     let mut out = String::from("/GS gs\n");

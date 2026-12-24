@@ -1,8 +1,3 @@
-//! Reader for the "My Bookmarks" outline group.
-//!
-//! All FPDF calls stay inside the crate's serial boundary; only owned,
-//! sendable records leave this module.
-
 use arc_pdf_model::PageId;
 use arc_pdfium::{to_pdfium, with_pdfium, Document, UserBookmark};
 use arc_pdfium_ext as ext;
@@ -108,8 +103,6 @@ fn bookmark_page(document: &Document, handle: sys::FPDF_BOOKMARK) -> Option<usiz
     })
 }
 
-/// Add or remove a bookmark on `page`, mirroring macOS `toggleUserBookmark`.
-/// Returns the new bookmarked state.
 pub fn toggle_user_bookmark(document: &Document, page: usize, title: &str, top_y: f32) -> bool {
     with_pdfium(|| {
         let doc = document.handle() as ext::FPDF_DOCUMENT;

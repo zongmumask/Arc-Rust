@@ -1,5 +1,3 @@
-//! Annotation and comment operations.
-
 mod annotation_edit;
 mod markup;
 mod snapshot;

@@ -1,5 +1,3 @@
-//! egui migration of the persistent Fill & Sign signature library.
-
 use egui::{Color32, Context, Ui};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;

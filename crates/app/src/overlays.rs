@@ -1,6 +1,3 @@
-//! egui migration of the old floating overlays: right-click context menu,
-//! anchored text-markup panel and annotation edit panel.
-
 use arc_pdf_model::{MarkupStyle, MarkupSubtype, PageId, Rect};
 use arc_pdf_worker::{ActorError, PdfiumActor};
 use egui::{Color32, Context, FontId, Pos2, Rect as EguiRect, TextureHandle, Ui, Vec2 as EguiVec2};
@@ -20,7 +17,6 @@ pub enum OverlayAction {
     SinglePage,
 }
 
-/// GPUI `TextMarkupPanel` metrics (mirroring Arc-macOS `TextMarkupToolbarView`).
 const BUTTON_W: f32 = 30.0;
 const BUTTON_H: f32 = 40.0;
 const HOVER_SIZE: f32 = 30.0;
@@ -29,11 +25,8 @@ const MARGIN: f32 = 7.0;
 const GAP: f32 = 2.0;
 const PAD_X: f32 = 8.0;
 const DIVIDER_MX: f32 = 8.0;
-/// 7 buttons (30) + 6 gaps (2) + divider (1 + 2*8) + 2 edge insets (8).
 const PANEL_WIDTH: f32 = 7.0 * BUTTON_W + 6.0 * GAP + 1.0 + 2.0 * DIVIDER_MX + 2.0 * PAD_X;
 
-/// GPUI `TextMarkupPanel::render` placement: centred on the selection bounds,
-/// clamped inside the window, below the selection unless there is no room.
 fn markup_panel_rect(bounds: EguiRect, vp: EguiRect) -> EguiRect {
     let center_x = bounds.center().x;
     let left = (center_x - PANEL_WIDTH * 0.5)
@@ -68,10 +61,8 @@ const ICONS: [&[u8]; 7] = [
 
 #[derive(Clone)]
 struct MarkupPanel {
-    /// Screen-space bounding box of the selection (from `TextSelection::bounds()`).
     bounds: EguiRect,
     page: usize,
-    /// All visual line boxes of the selection, in top-left page points.
     quads: Vec<Rect>,
     text: String,
 }

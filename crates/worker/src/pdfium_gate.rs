@@ -1,15 +1,3 @@
-//! Process-wide serial execution boundary for PDFium render work.
-//!
-//! `PdfiumActor` instances remain per-window document owners, but render jobs
-//! must pass through this single gate before touching PDFium. The gate owns one
-//! bounded priority queue and grants at most one permit at a time, preserving
-//! the process-global serialisation required by PDFium's unsynchronised global
-//! state (mirrors ArcPDFKit's `com.arc.pdfium.serial.global`).
-//!
-//! Non-render PDFium calls still run on their document's actor thread and are
-//! serialised by `arc_pdfium::serial::with_pdfium`; priority never bypasses
-//! that last line of defence.
-
 use arc_pdf_model::ContentGeneration;
 use arc_pdf_render::{Priority, PriorityRenderQueue, RenderKey, RequestToken, SchedulerDecision};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -42,9 +30,6 @@ impl PdfiumGate {
         .clone()
     }
 
-    /// Enqueue one render request. Duplicate keys are rejected so UI-side
-    /// de-duplication is not the only defence. Lower-priority queued work is
-    /// evicted when the bounded queue is full.
     pub fn submit(key: RenderKey, priority: Priority) -> Result<GateTicket, SchedulerDecision> {
         let gate = Self::global();
         {
@@ -113,8 +98,6 @@ pub struct GateTicket {
 }
 
 impl GateTicket {
-    /// Block until this ticket is the highest-priority request at the head of
-    /// the process queue. Returns `None` if the ticket was cancelled/evicted.
     pub fn enter(self) -> Option<GatePermit> {
         if self.gate.wait_for_turn(self.token) {
             Some(GatePermit {
@@ -128,7 +111,6 @@ impl GateTicket {
     }
 }
 
-/// RAII permit. Dropping it releases the single PDFium slot and wakes waiters.
 pub struct GatePermit {
     gate: Arc<PdfiumGate>,
     key: RenderKey,

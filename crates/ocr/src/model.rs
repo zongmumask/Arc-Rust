@@ -1,12 +1,5 @@
-//! OCR data model and recognition seam, ported from ArcPDFKit `OCR/*`.
-//!
-//! The recognizer itself is platform-specific (Vision on macOS); this module
-//! owns the pure data types and the `TextSource` behaviour built from OCR
-//! boxes so scanned-page search can share the same kernel paths.
-
 use arc_pdf_model::Rect;
 
-/// One recognized word, in PDF page user space.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OcrTextBox {
     pub text: String,
@@ -14,15 +7,12 @@ pub struct OcrTextBox {
     pub font_size: f32,
 }
 
-/// Where an OCR character came from; used by downstream text models.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OcrTextSourceKind {
     Ocr,
     Pdfium,
 }
 
-/// An OCR-derived text source: chars are the concatenated boxes with single
-/// spaces between them, and each char's rect is its share of a box's width.
 #[derive(Clone, Debug)]
 pub struct OcrText {
     boxes: Vec<OcrTextBox>,
@@ -90,7 +80,6 @@ impl OcrText {
         ))
     }
 
-    /// Rects for a character range, mirroring OCRTextSource.countRects.
     pub fn rects(&mut self, start: usize, count: usize) -> usize {
         self.last_rects.clear();
         if start >= self.char_count() {
@@ -109,14 +98,11 @@ impl OcrText {
         &self.last_rects
     }
 
-    /// Full text with one space between words.
     pub fn full_text(&self) -> String {
         self.chars.iter().collect()
     }
 }
 
-/// Host-injected recognizer. Implementations bridge to Vision/macOS or any
-/// other OCR backend; no platform framework enters this crate.
 pub trait OcrRecognizer {
     fn recognize(&self, image_rgba: &[u8], width: usize, height: usize) -> Vec<OcrTextBox>;
 }

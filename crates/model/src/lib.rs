@@ -1,9 +1,3 @@
-//! GPUI-free, PDFium-free document core.
-//!
-//! This crate owns identifiers, geometry and generation semantics that are
-//! shared by the engine, render scheduler and UI layers. It must remain
-//! platform-independent and easy to test without a window.
-
 mod annotation_edit;
 mod fill_sign;
 mod page_label;
@@ -84,7 +78,6 @@ impl Rect {
     }
 }
 
-/// Geometry of a PDF page in PDF user space points.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PageGeometry {
     pub width_pt: f32,
@@ -113,7 +106,6 @@ impl PageGeometry {
     }
 }
 
-/// Incremented whenever state that affects rendering changes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ContentGeneration(pub u64);
 

@@ -1,5 +1,3 @@
-//! egui replacement for the old GPUI work-mode floating toolbars.
-
 use egui::{Color32, Context, Pos2, Rect, Response, TextureHandle, Ui, Vec2};
 use std::collections::HashMap;
 
@@ -256,9 +254,6 @@ impl IconSet {
     }
 }
 
-
-/// `toolbarContentInsets` (6,6,6,6): the wash is inset from the 42pt button
-/// bounds; `NSColor.lightGray.withAlphaComponent(0.2)` is the hover/selected fill.
 const BUTTON_WASH: f32 = 30.0;
 fn hover_bg() -> Color32 {
     Color32::from_rgba_unmultiplied(170, 170, 170, 51)
@@ -269,7 +264,6 @@ const GROUP_ARROW_W: f32 = 10.0;
 const GROUP_H: f32 = 44.0;
 const GROUP_WASH: f32 = 28.0;
 
-/// Old `ToolButtonGroup`: 34pt main + 10pt arrow around a 28pt wash.
 fn group_button(
     ui: &mut Ui,
     icons: &IconSet,
@@ -530,7 +524,6 @@ fn markup_ui(
     action
 }
 
-/// Group menus are painted outside the toolbar scope so they are not clipped.
 fn draw_group_menu(
     ui: &mut Ui,
     icons: &IconSet,
@@ -615,8 +608,6 @@ fn draw_group_menu(
     action
 }
 
-/// Colour and stroke width popover for the active Markup tool. Clicking the
-/// active tool button again toggles it, matching macOS's re-click behaviour.
 fn draw_style_popover(
     ui: &mut Ui,
     state: &mut WorkToolbarState,

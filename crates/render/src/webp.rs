@@ -1,14 +1,6 @@
-//! WebP compression helpers for the preview/thumbnail render caches.
-//!
-//! ArcPDFKit stores preview and thumbnail bitmaps as WebP to keep memory
-//! bounded; tile bitmaps stay raw. The available pure-Rust codec only offers
-//! lossless VP8L encoding, so this module intentionally does not expose a
-//! quality knob; lossy cache parity remains a future improvement.
-
 use image::codecs::webp::{WebPDecoder, WebPEncoder};
 use image::ExtendedColorType;
 
-/// Encode RGBA pixels to lossless WebP.
 pub fn encode_rgba(pixels: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
     if pixels.len() as u64 != width as u64 * height as u64 * 4 {
         return Err("invalid RGBA buffer size".to_string());
@@ -20,7 +12,6 @@ pub fn encode_rgba(pixels: &[u8], width: u32, height: u32) -> Result<Vec<u8>, St
     Ok(out)
 }
 
-/// Decode WebP bytes back to RGBA.
 pub fn decode_rgba(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let decoder = WebPDecoder::new(std::io::Cursor::new(data)).map_err(|e| e.to_string())?;
     let image = image::DynamicImage::from_decoder(decoder)

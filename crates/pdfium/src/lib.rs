@@ -1,9 +1,3 @@
-//! PDFium engine: owns process-global init, raw handle lifetime, documents,
-//! text extraction, annotations and reversible edits.
-//!
-//! Engine calls run through the process-wide serial domain in `serial.rs`.
-//! The async single-writer actor lives in `arc-pdf-worker`.
-
 use arc_pdf_model::PageId;
 use arc_pdfium_sys as sys;
 use std::path::Path;
@@ -42,9 +36,6 @@ pub use model::text_page::TextPage;
 pub use session::{CommitData, CommitGate, CommitPayload, DeferredSession, PdfSession};
 pub use undo::{Command, UndoStack};
 
-/// Run a closure with the raw FPDF document handle inside the serial domain.
-/// Keeps raw handle access inside `pdfium` while allowing functional crates to
-/// implement operations on top of it.
 pub fn with_document_handle<R>(document: &Document, f: impl FnOnce(sys::FPDF_DOCUMENT) -> R) -> R {
     serial::with_pdfium(|| f(document.handle.as_ptr()))
 }
@@ -54,7 +45,6 @@ pub use wide::{from_pdfium, to_pdfium};
 
 static INIT: Once = Once::new();
 
-/// Process-global PDFium runtime. Create once before opening documents.
 pub struct PdfiumRuntime;
 
 impl PdfiumRuntime {
@@ -72,7 +62,6 @@ impl PdfiumRuntime {
     }
 }
 
-/// Send-safe snapshot of one PDF outline node.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OutlineNode {
     pub title: String,
@@ -81,7 +70,6 @@ pub struct OutlineNode {
     pub children: Vec<OutlineNode>,
 }
 
-/// Send-safe snapshot of a user bookmark ("My Bookmarks" child).
 #[derive(Clone, Debug, PartialEq)]
 pub struct UserBookmark {
     pub title: String,
@@ -89,20 +77,15 @@ pub struct UserBookmark {
     pub top_y: f32,
 }
 
-/// Send-safe snapshot of a page annotation (reading-only fields).
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnnotationSnapshot {
     pub page: PageId,
-    /// Index in the page annotation array; used as a stable identity with the
-    /// page id for selection and layer caching.
     pub index: usize,
     pub subtype: AnnotationSubtype,
     pub rect: arc_pdf_model::Rect,
     pub title: String,
     pub contents: String,
-    /// PDF `/M` value, formatted by the UI like macOS `String.getFormattedDate`.
     pub pdf_date: String,
-    /// Text covered by `/QuadPoints`, used by the annotation list's markup row.
     pub markup_text: String,
     pub color: (f32, f32, f32),
     pub alpha: f32,
@@ -113,8 +96,6 @@ pub struct AnnotationSnapshot {
     pub date_format: String,
     pub quads: Vec<[f32; 8]>,
     pub shape_type: String,
-    /// Shape icon selector resolved the same way as Swift `resolvedShapeType`:
-    /// circle / rectangle / line / arrow.
     pub resolved_shape_type: String,
 }
 

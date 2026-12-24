@@ -1,9 +1,3 @@
-//! Annotation handle wrapper, ported from ArcPDFKit `Annotation`.
-//!
-//! A borrowed `FPDF_ANNOTATION` view tied to a `Page`. Snapshots are taken on
-//! load (matching the Swift wrapper's cached properties); mutations write
-//! through to PDFium immediately.
-
 use crate::{serial, wide, BitmapGuard, EngineError, Result};
 use arc_pdf_model::{Rect, Vec2};
 use arc_pdfium_ext as ext;
@@ -11,7 +5,6 @@ use arc_pdfium_sys as sys;
 use std::marker::PhantomData;
 use std::ptr::NonNull;
 
-/// An RGB colour in 0..1, matching the values carried by PDF appearance paths.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rgb {
     pub r: f32,
@@ -19,7 +12,6 @@ pub struct Rgb {
     pub b: f32,
 }
 
-/// A path operator from an annotation appearance stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PathOp {
     Move,
@@ -28,8 +20,6 @@ pub enum PathOp {
     Close,
 }
 
-/// One flattened appearance path. `points` is consumed according to `ops`:
-/// move/line take one point, curve takes three, close takes none.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppearancePath {
     pub ops: Vec<PathOp>,
@@ -47,27 +37,20 @@ pub struct AppearancePath {
     pub fill_type: i32,
 }
 
-/// Send-safe vector geometry for an annotation. The display path and the
-/// persisted AP are derived from the same PDF dictionary/stream, never from a
-/// geometric approximation of the subtype (§5.6 invariant).
 #[derive(Clone, Debug, PartialEq)]
 pub enum VectorGeometry {
-    /// Ink strokes read from `/InkList` (PDF page space).
     Ink {
         strokes: Vec<Vec<Vec2>>,
         stroke: Option<Rgb>,
         line_width: f32,
     },
-    /// Paths extracted from `/AP /N`, already mapped into PDF page space.
     Paths {
         bbox: Rect,
         paths: Vec<AppearancePath>,
     },
-    /// Subtype has no vector presentation and must use the AP raster.
     Empty,
 }
 
-/// Immutable projection of one annotation for the L3 vector layer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnnotationVectorSnapshot {
     pub subtype: AnnotationSubtype,
@@ -75,7 +58,6 @@ pub struct AnnotationVectorSnapshot {
     pub geometry: VectorGeometry,
 }
 
-/// Annotation subtypes; raw values match `FPDF_ANNOTATION_SUBTYPE`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnnotationSubtype {
     Unknown,
@@ -109,9 +91,6 @@ pub enum AnnotationSubtype {
     Redact,
 }
 
-/// Mirrors Arc-macOS `AnnotsViewController.displayableSubtypeMask`: bit N is
-/// `FPDF_ANNOT_*` value N, and the cheap /Annots precheck plus the full
-/// snapshot must use exactly the same set.
 pub const DISPLAYABLE_ANNOTATION_SUBTYPE_MASK: u32 = (1 << 1)   // Text
     | (1 << 4)  // Line
     | (1 << 5)  // Square
@@ -160,8 +139,6 @@ impl AnnotationSubtype {
         }
     }
 
-    /// Annotation subtypes shown in the reader's annotation list. Must match
-    /// DISPLAYABLE_ANNOTATION_SUBTYPE_MASK exactly.
     pub fn is_listed(self) -> bool {
         matches!(
             self,
@@ -215,8 +192,6 @@ impl AnnotationSubtype {
     }
 }
 
-/// A borrowed view of one annotation. The handle belongs to the page; it is
-/// not closed here (PDFium closes annotations with the page).
 pub struct Annotation<'page> {
     pub(crate) handle: NonNull<sys::fpdf_annotation_t__>,
     pub subtype: AnnotationSubtype,
@@ -305,7 +280,6 @@ impl<'page> Annotation<'page> {
         Ok(())
     }
 
-    /// RGBA components (0..255) for a given annotation color type.
     pub fn color(&self, color_type: sys::FPDFANNOT_COLORTYPE) -> Option<(u32, u32, u32, u32)> {
         let mut r = 0;
         let mut g = 0;
@@ -334,9 +308,6 @@ impl<'page> Annotation<'page> {
         })
     }
 
-    /// Render this annotation's appearance stream into a transparent BGRA
-    /// raster. Used by the L3 annotation layer; the page bitmap never includes
-    /// annotations, so the layer can apply subtype-specific compositing.
     pub fn render_appearance(&self, page: &crate::Page<'_>, scale: f32) -> Result<crate::Raster> {
         if !scale.is_finite() || scale <= 0.0 {
             return Err(EngineError::new("annotation render scale must be positive"));
@@ -407,9 +378,6 @@ impl<'page> Annotation<'page> {
         })
     }
 
-    /// Immutable vector projection for the on-screen layer (§5.6). The AP is
-    /// still generated and persisted separately; this snapshot only provides
-    /// the native drawing geometry for ink and shape subtypes.
     pub fn vector_geometry(&self, page: &crate::Page<'_>) -> Result<AnnotationVectorSnapshot> {
         let geometry = match self.subtype {
             AnnotationSubtype::Ink => self.ink_geometry(),
@@ -559,8 +527,6 @@ impl<'page> Annotation<'page> {
         Some(VectorGeometry::Paths { bbox, paths })
     }
 
-    /// Third-party annotations without `/AP /N` fall back to the declared
-    /// geometry, as Swift's `ShapeAnnotationLayer` does with its key path.
     fn key_geometry(&self) -> VectorGeometry {
         let line = if self.subtype == AnnotationSubtype::Line {
             serial::with_pdfium(|| unsafe {
@@ -631,11 +597,6 @@ impl<'page> Annotation<'page> {
         (stroke, width.max(0.5))
     }
 
-    /// Text covered by this annotation's `/QuadPoints`.
-    ///
-    /// Mirrors ArcPDFKit: first ask PDFium for bounded text on the quad's
-    /// 1st/4th corners, then fall back to matching corner character indices
-    /// (which also covers scanned/OCR text layers).
     pub fn markup_text(&self, page: &crate::Page<'_>) -> String {
         let Ok(text_page) = page.text_page() else {
             return String::new();
@@ -668,8 +629,6 @@ impl<'page> Annotation<'page> {
         result
     }
 
-    /// Whether a line annotation carries a visible arrowhead. Used by the
-    /// list's shape icon resolver, matching Swift `hasArrowhead()`.
     pub fn has_arrowhead(&self) -> bool {
         if self.subtype != AnnotationSubtype::Line {
             return false;
@@ -693,7 +652,6 @@ impl<'page> Annotation<'page> {
         })
     }
 
-    /// A quad as `[x1, y1, x2, y2, x3, y3, x4, y4]`.
     pub fn quad(&self, index: usize) -> Option<[f32; 8]> {
         let mut q = sys::FS_QUADPOINTSF {
             x1: 0.0,

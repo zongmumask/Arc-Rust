@@ -7,8 +7,6 @@ struct CacheEntry {
     last_used: u64,
 }
 
-/// Simple byte-budgeted LRU. Stores accounting only; raster bytes live in the
-/// caller (engine/UI bridge) in this minimal phase.
 pub struct RenderCache {
     budget: usize,
     used: usize,
