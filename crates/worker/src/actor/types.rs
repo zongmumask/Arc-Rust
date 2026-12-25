@@ -28,4 +28,5 @@ pub struct UndoStatus {
     pub applied: bool,
     pub can_undo: bool,
     pub can_redo: bool,
+    pub generation: u64,
 }

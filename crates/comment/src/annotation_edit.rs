@@ -293,11 +293,18 @@ pub fn annotation_edit_at(page: &Page<'_>, index: usize) -> Option<AnnotationEdi
     if with_pdfium(|| unsafe { sys::FPDFAnnot_GetRect(annot, &mut pdf_rect) }) == 0 {
         return None;
     }
-    let mut r = 0u32;
-    let mut g = 0u32;
-    let mut b = 0u32;
-    let mut a = 255u32;
-    with_pdfium(|| unsafe { sys::FPDFAnnot_GetColor(annot, 0, &mut r, &mut g, &mut b, &mut a) });
+    let ((cr, cg, cb), ca) = read_color_from_dict(
+        annot,
+        ext::FPDFANNOT_COLORTYPE_FPDFANNOT_COLORTYPE_Color,
+    )
+    .unwrap_or(((0.0, 0.0, 0.0), 1.0));
+    let mut r = (cr * 255.0).round() as u32;
+    let mut g = (cg * 255.0).round() as u32;
+    let mut b = (cb * 255.0).round() as u32;
+    let mut a = (ca * 255.0).round() as u32;
+    if r == 0 && g == 0 && b == 0 {
+        with_pdfium(|| unsafe { sys::FPDFAnnot_GetColor(annot, 0, &mut r, &mut g, &mut b, &mut a) });
+    }
     let mut hr = 0f32;
     let mut vr = 0f32;
     let mut line_width = 1f32;
@@ -413,7 +420,9 @@ pub fn move_ink_annotation(
         return Err(EngineError::new("ink annotation has no strokes"));
     }
 
-    // Read current rect in PDF coordinates.
+    // Read current rect and style before rewriting the InkList, which clears /C.
+    let mut edit = annotation_edit_at(page, index)
+        .ok_or_else(|| EngineError::new("annotation geometry snapshot failed"))?;
     let mut rect = sys::FS_RECTF {
         left: 0.,
         bottom: 0.,
@@ -455,10 +464,29 @@ pub fn move_ink_annotation(
         return Err(EngineError::new("FPDFAnnot_SetRect failed"));
     }
 
-    // Rebuild the appearance stream so the moved ink is visible.
+    // Restore /C and /BS (cleared by RemoveInkList) before rebuilding /AP.
+    let (r, g, b) = edit.color;
+    let to_byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let alpha = (edit.opacity.clamp(0.05, 1.0) * 255.0).round() as u32;
+    with_pdfium(|| unsafe {
+        sys::FPDFAnnot_SetColor(annot, 0, to_byte(r), to_byte(g), to_byte(b), alpha)
+    });
+    with_pdfium(|| unsafe {
+        sys::FPDFAnnot_SetBorder(annot, 0.0, 0.0, edit.line_width)
+    });
+
     let height = page.size()?.height;
-    let edit = annotation_edit_at(page, index)
-        .ok_or_else(|| EngineError::new("annotation geometry snapshot failed"))?;
+    edit.points = edit
+        .points
+        .iter()
+        .map(|point| arc_pdf_model::Vec2::new(point.x + dx, point.y - dy))
+        .collect();
+    edit.rect = arc_pdf_model::Rect::new(
+        new_rect.left,
+        height - new_rect.top,
+        new_rect.right - new_rect.left,
+        new_rect.top - new_rect.bottom,
+    );
     let pdf_rect = view_rect_to_pdf(edit.rect, height);
     let stream = appearance_stream(&edit, &pdf_rect, height);
     set_appearance(annot, &stream, b"Normal\0")?;
@@ -958,6 +986,37 @@ mod tests {
         assert!(ap.contains("106.00 684.50 m 113.00 684.50 l S"));
         assert!(ap.contains("106.00 680.50 m 115.00 680.50 l S"));
         assert!(ap.contains("h B"));
+    }
+
+    #[test]
+    fn move_ink_annotation_preserves_stroke_color() {
+        let runtime = arc_pdfium::PdfiumRuntime::init();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/smoke.pdf");
+        let document = runtime.open_document(&fixture).expect("open fixture");
+        let page = document.page(PageId(0)).expect("page");
+        let edit = AnnotationEdit {
+            page: PageId(0),
+            kind: AnnotationKind::Ink,
+            rect: Rect::new(100.0, 100.0, 40.0, 20.0),
+            points: vec![
+                arc_pdf_model::Vec2::new(102.0, 110.0),
+                arc_pdf_model::Vec2::new(138.0, 110.0),
+            ],
+            color: (1.0, 0.0, 0.0),
+            opacity: 1.0,
+            line_width: 2.0,
+            contents: String::new(),
+        };
+        let index = create_annotation(&page, &edit).expect("create ink");
+        let state = annotation_state_at(&page, index).expect("state before");
+        assert_eq!(state.color, (1.0, 0.0, 0.0));
+        let before = annotation_edit_at(&page, index).expect("edit before");
+        assert_eq!(before.color, (1.0, 0.0, 0.0));
+        move_ink_annotation(&page, index, 10.0, 5.0).expect("move ink");
+        let state = annotation_state_at(&page, index).expect("state after");
+        assert_eq!(state.color, (1.0, 0.0, 0.0));
+        let after = annotation_edit_at(&page, index).expect("edit after");
+        assert_eq!(after.color, (1.0, 0.0, 0.0));
     }
 
     #[test]

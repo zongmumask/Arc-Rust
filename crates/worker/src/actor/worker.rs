@@ -1129,6 +1129,7 @@ fn handle(
                         applied: before.0,
                         can_undo: editor.can_undo(),
                         can_redo: editor.can_redo(),
+                        generation: editor.content_generation().0,
                     })
                 });
             let _ = reply.send(result);
@@ -1146,6 +1147,7 @@ fn handle(
                         applied: before.1,
                         can_undo: editor.can_undo(),
                         can_redo: editor.can_redo(),
+                        generation: editor.content_generation().0,
                     })
                 });
             let _ = reply.send(result);

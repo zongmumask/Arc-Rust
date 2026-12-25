@@ -5,7 +5,7 @@ use egui::{Align2, Color32, FontId, Id, IdSalt, Key, KeyboardShortcut, Modifiers
 use futures::channel::oneshot;
 use std::path::{Path, PathBuf};
 
-use arc_pdf_worker::{ActorError, DocumentInfo, PdfiumActor};
+use arc_pdf_worker::{ActorError, DocumentInfo, PdfiumActor, SaveReport, UndoStatus};
 use crate::canvas::ReaderState;
 use crate::inspector::{InspectorPanel, InspectorState};
 use crate::library::{LibraryAction, LibraryState};
@@ -236,8 +236,18 @@ struct DocumentTab {
         oneshot::Receiver<Result<arc_pdf_model::TextModel, ActorError>>,
         arc_pdf_model::Vec2,
     )>,
+    pending_history: Option<oneshot::Receiver<Result<UndoStatus, ActorError>>>,
+    pending_save: Option<oneshot::Receiver<Result<SaveReport, ActorError>>>,
+    dirty: bool,
     page_history: Vec<(usize, f32)>,
     page_history_index: usize,
+}
+
+#[derive(Clone, Debug)]
+struct ClosePrompt {
+    tabs: Vec<usize>,
+    window: bool,
+    quit: bool,
 }
 
 impl DocumentTab {
@@ -263,6 +273,9 @@ impl DocumentTab {
             pages: crate::pages_view::PagesViewState::default(),
             text_session: None,
             pending_extract: None,
+            pending_history: None,
+            pending_save: None,
+            dirty: false,
             page_history: vec![(0, 0.0)],
             page_history_index: 0,
         }
@@ -289,6 +302,7 @@ pub struct ArcPdfApp {
     status: String,
     allow_close: bool,
     pending_close_tab: Option<usize>,
+    close_prompt: Option<ClosePrompt>,
     view: View,
     split: SplitState,
 }
@@ -373,6 +387,7 @@ impl ArcPdfApp {
             status: "egui shell ready".to_owned(),
             allow_close: false,
             pending_close_tab: None,
+            close_prompt: None,
             view: if initial_paths.is_empty() {
                 View::Library
             } else {
@@ -415,6 +430,39 @@ impl ArcPdfApp {
             .pick_file();
         if let Some(path) = picked {
             self.open_document(path);
+        }
+    }
+
+    fn request_close(&mut self, window: bool, quit: bool, tabs: Vec<usize>, ctx: &egui::Context) {
+        let dirty: Vec<usize> = tabs
+            .into_iter()
+            .filter(|&index| {
+                self.tabs.get(index).is_some_and(|tab| {
+                    futures::executor::block_on(tab.actor.is_dirty())
+                        .unwrap_or(Ok(tab.dirty))
+                        .unwrap_or(tab.dirty)
+                })
+            })
+            .collect();
+        if dirty.is_empty() {
+            self.finish_close(window, &[], quit, ctx);
+        } else {
+            self.close_prompt = Some(ClosePrompt { tabs: dirty, window, quit });
+        }
+    }
+
+    fn finish_close(&mut self, window: bool, tabs: &[usize], quit: bool, ctx: &egui::Context) {
+        if window {
+            self.persist_reading_position();
+            self.allow_close = true;
+            if quit {
+                crate::request_quit();
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else {
+            for &index in tabs.iter().rev() {
+                self.close_tab(index);
+            }
         }
     }
 
@@ -524,6 +572,42 @@ impl ArcPdfApp {
                     Err(_) => {}
                 }
             }
+            if let Some(mut rx) = tab.pending_history.take() {
+                match rx.try_recv() {
+                    Ok(Some(Ok(history))) => {
+                        if let Some(reader) = tab.reader.as_mut() {
+                            reader.apply_edit_generation(history.generation);
+                            reader.refresh_annotations(&tab.actor);
+                        }
+                        tab.dirty = true;
+                        status = Some(if history.applied {
+                            "Undo/Redo applied".to_owned()
+                        } else {
+                            "Nothing to undo/redo".to_owned()
+                        });
+                        ctx.request_repaint();
+                    }
+                    Ok(Some(Err(error))) => status = Some(format!("History failed: {error}")),
+                    Ok(None) => tab.pending_history = Some(rx),
+                    Err(_) => {}
+                }
+            }
+            if let Some(mut rx) = tab.pending_save.take() {
+                match rx.try_recv() {
+                    Ok(Some(Ok(report))) => {
+                        if let Some(reader) = tab.reader.as_mut() {
+                            reader.apply_edit_generation(report.outcome.generation);
+                            reader.refresh_annotations(&tab.actor);
+                        }
+                        tab.dirty = false;
+                        status = Some("Saved document".to_owned());
+                        ctx.request_repaint();
+                    }
+                    Ok(Some(Err(error))) => status = Some(format!("Save failed: {error}")),
+                    Ok(None) => tab.pending_save = Some(rx),
+                    Err(_) => {}
+                }
+            }
             if let Some(change) = tab.inspector.pending_format.take() {
                 if let Some(session) = tab.text_session.as_mut() {
                     if session.apply(change) {
@@ -555,6 +639,18 @@ impl ArcPdfApp {
                     .poll_tasks(ctx, &tab.actor, &mut tab.reader, &mut tab.nav)
             {
                 status = Some(message);
+            }
+            if let Some(reader) = tab.reader.as_ref() {
+                let selected = reader.overlays.selected_annotation();
+                if tab.nav.annotation_selected() != selected {
+                    tab.nav.set_annotation_selected(selected);
+                }
+            }
+            if tab.reader.as_ref().is_some_and(|reader| reader.annotations_changed) {
+                tab.nav.invalidate_annotations();
+                if let Some(reader) = tab.reader.as_mut() {
+                    reader.annotations_changed = false;
+                }
             }
             let mut ready_info = None;
             let mut failure = None;
@@ -673,12 +769,8 @@ impl ArcPdfApp {
                         session.save(&actor, &path);
                         self.status = "Saving…".to_owned();
                     } else {
-                        let mut rx = actor.save(&path, Vec::new());
-                        match rx.try_recv() {
-                            Ok(Some(Ok(_))) => self.status = "Saved document".to_owned(),
-                            Ok(Some(Err(error))) => self.status = format!("Save failed: {error}"),
-                            _ => self.status = "Saving…".to_owned(),
-                        }
+                        self.tabs[index].pending_save = Some(actor.save(&path, Vec::new()));
+                        self.status = "Saving…".to_owned();
                     }
                 }
             }
@@ -688,10 +780,9 @@ impl ArcPdfApp {
                     if let Some(session) = self.tabs[index].text_session.as_mut() {
                         session.undo(&actor);
                     } else {
-                        let mut rx = actor.undo();
-                        let _ = rx.try_recv();
+                        self.tabs[index].pending_history = Some(actor.undo());
                     }
-                    self.status = "Undo requested".to_owned();
+                    self.status = "Undo…".to_owned();
                 }
             }
             Action::Redo => {
@@ -700,10 +791,9 @@ impl ArcPdfApp {
                     if let Some(session) = self.tabs[index].text_session.as_mut() {
                         session.redo(&actor);
                     } else {
-                        let mut rx = actor.redo();
-                        let _ = rx.try_recv();
+                        self.tabs[index].pending_history = Some(actor.redo());
                     }
-                    self.status = "Redo requested".to_owned();
+                    self.status = "Redo…".to_owned();
                 }
             }
             Action::ToggleBookmark => {
@@ -770,9 +860,8 @@ impl ArcPdfApp {
                 }
             }
             Action::Quit => {
-                crate::request_quit();
-                self.allow_close = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                let indices = (0..self.tabs.len()).collect();
+                self.request_close(true, true, indices, ctx);
             }
         }
     }
@@ -782,7 +871,15 @@ impl ArcPdfApp {
         let text = self.tabs[index]
             .reader
             .as_ref()
-            .and_then(|reader| reader.selected_text())
+            .and_then(|reader| {
+                reader
+                    .selected_text()
+                    .filter(|text| !text.is_empty())
+                    .or_else(|| {
+                        let contents = reader.overlays.annotation_contents();
+                        (!contents.is_empty()).then_some(contents)
+                    })
+            })
             .unwrap_or_default();
         let path = self.tabs[index].path.clone();
         match action {
@@ -873,9 +970,8 @@ impl ArcPdfApp {
             MenuAction::HideApp => ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false)),
             MenuAction::HideOthers | MenuAction::ShowAll => {}
             MenuAction::Quit => {
-                crate::request_quit();
-                self.allow_close = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                let indices = (0..self.tabs.len()).collect();
+                self.request_close(true, true, indices, ctx);
             }
             MenuAction::NewTab | MenuAction::Open => self.open_file_dialog(),
             MenuAction::CloseTab => self.close_active_tab(),
@@ -899,14 +995,8 @@ impl ArcPdfApp {
                     .save_file()
                 {
                     if let Some(index) = self.active_tab {
-                        let mut rx = self.tabs[index].actor.save(&path, Vec::new());
-                        match rx.try_recv() {
-                            Ok(Some(Ok(_))) => {
-                                self.status = format!("Saved to {}", path.display())
-                            }
-                            Ok(Some(Err(error))) => self.status = format!("Save failed: {error}"),
-                            _ => self.status = "Saving…".to_owned(),
-                        }
+                        self.tabs[index].pending_save = Some(self.tabs[index].actor.save(&path, Vec::new()));
+                        self.status = "Saving…".to_owned();
                     }
                 }
             }
@@ -1236,6 +1326,67 @@ impl ArcPdfApp {
     }
 
     fn aux_windows(&mut self, ctx: &egui::Context) {
+        if let Some(prompt) = self.close_prompt.clone() {
+            let mut open = true;
+            egui::Window::new("Unsaved Changes")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    let names = prompt
+                        .tabs
+                        .iter()
+                        .filter_map(|&index| self.tabs.get(index).map(|tab| tab.title.clone()))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    ui.label(format!("Save changes to {names} before closing?"));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Save").clicked() {
+                            let mut ok = true;
+                            for &index in &prompt.tabs {
+                                if let Some(tab) = self.tabs.get(index) {
+                                    let path = tab.path.clone();
+                                    let rx = tab.actor.save(&path, Vec::new());
+                                    match futures::executor::block_on(rx) {
+                                        Ok(Ok(report)) => {
+                                            let actor = self.tabs[index].actor.clone();
+                                            if let Some(reader) = self.tabs[index].reader.as_mut() {
+                                                reader.apply_edit_generation(report.outcome.generation);
+                                                reader.refresh_annotations(&actor);
+                                            }
+                                            self.tabs[index].dirty = false;
+                                        }
+                                        Ok(Err(error)) => {
+                                            self.status = format!("Save failed: {error}");
+                                            ok = false;
+                                        }
+                                        Err(_) => {
+                                            self.status = "Save failed".to_owned();
+                                            ok = false;
+                                        }
+                                    }
+                                }
+                            }
+                            if ok {
+                                self.close_prompt = None;
+                                self.finish_close(prompt.window, &prompt.tabs, prompt.quit, ctx);
+                            }
+                        }
+                        if ui.button("Don't Save").clicked() {
+                            self.close_prompt = None;
+                            self.finish_close(prompt.window, &prompt.tabs, prompt.quit, ctx);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.close_prompt = None;
+                        }
+                    });
+                });
+            if !open {
+                self.close_prompt = None;
+            }
+        }
         if self.show_settings {
             let mut open = self.show_settings;
             egui::Window::new("Settings")
@@ -1804,12 +1955,20 @@ impl App for ArcPdfApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         crate::dock_reopen::clear_request();
         if let Some(index) = self.pending_close_tab.take() {
-            self.close_tab(index);
+            self.request_close(false, false, vec![index], ctx);
         }
         if ctx.input(|input| input.viewport().close_requested()) {
-            self.persist_reading_position();
-            #[cfg(not(target_os = "macos"))]
-            crate::request_quit();
+            if self.allow_close {
+                self.persist_reading_position();
+                #[cfg(not(target_os = "macos"))]
+                crate::request_quit();
+            } else {
+                let indices = (0..self.tabs.len()).collect();
+                self.request_close(true, false, indices, ctx);
+                if self.close_prompt.is_some() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                }
+            }
         }
         for action in self.actions.consume(ctx) {
             self.perform_action(action, ctx);
@@ -2155,12 +2314,14 @@ impl App for ArcPdfApp {
             if self.tabs[index].nav.take_collapse_request() {
                 self.split.open = false;
             }
-            if let Some((page, annot_index, contents, color)) =
+            if let Some((page, annot_index, contents, color, style)) =
                 self.tabs[index].nav.take_annotation_panel_request()
             {
-                let pos = Pos2::new(root.min.x + sidebar_width + 12.0, root.min.y + 120.0);
+                self.tabs[index].nav.set_annotation_selected(Some((page, annot_index)));
                 if let Some(reader) = self.tabs[index].reader.as_mut() {
-                    reader.overlays.open_annotation(pos, page, annot_index, contents, color);
+                    reader
+                        .overlays
+                        .open_annotation(page, annot_index, style, contents, color);
                 }
             }
             if self.tabs[index].nav.take_toggle_ai_request() {

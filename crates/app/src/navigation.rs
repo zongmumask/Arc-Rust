@@ -256,7 +256,13 @@ pub struct NavigationState {
     annotation_expanded: HashSet<usize>,
     annotation_selected: Option<(usize, usize)>,
     annotation_export_open: bool,
-    annotation_panel_request: Option<(usize, usize, String, Color32)>,
+    annotation_panel_request: Option<(
+        usize,
+        usize,
+        String,
+        Color32,
+        crate::overlays::AnnotationPanelStyle,
+    )>,
     annotation_color_rx: Option<(
         oneshot::Receiver<Result<Option<arc_pdf_model::AnnotationState>, ActorError>>,
         PageId,
@@ -385,8 +391,29 @@ impl NavigationState {
         std::mem::take(&mut self.toggle_ai_requested)
     }
 
-    pub fn take_annotation_panel_request(&mut self) -> Option<(usize, usize, String, Color32)> {
+    pub fn take_annotation_panel_request(
+        &mut self,
+    ) -> Option<(
+        usize,
+        usize,
+        String,
+        Color32,
+        crate::overlays::AnnotationPanelStyle,
+    )> {
         self.annotation_panel_request.take()
+    }
+
+    pub fn annotation_selected(&self) -> Option<(usize, usize)> {
+        self.annotation_selected
+    }
+
+    pub fn set_annotation_selected(&mut self, key: Option<(usize, usize)>) {
+        self.annotation_selected = key;
+    }
+
+    pub fn invalidate_annotations(&mut self) {
+        self.annotations_loaded = false;
+        self.annotations_rx = None;
     }
 
     pub fn invalidate_bookmarks(&mut self) {
@@ -1475,6 +1502,16 @@ impl NavigationState {
                             (item.color.1 * 255.0) as u8,
                             (item.color.2 * 255.0) as u8,
                         ),
+                        match item.subtype {
+                            AnnotationSubtype::Highlight
+                            | AnnotationSubtype::Underline
+                            | AnnotationSubtype::Squiggly
+                            | AnnotationSubtype::Strikeout => {
+                                crate::overlays::AnnotationPanelStyle::Markup
+                            }
+                            AnnotationSubtype::Text => crate::overlays::AnnotationPanelStyle::Note,
+                            _ => crate::overlays::AnnotationPanelStyle::None,
+                        },
                     ));
                 }
                 let annot_page = PageId(page as u32);

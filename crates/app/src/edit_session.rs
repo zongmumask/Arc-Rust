@@ -168,7 +168,7 @@ impl TextEditSession {
         if let Some(mut rx) = self.history_rx.take() {
             match rx.try_recv() {
                 Ok(Some(Ok(status))) => {
-                    let UndoStatus { applied, can_undo, can_redo } = status;
+                    let UndoStatus { applied, can_undo, can_redo, .. } = status;
                     return Some(format!(
                         "History applied={applied} can_undo={can_undo} can_redo={can_redo}"
                     ));

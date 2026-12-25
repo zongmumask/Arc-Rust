@@ -8,6 +8,8 @@
 | [02-undo-and-command.md](02-undo-and-command.md) | `Command::execute() -> Box<dyn Command>` 对称逆命令、`UndoStack`、`DocumentEditor` 三通道脏状态与代次、四阶段 `PdfSession`、`EditCommand`/`inverse()`、具体命令族、当前限制与待修复项 |
 | [03-page-rendering.md](03-page-rendering.md) | PDFium `render_region` 与瓦片矩阵、`RenderKey`/`RenderGuard`/`PdfiumGate`、`PageTextureCache`、坐标变换（左下/左上原点）、`PaintBatch` 与 `BatchCallback` viewport 契约 |
 | [04-save-mechanism-and-pdfcraft.md](04-save-mechanism-and-pdfcraft.md) | 唯一写盘入口与原子写、触发链路、能力有无清单、PDFium `FPDF_INCREMENTAL` 事实、对照 pdfcraft 的待实现清单与落地顺序 |
+| [05-architecture-evaluation.md](05-architecture-evaluation.md) | pdfcraft 四机制（扁平工具/仲裁表/`PendingEdit`/`Scope`）最小代码解释、Arc-macOS 与 pdfcraft 架构对照、十维度评估框架与 Arc-Rust 落地映射 |
+| [06-interaction-architecture-plan.md](06-interaction-architecture-plan.md) | 交互架构改造的评估、方案与分阶段计划：现状评分与问题清单、方案选型、目标架构与 API 形态、异步手势补偿、actor 侧 `Scope` 与 `PendingEdit` outcome、P0~P4 实施与回退 |
 
 ## 快速结论
 

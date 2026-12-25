@@ -799,16 +799,9 @@ fn near_color(a: (f32, f32, f32), b: (f32, f32, f32)) -> bool {
 }
 
 fn paint_soft_shadow(ui: &mut Ui, rect: Rect, radius: f32, reveal: f32) {
-    for (offset, blur, alpha) in [(6.0, 12.0, 7), (3.0, 8.0, 11), (1.0, 4.0, 14)] {
-        let shadow = rect
-            .expand(blur * 0.5)
-            .translate(Vec2::new(0.0, offset * 0.35));
-        ui.painter().rect_filled(
-            shadow,
-            radius + blur * 0.5,
-            with_alpha(Color32::from_black_alpha(alpha), reveal),
-        );
-    }
+    let shadow = rect.expand(5.0).translate(Vec2::new(0.0, 2.0));
+    ui.painter()
+        .rect_filled(shadow, radius + 4.0, with_alpha(Color32::from_black_alpha(18), reveal));
 }
 
 fn paint_popover_arrow(ui: &mut Ui, center_x: f32, top: f32, dark: bool, reveal: f32) {
@@ -1199,17 +1192,11 @@ fn draw_property_popover(
     }
     let dark = ui.visuals().dark_mode;
     let style = PopoverStyle { dark, reveal };
-    let separator = if dark {
-        Color32::from_white_alpha(51)
-    } else {
-        Color32::from_black_alpha(26)
-    };
     let bg = if dark {
         Color32::from_rgba_unmultiplied(58, 58, 60, 194)
     } else {
         Color32::from_rgba_unmultiplied(250, 250, 250, 184)
     };
-    paint_soft_shadow(ui, popover, 12.0, reveal);
     if let Some((_, source_rect)) = blur_source {
         crate::paint::paint_backdrop_blur(
             ui,
@@ -1219,18 +1206,13 @@ fn draw_property_popover(
             with_alpha(bg, reveal),
             reveal,
             target_format,
+            0.24,
         );
     } else {
         ui.painter()
             .rect_filled(popover, 12.0, with_alpha(bg, reveal));
     }
     paint_popover_arrow(ui, popover.center().x, popover.min.y - 6.0, dark, reveal);
-    ui.painter().rect_stroke(
-        popover,
-        12.0,
-        Stroke::new(1.0, with_alpha(separator, reveal)),
-        egui::StrokeKind::Inside,
-    );
 
     let x = popover.min.x + POPOVER_INSET;
     let content_w = POPOVER_WIDTH - 2.0 * POPOVER_INSET;

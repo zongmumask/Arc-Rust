@@ -742,4 +742,74 @@ mod tests {
             _ => panic!("inverse of text edit must be a text edit"),
         }
     }
+
+    #[test]
+    fn squiggly_markup_undo_redo_dirty_and_save_roundtrip() {
+        use arc_pdf_model::{MarkupStyle, MarkupSubtype, PageId, Rect};
+        use crate::MarkupEdit;
+        use futures::executor::block_on;
+
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/smoke.pdf");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let destination = dir.path().join("annotated.pdf");
+        std::fs::copy(&fixture, &destination).expect("copy fixture");
+
+        let actor = super::PdfiumActor::spawn_thread();
+        block_on(actor.open(&destination))
+            .expect("open")
+            .expect("document info");
+        assert!(!block_on(actor.is_dirty()).expect("is_dirty").expect("ok"));
+
+        let edit = MarkupEdit {
+            page: PageId(0),
+            style: MarkupStyle {
+                subtype: MarkupSubtype::Squiggly,
+                color: (0.98, 0.82, 0.25),
+            },
+            quads: vec![Rect::new(36.55, 35.16, 15.52, 6.97)],
+        };
+        block_on(actor.create_markup(edit.clone()))
+            .expect("create_markup")
+            .expect("index");
+        assert!(block_on(actor.is_dirty()).expect("is_dirty").expect("ok"));
+        let annotations = block_on(actor.annotations())
+            .expect("annotations")
+            .expect("ok");
+        assert_eq!(annotations.len(), 1);
+        assert_eq!(annotations[0].subtype, arc_pdfium::AnnotationSubtype::Squiggly);
+
+        let undo = block_on(actor.undo()).expect("undo").expect("status");
+        assert!(undo.applied);
+        assert!(undo.generation > 0);
+        let annotations = block_on(actor.annotations())
+            .expect("annotations")
+            .expect("ok");
+        assert!(annotations.is_empty());
+        assert!(block_on(actor.is_dirty()).expect("is_dirty").expect("ok"));
+
+        let redo = block_on(actor.redo()).expect("redo").expect("status");
+        assert!(redo.applied);
+        assert!(redo.generation > undo.generation);
+        let annotations = block_on(actor.annotations())
+            .expect("annotations")
+            .expect("ok");
+        assert_eq!(annotations.len(), 1);
+
+        let report = block_on(actor.save(&destination, Vec::new()))
+            .expect("save")
+            .expect("report");
+        assert_eq!(report.outcome.generation, redo.generation);
+        assert!(!block_on(actor.is_dirty()).expect("is_dirty").expect("ok"));
+
+        let reopened = super::PdfiumActor::spawn_thread();
+        block_on(reopened.open(&destination))
+            .expect("reopen")
+            .expect("document info");
+        let annotations = block_on(reopened.annotations())
+            .expect("annotations")
+            .expect("ok");
+        assert_eq!(annotations.len(), 1);
+        assert_eq!(annotations[0].subtype, arc_pdfium::AnnotationSubtype::Squiggly);
+    }
 }

@@ -284,7 +284,20 @@ impl<'page> Annotation<'page> {
         let mut r = 0;
         let mut g = 0;
         let mut b = 0;
-        let mut a = 0;
+        let mut a = 255;
+        let ok = serial::with_pdfium(|| unsafe {
+            ext::FPDFAnnot_GetColorFromDict(
+                self.handle.as_ptr() as ext::FPDF_ANNOTATION,
+                color_type,
+                &mut r,
+                &mut g,
+                &mut b,
+                &mut a,
+            )
+        });
+        if ok != 0 {
+            return Some((r, g, b, a));
+        }
         let ok = serial::with_pdfium(|| unsafe {
             sys::FPDFAnnot_GetColor(
                 self.handle.as_ptr(),

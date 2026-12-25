@@ -37,9 +37,10 @@ pub fn create_text_markup(page: &Page<'_>, style: MarkupStyle, quads: &[Rect]) -
 
     // Squiggly/underline dips below the text line; reserve room in /Rect.
     let line_height = (max_y - min_y).max(1.0);
-    let amplitude = line_height * 0.13;
+    let amplitude = squiggly_amplitude(line_height);
     let extra = match style.subtype {
-        MarkupSubtype::Squiggly | MarkupSubtype::Underline => amplitude * 2.0,
+        MarkupSubtype::Squiggly => amplitude * 2.0 + squiggly_line_width(line_height) * 0.5,
+        MarkupSubtype::Underline => amplitude * 2.0,
         _ => 0.0,
     };
     let rect = sys::FS_RECTF {
@@ -204,35 +205,45 @@ fn appearance_stream(style: MarkupStyle, quads: &[(f32, f32, f32, f32)]) -> Stri
                 .iter()
                 .map(|(_, y1, _, y2)| y2 - y1)
                 .fold(0.0f32, f32::max);
-            let amplitude = (height * 0.13).max(0.5);
-            let step = (height * 0.4).max(1.5);
-            out.push_str(&format!(
-                "{:.2} w 1 j 1 J\n",
-                (height * 0.1).clamp(1.0, 4.0)
-            ));
+            let amplitude = squiggly_amplitude(height);
+            let half_wave = (height * 0.4).max(1.5);
+            out.push_str(&format!("{:.2} w 1 j 1 J\n", squiggly_line_width(height)));
             for &(x1, y1, x2, _) in quads {
-                let base = y1 - amplitude;
+                let base = y1 - amplitude * 2.0;
+                let top = y1;
+                out.push_str(&format!("q {:.2} {:.2} m ", x1, base));
                 let mut x = x1;
-                out.push_str(&format!("q {:.2} {:.2} m ", x, base));
                 let mut up = true;
                 while x < x2 - 0.01 {
-                    let next = (x + step).min(x2);
-                    let peak = if up { base + amplitude * 2.0 } else { base };
+                    let next = (x + half_wave).min(x2);
+                    let dx = next - x;
+                    let start = if up { base } else { top };
+                    let end = if up { top } else { base };
                     out.push_str(&format!(
-                        "{:.2} {:.2} {:.2} {:.2} ",
+                        "{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c ",
+                        x + dx / 3.0,
+                        start,
+                        next - dx / 3.0,
+                        end,
                         next,
-                        peak,
-                        (x + next) * 0.5,
-                        peak
+                        end
                     ));
                     x = next;
                     up = !up;
                 }
-                out.push_str("l S Q\n");
+                out.push_str("S Q\n");
             }
         }
     }
     out
+}
+
+fn squiggly_amplitude(height: f32) -> f32 {
+    (height * 0.13).max(0.5)
+}
+
+fn squiggly_line_width(height: f32) -> f32 {
+    (height * 0.1).clamp(1.0, 4.0)
 }
 
 #[cfg(test)]
@@ -252,6 +263,42 @@ mod tests {
         assert!(ap.starts_with("/GS gs\n"));
         assert!(ap.contains("rg\n"));
         assert!(ap.contains("10.00 20.00 m"));
+    }
+
+    #[test]
+    fn squiggly_appearance_emits_valid_bezier_wave() {
+        let ap = appearance_stream(
+            MarkupStyle {
+                subtype: MarkupSubtype::Squiggly,
+                color: (0.98, 0.82, 0.25),
+            },
+            &[(10.0, 20.0, 40.0, 30.0)],
+        );
+        assert!(ap.contains("RG\n"));
+        assert!(ap.contains("10.00 17.40 m"));
+        let tokens: Vec<&str> = ap.split_whitespace().collect();
+        let mut operands = 0usize;
+        let mut curves = 0usize;
+        for token in tokens {
+            match token {
+                "m" | "l" => {
+                    assert_eq!(operands, 2, "invalid line operands in {ap}");
+                    operands = 0;
+                }
+                "c" => {
+                    assert_eq!(operands, 6, "invalid bezier operands in {ap}");
+                    curves += 1;
+                    operands = 0;
+                }
+                "re" | "f" | "S" | "h" | "q" | "Q" | "w" | "j" | "J" | "gs" | "rg" | "RG" => {
+                    operands = 0;
+                }
+                "/GS" => {}
+                _ => operands += 1,
+            }
+        }
+        assert_eq!(operands, 0);
+        assert_eq!(curves, 8);
     }
 
     #[test]

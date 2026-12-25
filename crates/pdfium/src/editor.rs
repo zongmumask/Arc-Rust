@@ -143,10 +143,10 @@ impl DocumentEditor {
     fn after_history_replay(&mut self) {
         if self.history.last_content_touched() {
             self.dirty.content_streams = true;
-            self.advance_generation();
         } else {
             self.mark_annotation_dirty(0);
         }
+        self.advance_generation();
     }
 
     pub fn add_session(&mut self, dirty: bool) -> u64 {

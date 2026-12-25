@@ -809,8 +809,8 @@ struct BlurUniforms {
   sigma: f32,
   radius_px: f32,
   reveal: f32,
-  _pad0: f32,
-  _pad1: f32,
+  shadow_sigma_px: f32,
+  shadow_alpha: f32,
   _pad2: f32,
 };
 
@@ -872,8 +872,8 @@ struct BlurUniforms {
   sigma: f32,
   radius_px: f32,
   reveal: f32,
-  _pad0: f32,
-  _pad1: f32,
+  shadow_sigma_px: f32,
+  shadow_alpha: f32,
   _pad2: f32,
 };
 
@@ -902,9 +902,15 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
   let half = u.popover_size_px * 0.5;
-  let p = abs(in.screen_px - (u.popover_origin_px + half)) - (half - vec2<f32>(u.radius_px));
+  let shadow_center = u.popover_origin_px + half + vec2<f32>(0.0, u.shadow_sigma_px * 0.22);
+  let p = abs(in.screen_px - shadow_center) - (half - vec2<f32>(u.radius_px));
   let dist = length(max(p, vec2<f32>(0.0))) + min(max(p.x, p.y), 0.0) - u.radius_px;
-  let coverage = clamp(0.5 - dist, 0.0, 1.0);
+  let coverage = clamp(0.5 - dist, 0.0, 1.0) * u.reveal;
+  // Continuous Gaussian shadow falloff instead of concentric stepped rects.
+  let outside = max(dist, 0.0);
+  let falloff = exp(-0.5 * (outside / max(u.shadow_sigma_px, 1.0)) * (outside / max(u.shadow_sigma_px, 1.0)));
+  let shadow_alpha = falloff * u.shadow_alpha * (1.0 - coverage) * u.reveal;
+
   let uv = (in.screen_px - u.blur_origin_px) / max(u.blur_size_px, vec2<f32>(1.0));
   let blurred = textureSample(blur_tex, blur_samp, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)));
   // macOS NSPopover vibrancy: lower backdrop saturation, lift luminance toward
@@ -913,8 +919,13 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
   let desat = mix(vec3<f32>(luma), blurred.rgb, 0.35);
   let lifted = mix(desat, vec3<f32>(1.0), u.tint.a * 0.24);
   let rgb = mix(lifted, u.tint.rgb, u.tint.a);
+  // Subtle 1pt inner rim on the translucent edge.
+  let rim = clamp(1.0 - abs(dist + 0.75) / 1.25, 0.0, 1.0) * coverage * u.shadow_alpha * 0.416667;
+  let panel_rgb = mix(rgb, vec3<f32>(1.0), rim);
+  let alpha = coverage + shadow_alpha;
   let dither = (fract(sin(dot(in.screen_px, vec2<f32>(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
-  return vec4<f32>(rgb + vec3<f32>(dither), coverage * u.reveal);
+  let out_rgb = select(vec3<f32>(0.0), (panel_rgb * coverage) / max(alpha, 1e-5), alpha > 1e-5);
+  return vec4<f32>(out_rgb + vec3<f32>(dither), alpha);
 }
 "#;
 
@@ -932,7 +943,9 @@ struct BlurUniforms {
     sigma: f32,
     radius_px: f32,
     reveal: f32,
-    _pad: [f32; 3],
+    shadow_sigma_px: f32,
+    shadow_alpha: f32,
+    _pad: f32,
 }
 
 #[repr(C)]
@@ -1121,6 +1134,7 @@ struct BackdropBlurCallback {
     tint: Color32,
     reveal: f32,
     target_format: TextureFormat,
+    shadow_alpha: f32,
 }
 
 impl CallbackTrait for BackdropBlurCallback {
@@ -1255,7 +1269,9 @@ impl CallbackTrait for BackdropBlurCallback {
             sigma,
             radius_px: self.rounding * ppp,
             reveal: self.reveal,
-            _pad: [0.0; 3],
+            shadow_sigma_px: 6.0 * ppp,
+            shadow_alpha: self.shadow_alpha,
+            _pad: 0.0,
         };
         queue.write_buffer(
             &blur.uniforms_h,
@@ -1268,13 +1284,14 @@ impl CallbackTrait for BackdropBlurCallback {
             bytemuck::bytes_of(&make_uniform([0.0, 1.0])),
         );
 
+        let shadow_quad = self.popover.expand(18.0);
         let corners = [
-            self.popover.min,
-            Pos2::new(self.popover.max.x, self.popover.min.y),
-            self.popover.max,
-            self.popover.min,
-            self.popover.max,
-            Pos2::new(self.popover.min.x, self.popover.max.y),
+            shadow_quad.min,
+            Pos2::new(shadow_quad.max.x, shadow_quad.min.y),
+            shadow_quad.max,
+            shadow_quad.min,
+            shadow_quad.max,
+            Pos2::new(shadow_quad.min.x, shadow_quad.max.y),
         ];
         let vertices: Vec<BlurVertex> = corners
             .iter()
@@ -1390,6 +1407,7 @@ pub fn paint_backdrop_blur(
     tint: Color32,
     reveal: f32,
     target_format: TextureFormat,
+    shadow_alpha: f32,
 ) {
     let callback = BackdropBlurCallback {
         popover,
@@ -1398,9 +1416,10 @@ pub fn paint_backdrop_blur(
         tint,
         reveal,
         target_format,
+        shadow_alpha,
     };
     ui.painter()
-        .add(Callback::new_paint_callback(popover, callback));
+        .add(Callback::new_paint_callback(popover.expand(18.0), callback));
 }
 
 fn alpha_blend() -> wgpu::BlendState {

@@ -72,6 +72,7 @@ pub struct ReaderState {
     target_format: TextureFormat,
     annotations: Vec<AnnotationSnapshot>,
     annotations_pending: Option<oneshot::Receiver<Result<Vec<AnnotationSnapshot>, ActorError>>>,
+    pub annotations_changed: bool,
     /// Web links + /Link annotations, loaded only for visible pages.
     links: Vec<LinkSnapshot>,
     links_pending: HashMap<usize, oneshot::Receiver<Result<Vec<LinkSnapshot>, ActorError>>>,
@@ -83,6 +84,7 @@ pub struct ReaderState {
     cached_element: HoverElement,
     cached_element_point: Option<(usize, arc_pdf_model::Vec2)>,
     vector_geometry: HashMap<(usize, usize), AnnotationVectorSnapshot>,
+    vector_dirty: HashSet<(usize, usize)>,
     /// Cached /AP bitmaps for macOS's bitmap-rendered annotation subtypes.
     annotation_appearances: HashMap<(usize, usize), AnnotationAppearanceEntry>,
     /// Monotonic GPU texture key for each newly rendered annotation appearance.
@@ -115,6 +117,8 @@ pub struct ReaderState {
     inspector_probe: Option<oneshot::Receiver<Result<Option<usize>, ActorError>>>,
     visible_page_rects: Vec<(usize, Rect)>,
     pending_text_click: Option<(usize, arc_pdf_model::Vec2)>,
+    pending_markup_click: Option<(usize, usize, Pos2)>,
+    ink_drag: Option<(usize, usize, Pos2, Vec2)>,
     markup_tool: crate::workmode_toolbar::MarkupTool,
     markup_color: (f32, f32, f32),
     markup_width: f32,
@@ -289,6 +293,18 @@ struct ReadHover {
 }
 
 impl ReadHover {
+    fn from_annotation(page: usize, annot: &AnnotationSnapshot) -> Self {
+        Self {
+            page,
+            index: annot.index,
+            subtype: annot.subtype,
+            rect: annot.rect,
+            quads: annot.quads.clone(),
+            contents: annot.contents.trim().to_owned(),
+            color: annot.color,
+        }
+    }
+
     fn shows_outline(&self) -> bool {
         matches!(
             self.subtype,
@@ -350,7 +366,6 @@ struct SelectionState {
     request_id: u64,
     releasing: bool,
     committed: bool,
-    page_origin: Option<(Pos2, f32)>,
 }
 
 #[derive(Debug)]
@@ -403,6 +418,7 @@ impl ReaderState {
             target_format,
             annotations: Vec::new(),
             annotations_pending: Some(actor.annotations()),
+            annotations_changed: false,
             links: Vec::new(),
             links_pending: HashMap::new(),
             linked_pages: HashSet::new(),
@@ -411,6 +427,7 @@ impl ReaderState {
             cached_element: HoverElement::None,
             cached_element_point: None,
             vector_geometry: HashMap::new(),
+            vector_dirty: HashSet::new(),
             annotation_appearances: HashMap::new(),
             appearance_key_seq: 0,
             geometry_pending: HashMap::new(),
@@ -437,6 +454,8 @@ impl ReaderState {
             inspector_probe: None,
             visible_page_rects: Vec::new(),
             pending_text_click: None,
+            pending_markup_click: None,
+            ink_drag: None,
             markup_tool: crate::workmode_toolbar::MarkupTool::Select,
             markup_color: (0.98, 0.82, 0.25),
             markup_width: 2.0,
@@ -508,9 +527,44 @@ impl ReaderState {
 
     pub fn refresh_annotations(&mut self, actor: &PdfiumActor) {
         self.refresh_hit_data(actor);
+    }
+
+    fn invalidate_annotation_layers(&mut self) {
         self.vector_geometry.clear();
+        self.vector_dirty.clear();
         self.annotation_appearances.clear();
         self.geometry_pending.clear();
+    }
+
+    fn invalidate_annotation_layer(&mut self, key: (usize, usize)) {
+        self.annotation_appearances.remove(&key);
+        self.geometry_pending.remove(&key);
+        self.vector_dirty.insert(key);
+    }
+
+    fn commit_ink_visual_delta(&mut self, page: usize, index: usize, delta: Vec2) {
+        self.geometry_pending.remove(&(page, index));
+        self.vector_dirty.remove(&(page, index));
+        if let Some(VectorGeometry::Ink { strokes, .. }) = self
+            .vector_geometry
+            .get_mut(&(page, index))
+            .map(|entry| &mut entry.geometry)
+        {
+            for stroke in strokes {
+                for point in stroke {
+                    point.x += delta.x;
+                    point.y -= delta.y;
+                }
+            }
+        }
+        if let Some(annot) = self
+            .annotations
+            .iter_mut()
+            .find(|annot| annot.page.0 as usize == page && annot.index == index)
+        {
+            annot.rect.origin.x += delta.x;
+            annot.rect.origin.y += delta.y;
+        }
     }
 
     pub fn set_markup_style(
@@ -718,9 +772,7 @@ impl ReaderState {
         self.crop_offsets.clear();
         self.crop_offset_pending.clear();
         self.refresh_hit_data(actor);
-        self.vector_geometry.clear();
-        self.annotation_appearances.clear();
-        self.geometry_pending.clear();
+        self.invalidate_annotation_layers();
         self.search_hits.clear();
         self.focused_search_hit = None;
         self.clear_selection();
@@ -844,10 +896,10 @@ impl ReaderState {
             anchor: Some(at),
             head: Some(at),
             request_id: token,
-            page_origin: Some((page_origin, scale)),
             ..Default::default()
         };
         self.overlays.dismiss_markup();
+        self.overlays.dismiss_annotation();
         self.request_selection_hit(actor, at, word, token);
     }
 
@@ -945,29 +997,32 @@ impl ReaderState {
             let _ = actor.create_markup(edit);
             self.refresh_hit_data(actor);
             self.clear_selection();
+            self.overlays.dismiss_annotation();
         } else if !selection.rects.is_empty() {
-            let (origin, scale) = self
-                .selection
-                .page_origin
-                .unwrap_or_else(|| (Pos2::ZERO, self.current_scale()));
-            let view_origin = self.view_page_rect(
-                Rect::from_min_size(origin, Vec2::ZERO),
-                selection.page.0 as usize,
-                scale,
-            );
-            let screen_rects: Vec<Rect> = selection
+            let min_x = selection
                 .rects
                 .iter()
-                .map(|rect| page_view_rect(*rect, view_origin, scale))
-                .collect();
-            let bounds = screen_rects
+                .map(|rect| rect.origin.x)
+                .fold(f32::INFINITY, f32::min);
+            let min_y = selection
+                .rects
                 .iter()
-                .copied()
-                .reduce(|a, b| a.union(b))
-                .unwrap_or_else(|| view_origin);
+                .map(|rect| rect.origin.y)
+                .fold(f32::INFINITY, f32::min);
+            let max_x = selection
+                .rects
+                .iter()
+                .map(|rect| rect.origin.x + rect.size.width)
+                .fold(f32::NEG_INFINITY, f32::max);
+            let max_y = selection
+                .rects
+                .iter()
+                .map(|rect| rect.origin.y + rect.size.height)
+                .fold(f32::NEG_INFINITY, f32::max);
+            let bounds = Rect::from_min_max(Pos2::new(min_x, min_y), Pos2::new(max_x, max_y));
             crate::logger::selection_log(format_args!(
-                "panel page={} page_origin=({:.2},{:.2}) scale={:.4} bounds={:?} quads={}",
-                selection.page.0, origin.x, origin.y, scale, bounds, selection.rects.len()
+                "panel page={} page_bounds={:?} quads={}",
+                selection.page.0, bounds, selection.rects.len()
             ));
             self.overlays.open_markup(
                 bounds,
@@ -1249,6 +1304,47 @@ impl ReaderState {
             })
     }
 
+    fn annotation_at(
+        &self,
+        page: usize,
+        pos: Pos2,
+        rect: Rect,
+        scale: f32,
+    ) -> Option<(usize, &AnnotationSnapshot)> {
+        let height = self.info.page_sizes.get(page)?.height;
+        let point = screen_to_page_point(pos, self.view_page_rect(rect, page, scale), scale);
+        self.annotations
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, annot)| annot.page.0 as usize == page && annotation_hits(annot, height, point))
+            .map(|(i, annot)| (i, annot))
+    }
+
+    fn select_annotation(&mut self, page: usize, index: usize) {
+        let Some(annot) = self
+            .annotations
+            .iter()
+            .find(|annot| annot.page.0 as usize == page && annot.index == index)
+        else {
+            return;
+        };
+        let style = annotation_panel_style(annot.subtype);
+        let contents = annot.contents.clone();
+        let color = annot.color;
+        self.overlays.open_annotation(
+            page,
+            index,
+            style,
+            contents,
+            Color32::from_rgb(
+                (color.0.clamp(0.0, 1.0) * 255.0).round() as u8,
+                (color.1.clamp(0.0, 1.0) * 255.0).round() as u8,
+                (color.2.clamp(0.0, 1.0) * 255.0).round() as u8,
+            ),
+        );
+    }
+
     /// Mirrors macOS `ElementDetector.element(at:)`:
     /// web links / link annotations → annotation outlines → text.
     fn resolve_cached_element(&self, text_hit: bool) -> HoverElement {
@@ -1346,6 +1442,9 @@ impl ReaderState {
         if let Some(mut receiver) = self.annotations_pending.take() {
             match receiver.try_recv() {
                 Ok(Some(Ok(annotations))) => {
+                    for key in changed_annotation_keys(&self.annotations, &annotations) {
+                        self.invalidate_annotation_layer(key);
+                    }
                     self.annotations = annotations;
                     ctx.request_repaint();
                 }
@@ -1356,16 +1455,15 @@ impl ReaderState {
                 Err(_) => {}
             }
         }
-        // Shape annotations use native vector layers (ShapeAnnotationLayer).
-        // Ink is rendered from its flattened /AP bitmap: stroking individual
-        // triangles with Multiply darkens self-intersections and joins.
+        // Ink uses a native vector StrokeLayer; shapes use native vector layers.
         let vector_keys: Vec<(usize, usize)> = self
             .annotations
             .iter()
             .filter(|annotation| {
                 matches!(
                     annotation.subtype,
-                    AnnotationSubtype::Square
+                    AnnotationSubtype::Ink
+                        | AnnotationSubtype::Square
                         | AnnotationSubtype::Circle
                         | AnnotationSubtype::Line
                 )
@@ -1373,9 +1471,12 @@ impl ReaderState {
             .map(|annotation| (annotation.page.0 as usize, annotation.index))
             .collect();
         for key in vector_keys {
-            if self.vector_geometry.contains_key(&key) || self.geometry_pending.contains_key(&key) {
+            if self.geometry_pending.contains_key(&key)
+                || (!self.vector_dirty.contains(&key) && self.vector_geometry.contains_key(&key))
+            {
                 continue;
             }
+            self.vector_dirty.insert(key);
             let receiver = actor.annotation_geometry(PageId(key.0 as u32), key.1);
             self.geometry_pending.insert(key, receiver);
         }
@@ -1384,15 +1485,23 @@ impl ReaderState {
             match receiver.try_recv() {
                 Ok(Some(Ok(Some(geometry)))) => {
                     self.vector_geometry.insert(*key, geometry);
+                    self.vector_dirty.remove(key);
                     completed.push(*key);
                 }
-                Ok(Some(Ok(None))) => completed.push(*key),
+                Ok(Some(Ok(None))) => {
+                    self.vector_dirty.remove(key);
+                    completed.push(*key);
+                }
                 Ok(Some(Err(error))) => {
                     log::debug!("annotation geometry {key:?} failed: {error}");
+                    self.vector_dirty.remove(key);
                     completed.push(*key);
                 }
                 Ok(None) => {}
-                Err(_) => completed.push(*key),
+                Err(_) => {
+                    self.vector_dirty.remove(key);
+                    completed.push(*key);
+                }
             }
         }
         for key in completed {
@@ -1977,11 +2086,18 @@ impl ReaderState {
         let press_frame = ui.input(|input| input.pointer.primary_pressed());
         let release_frame = ui.input(|input| input.pointer.primary_released());
         let pointer_down = ui.input(|input| input.pointer.primary_down());
+        let selection_gesture = !self.edit_mode_active
+            && !self.is_draw_markup()
+            && self.markup_tool != crate::workmode_toolbar::MarkupTool::Hand;
         let press_origin = ui.input(|input| input.pointer.press_origin());
         let press_on_page = press_origin
             .is_some_and(|pos| self.visible_page_rects.iter().any(|(_, rect)| rect.contains(pos)));
-        if press_frame && !press_on_page {
+        if press_frame
+            && !press_on_page
+            && !press_origin.is_some_and(|pos| self.overlays.covers(pos))
+        {
             self.clear_selection();
+            self.overlays.dismiss_annotation();
         }
         // Resolve hover against last frame's page rects so the hover card and
         // cursor react on the same frame the pointer moves.
@@ -2000,7 +2116,7 @@ impl ReaderState {
         };
         if let Some((page, point)) = hovered_page_point {
             self.update_hover_cursor(actor, page, point);
-        } else {
+        } else if !(pointer_down && selection_gesture) {
             self.clear_hover_state();
         }
         self.visible_page_rects.clear();
@@ -2080,35 +2196,100 @@ impl ReaderState {
                         );
                     }
                 }
-                let selection_gesture = !self.edit_mode_active
-                    && !self.is_draw_markup()
-                    && self.markup_tool != crate::workmode_toolbar::MarkupTool::Hand;
                 if selection_gesture {
                     // egui clears `press_origin` on release, so the anchor must
                     // be captured while the button is still down.
-                    if press_frame {
+                    if press_frame && response.is_pointer_button_down_on() {
                         if let Some(press) = press_origin.filter(|pos| rect.contains(*pos)) {
                             let point = screen_to_page_point(press, view_rect, scale);
+                            self.pending_markup_click = None;
+                            self.ink_drag = None;
                             // Links take priority over text selection (macOS
                             // `ElementDetector.element(at:)`).
                             if self.link_target_at(page, point).is_some() {
                                 self.clear_selection();
+                                self.overlays.dismiss_annotation();
                             } else {
-                                self.begin_selection(
-                                    actor,
-                                    PagePoint {
-                                        page,
-                                        x: point.x,
-                                        y: point.y,
-                                    },
-                                    false,
-                                    rect.min,
-                                    scale,
-                                );
+                                let hit = if self.read_hover_active() {
+                                    self.annotation_at(page, press, rect, scale)
+                                        .map(|(_, annot)| (annot.index, annot.subtype))
+                                } else {
+                                    None
+                                };
+                                match hit {
+                                    Some((index, subtype)) => {
+                                        self.clear_selection();
+                                        match annotation_panel_style(subtype) {
+                                            crate::overlays::AnnotationPanelStyle::Markup => {
+                                                self.pending_markup_click =
+                                                    Some((page, index, press));
+                                            }
+                                            _ => {
+                                                self.select_annotation(page, index);
+                                                if subtype == AnnotationSubtype::Ink {
+                                                    self.ink_drag =
+                                                        Some((page, index, press, Vec2::ZERO));
+                                                }
+                                            }
+                                        }
+                                    }
+                                    None => {
+                                        self.begin_selection(
+                                            actor,
+                                            PagePoint {
+                                                page,
+                                                x: point.x,
+                                                y: point.y,
+                                            },
+                                            false,
+                                            rect.min,
+                                            scale,
+                                        );
+                                    }
+                                }
                             }
                         }
                     }
-                    if pointer_down {
+                    if pointer_down && response.is_pointer_button_down_on() {
+                        if let Some((pending_page, _, press)) = self.pending_markup_click {
+                            if let Some(pos) = ui
+                                .input(|input| input.pointer.hover_pos().or(input.pointer.latest_pos()))
+                            {
+                                if (pos - press).length() > 3.0 {
+                                    self.pending_markup_click = None;
+                                    let start = screen_to_page_point(press, view_rect, scale);
+                                    self.begin_selection(
+                                        actor,
+                                        PagePoint {
+                                            page: pending_page,
+                                            x: start.x,
+                                            y: start.y,
+                                        },
+                                        false,
+                                        rect.min,
+                                        scale,
+                                    );
+                                }
+                            }
+                        }
+                        if let Some((ink_page, ink_index, last_pos, delta)) = self.ink_drag {
+                            if let Some(pos) = ui
+                                .input(|input| input.pointer.hover_pos().or(input.pointer.latest_pos()))
+                            {
+                                let dx = (pos.x - last_pos.x) / scale;
+                                let dy = (pos.y - last_pos.y) / scale;
+                                if dx.abs() > 0.01 || dy.abs() > 0.01 {
+                                    self.ink_drag = Some((
+                                        ink_page,
+                                        ink_index,
+                                        pos,
+                                        delta + Vec2::new(dx, dy),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    if pointer_down && response.is_pointer_button_down_on() {
                         if let Some(anchor) = self.selection.anchor {
                             if let Some(pos) = ui
                                 .input(|input| input.pointer.hover_pos().or(input.pointer.latest_pos()))
@@ -2313,12 +2494,30 @@ impl ReaderState {
                     zoom_hold,
                 );
                 self.draw_read_hover(ui, rect, page, Vec2::new(size.width, size.height), scale);
+                self.draw_selected_annotation(ui, rect, page, Vec2::new(size.width, size.height), scale);
                 if self.edit_mode_active {
                     self.objects.paint(ui, page, rect, scale);
                 }
                 self.paint_markup_draft(ui, page, rect, Vec2::new(size.width, size.height), scale);
             }
         });
+        if release_frame {
+            if let Some((page, index, _)) = self.pending_markup_click.take() {
+                self.select_annotation(page, index);
+            }
+            if let Some((page, index, _, delta)) = self.ink_drag.take() {
+                if delta.x.abs() > 0.01 || delta.y.abs() > 0.01 {
+                    self.commit_ink_visual_delta(page, index, delta);
+                    let _ = actor.move_ink_annotation(
+                        PageId(page as u32),
+                        index,
+                        delta.x,
+                        -delta.y,
+                    );
+                    self.refresh_hit_data(actor);
+                }
+            }
+        }
         let scroll_offset = scroll_output.state.clamped_offset().y;
         crate::logger::layout_log_throttled(
             "reader-after",
@@ -2358,10 +2557,14 @@ impl ReaderState {
             self.cache.prune(&visible, self.generation);
         }
         self.request_visible_metadata(actor, &visible);
-        if let Some(icon) = self
-            .tool_cursor_icon()
-            .or_else(|| hovered_page_point.map(|_| self.hover_cursor_icon()))
-        {
+        let selection_drag = pointer_down && selection_gesture && self.selection.anchor.is_some();
+        let icon = if selection_drag {
+            Some(CursorIcon::Text)
+        } else {
+            self.tool_cursor_icon()
+                .or_else(|| hovered_page_point.map(|_| self.hover_cursor_icon()))
+        };
+        if let Some(icon) = icon {
             // Only claim the cursor inside the reader area so widgets painted
             // earlier in the frame (tabs/sidebar) keep their own hover cursors.
             if hover_pos.is_some_and(|pos| viewport.contains(pos)) {
@@ -2370,10 +2573,76 @@ impl ReaderState {
         }
         self.draw_fillsign_prompt(&ctx, actor);
         self.draw_form_editor(&ctx, actor);
-        let overlay_action = self.overlays.ui(ui, actor);
+        let page_textures: Vec<(Rect, egui::TextureId, Rect)> = self
+            .visible_page_rects
+            .iter()
+            .filter_map(|(page, rect)| {
+                self.cache
+                    .pages
+                    .get(page)
+                    .and_then(|entry| entry.handle.as_ref())
+                    .map(|handle| (*rect, handle.id(), *rect))
+            })
+            .collect();
+        let scale = self.current_scale();
+        let markup_screen_bounds = self.overlays.markup_bounds().and_then(|(page, bounds)| {
+            self.visible_page_rects
+                .iter()
+                .find(|(visible_page, _)| *visible_page == page)
+                .map(|(_, rect)| {
+                    let view_rect = self.view_page_rect(*rect, page, scale);
+                    page_view_rect(
+                        arc_pdf_model::Rect::new(
+                            bounds.min.x,
+                            bounds.min.y,
+                            bounds.width(),
+                            bounds.height(),
+                        ),
+                        view_rect,
+                        scale,
+                    )
+                })
+        });
+        let annotation_screen_bounds =
+            self.overlays
+                .selected_annotation()
+                .and_then(|(page, index)| {
+                    let annot = self.annotations.iter().find(|annot| {
+                        annot.page.0 as usize == page && annot.index == index
+                    })?;
+                    let (_, rect) = self
+                        .visible_page_rects
+                        .iter()
+                        .find(|(visible_page, _)| *visible_page == page)?;
+                    let height = self.info.page_sizes.get(page)?.height;
+                    let view_rect = self.view_page_rect(*rect, page, scale);
+                    Some(page_view_rect(
+                        annotation_rect_at(annot, height),
+                        view_rect,
+                        scale,
+                    ))
+                });
+        let overlay_action = self.overlays.ui(
+            ui,
+            actor,
+            markup_screen_bounds,
+            annotation_screen_bounds,
+            |point| {
+                page_textures
+                    .iter()
+                    .find(|(rect, _, _)| rect.contains(point))
+                    .or_else(|| page_textures.first())
+                    .map(|(_, id, source_rect)| (*id, *source_rect))
+            },
+            self.target_format,
+        );
         if self.overlays.take_markup_created() {
             self.clear_selection();
             self.refresh_hit_data(actor);
+        }
+        if self.overlays.take_annotation_updated() || self.overlays.take_annotation_deleted() {
+            self.refresh_hit_data(actor);
+            self.annotations_changed = true;
         }
         if let Some(action) = overlay_action {
             self.pending_overlay_action = Some(action);
@@ -2475,6 +2744,48 @@ impl ReaderState {
         {
             let blend = PaintBlendMode::Multiply;
             match annotation.subtype {
+                AnnotationSubtype::Ink => {
+                    let drag_delta = self
+                        .ink_drag
+                        .filter(|(drag_page, drag_index, _, _)| {
+                            *drag_page == page && *drag_index == annotation.index
+                        })
+                        .map(|(_, _, _, delta)| delta)
+                        .unwrap_or(Vec2::ZERO);
+                    let blend = if annotation.blend_mode.eq_ignore_ascii_case("multiply") {
+                        PaintBlendMode::Multiply
+                    } else {
+                        PaintBlendMode::Alpha
+                    };
+                    if let Some(VectorGeometry::Ink {
+                        strokes,
+                        stroke,
+                        line_width,
+                    }) = self
+                        .vector_geometry
+                        .get(&(page, annotation.index))
+                        .map(|entry| &entry.geometry)
+                    {
+                        let rgb = stroke.unwrap_or(Rgb { r: 0.0, g: 0.0, b: 0.0 });
+                        let color = effective_color((rgb.r, rgb.g, rgb.b), annotation.alpha);
+                        let width = (line_width.max(0.5) * scale).max(1.0);
+                        for stroke in strokes {
+                            let points: Vec<Pos2> = stroke
+                                .iter()
+                                .map(|point| {
+                                    let shifted = arc_pdf_model::Vec2::new(
+                                        point.x + drag_delta.x,
+                                        point.y - drag_delta.y,
+                                    );
+                                    page_to_view(shifted, view_rect, page_size, scale)
+                                })
+                                .collect();
+                            if points.len() >= 2 {
+                                batch = batch.polyline(points, width, color, blend);
+                            }
+                        }
+                    }
+                }
                 AnnotationSubtype::Square | AnnotationSubtype::Circle | AnnotationSubtype::Line => {
                     if let Some(geometry) = self
                         .vector_geometry
@@ -2621,8 +2932,6 @@ impl ReaderState {
         );
     }
 
-    /// macOS `PageView.showHoverDashedOutline`: dashed selection card around the
-    /// hovered annotation, plus a note bubble when the annotation has `/Contents`.
     fn draw_read_hover(
         &self,
         ui: &mut Ui,
@@ -2636,7 +2945,7 @@ impl ReaderState {
         }
         let Some(hover) = (match &self.cached_element {
             HoverElement::Annotation(hover) if hover.page == page && hover.shows_outline() => {
-                Some(hover)
+                Some(hover.clone())
             }
             _ => None,
         }) else {
@@ -2646,9 +2955,76 @@ impl ReaderState {
         if self.overlays.selected_annotation() == Some((page, hover.index)) {
             return;
         }
+        self.draw_annotation_card(ui, page_rect, page, page_size, scale, &hover, false);
+    }
 
+    fn draw_selected_annotation(
+        &self,
+        ui: &mut Ui,
+        page_rect: Rect,
+        page: usize,
+        page_size: Vec2,
+        scale: f32,
+    ) {
+        let Some((selected_page, selected_index)) = self.overlays.selected_annotation() else {
+            return;
+        };
+        if selected_page != page {
+            return;
+        }
+        let Some(annot) = self
+            .annotations
+            .iter()
+            .find(|annot| annot.page.0 as usize == page && annot.index == selected_index)
+        else {
+            return;
+        };
+        if annot.subtype == AnnotationSubtype::Ink {
+            let drag_delta = self
+                .ink_drag
+                .filter(|(drag_page, drag_index, _, _)| {
+                    *drag_page == page && *drag_index == annot.index
+                })
+                .map(|(_, _, _, delta)| delta * scale)
+                .unwrap_or(Vec2::ZERO);
+            let view_rect = self.view_page_rect(page_rect, page, scale);
+            let outline = page_view_rect(annot.rect, view_rect, scale)
+                .translate(drag_delta)
+                .expand(4.0)
+                .intersect(page_rect);
+            let painter = ui.painter();
+            let border = Color32::from_rgb(0x4C, 0xA8, 0xFF);
+            painter.rect_stroke(outline, 0.0, Stroke::new(1.0, border), egui::StrokeKind::Inside);
+            for corner in [
+                outline.min,
+                Pos2::new(outline.max.x, outline.min.y),
+                outline.max,
+                Pos2::new(outline.min.x, outline.max.y),
+            ] {
+                let handle = Rect::from_center_size(corner, Vec2::splat(5.0));
+                painter.rect_filled(handle, 0.0, Color32::WHITE);
+                painter.rect_stroke(handle, 0.0, Stroke::new(1.0, border), egui::StrokeKind::Inside);
+            }
+            return;
+        }
+        let hover = ReadHover::from_annotation(page, annot);
+        if hover.shows_outline() {
+            self.draw_annotation_card(ui, page_rect, page, page_size, scale, &hover, true);
+        }
+    }
+
+    fn draw_annotation_card(
+        &self,
+        ui: &mut Ui,
+        page_rect: Rect,
+        page: usize,
+        page_size: Vec2,
+        scale: f32,
+        hover: &ReadHover,
+        selected: bool,
+    ) {
         let view_rect = self.view_page_rect(page_rect, page, scale);
-        let mut outline = if hover.is_border_only() || hover.quads.is_empty() {
+        let outline = if hover.is_border_only() || hover.quads.is_empty() {
             // ReadHover::rect comes from AnnotationSnapshot::rect (top-left).
             let view = page_view_rect(hover.rect, view_rect, scale);
             let inset = HOVER_STAMP_INSET * scale;
@@ -2671,31 +3047,62 @@ impl ReaderState {
                     None => rect,
                 });
             }
-            let margin = if hover.subtype == AnnotationSubtype::Text {
-                0.0
-            } else {
-                HOVER_ANNOT_MARGIN * scale
-            };
             union.map_or_else(
-                || page_view_rect(hover.rect, view_rect, scale).expand(margin),
-                |rect| rect.expand(margin),
+                || page_view_rect(hover.rect, view_rect, scale),
+                |rect| rect,
             )
         };
-        // Keep the outline inside the page so the dashed card is not clipped away.
-        outline = outline.intersect(page_rect);
+        let margin = if hover.subtype == AnnotationSubtype::Text {
+            0.0
+        } else {
+            HOVER_ANNOT_MARGIN * scale
+        };
+        let outlines: Vec<Rect> = if selected && !hover.quads.is_empty() && !hover.is_border_only() {
+            hover
+                .quads
+                .iter()
+                .map(|quad| {
+                    let points = quad_view_points(quad, view_rect, page_size, scale);
+                    let min = Pos2::new(
+                        points.iter().map(|p| p.x).fold(f32::INFINITY, f32::min),
+                        points.iter().map(|p| p.y).fold(f32::INFINITY, f32::min),
+                    );
+                    let max = Pos2::new(
+                        points.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max),
+                        points.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max),
+                    );
+                    Rect::from_min_max(min, max)
+                        .expand(margin)
+                        .intersect(page_rect)
+                })
+                .collect()
+        } else {
+            let expanded = if hover.is_border_only() {
+                outline
+            } else {
+                outline.expand(margin)
+            };
+            vec![expanded.intersect(page_rect)]
+        };
 
-        let alpha = if hover.is_border_only() { 1.0 } else { 0.5 };
+        let alpha = if selected || hover.is_border_only() {
+            1.0
+        } else {
+            0.5
+        };
         let (r, g, b) = hover.dash_rgb(ui.visuals().dark_mode);
         let dash_color = Color32::from_rgba_unmultiplied(r, g, b, (alpha * 255.0) as u8);
         let stroke = Stroke::new((HOVER_BORDER_WIDTH * scale).max(0.6), dash_color);
-        ui.painter().extend(Shape::dashed_line(
-            &rounded_rect_path(outline, (HOVER_CORNER_RADIUS * scale).max(1.0)),
-            stroke,
-            HOVER_DASH[0] * scale,
-            HOVER_DASH[1] * scale,
-        ));
+        for outline in outlines {
+            ui.painter().extend(Shape::dashed_line(
+                &rounded_rect_path(outline, (HOVER_CORNER_RADIUS * scale).max(1.0)),
+                stroke,
+                HOVER_DASH[0] * scale,
+                HOVER_DASH[1] * scale,
+            ));
+        }
 
-        if hover.contents.is_empty() {
+        if selected || hover.contents.is_empty() {
             return;
         }
         let bubble_color = Color32::from_rgb(
@@ -3310,6 +3717,67 @@ fn contains_page_point(rect: arc_pdf_model::Rect, point: arc_pdf_model::Vec2) ->
         && point.y <= rect.origin.y + rect.size.height
 }
 
+fn changed_annotation_keys(
+    old: &[AnnotationSnapshot],
+    new: &[AnnotationSnapshot],
+) -> Vec<(usize, usize)> {
+    let old_by_key: HashMap<(usize, usize), &AnnotationSnapshot> = old
+        .iter()
+        .map(|annot| ((annot.page.0 as usize, annot.index), annot))
+        .collect();
+    let mut next_keys = HashSet::new();
+    let mut changed = Vec::new();
+    for annot in new {
+        let key = (annot.page.0 as usize, annot.index);
+        next_keys.insert(key);
+        if old_by_key.get(&key).is_none_or(|previous| *previous != annot) {
+            changed.push(key);
+        }
+    }
+    for key in old_by_key.keys() {
+        if !next_keys.contains(key) {
+            changed.push(*key);
+        }
+    }
+    changed
+}
+
+fn annotation_panel_style(subtype: AnnotationSubtype) -> crate::overlays::AnnotationPanelStyle {
+    match subtype {
+        AnnotationSubtype::Highlight
+        | AnnotationSubtype::Underline
+        | AnnotationSubtype::Squiggly
+        | AnnotationSubtype::Strikeout => crate::overlays::AnnotationPanelStyle::Markup,
+        AnnotationSubtype::Text => crate::overlays::AnnotationPanelStyle::Note,
+        _ => crate::overlays::AnnotationPanelStyle::None,
+    }
+}
+
+fn annotation_rect_at(
+    annot: &AnnotationSnapshot,
+    page_height: f32,
+) -> arc_pdf_model::Rect {
+    if annot.quads.is_empty() {
+        return annot.rect;
+    }
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for quad in &annot.quads {
+        let xs = [quad[0], quad[2], quad[4], quad[6]];
+        let ys = [quad[1], quad[3], quad[5], quad[7]];
+        min_x = min_x.min(xs.iter().copied().fold(f32::INFINITY, f32::min));
+        max_x = max_x.max(xs.iter().copied().fold(f32::NEG_INFINITY, f32::max));
+        min_y = min_y.min(ys.iter().copied().fold(f32::INFINITY, f32::min));
+        max_y = max_y.max(ys.iter().copied().fold(f32::NEG_INFINITY, f32::max));
+    }
+    pdf_rect_to_top_left(
+        arc_pdf_model::Rect::new(min_x, min_y, max_x - min_x, max_y - min_y),
+        page_height,
+    )
+}
+
 /// Hit-test an annotation using its quad outlines when present (matching macOS
 /// `Annotation.outlinePath`), falling back to `/Rect`.
 fn annotation_hits(
@@ -3820,7 +4288,7 @@ mod tests {
             path: &std::path::Path,
             screen: Rect,
             events: Vec<Event>,
-        ) {
+        ) -> CursorIcon {
             let mut input = RawInput {
                 screen_rect: Some(screen),
                 ..Default::default()
@@ -3829,7 +4297,9 @@ mod tests {
             let mut output = ctx.run_ui(input, |ui| {
                 reader.draw(ui, actor, path);
             });
+            let cursor_icon = output.platform_output.cursor_icon;
             output.textures_delta.clear();
+            cursor_icon
         }
 
         frame(&mut reader, &actor, &ctx, path, screen, Vec::new());
@@ -3866,7 +4336,7 @@ mod tests {
             pressed,
             modifiers: Default::default(),
         };
-        frame(
+        let press_cursor = frame(
             &mut reader,
             &actor,
             &ctx,
@@ -3874,7 +4344,8 @@ mod tests {
             screen,
             vec![Event::PointerMoved(press), press_event(press, true)],
         );
-        frame(
+        assert_eq!(press_cursor, CursorIcon::Text);
+        let drag_cursor = frame(
             &mut reader,
             &actor,
             &ctx,
@@ -3882,6 +4353,7 @@ mod tests {
             screen,
             vec![Event::PointerMoved(release)],
         );
+        assert_eq!(drag_cursor, CursorIcon::Text);
         frame(
             &mut reader,
             &actor,
@@ -3912,6 +4384,539 @@ mod tests {
             boxes.iter().any(|b| b.contains(press)),
             "selection highlight must cover the press point: boxes={boxes:?} press={press:?}"
         );
+
+        let panel_before = reader.overlays.panel_rect().expect("markup panel open");
+        reader.pending_restore = Some((0, 20.0));
+        frame(&mut reader, &actor, &ctx, path, screen, Vec::new());
+        let panel = reader.overlays.panel_rect().expect("markup panel stays open");
+        assert!(
+            (panel.min.y - (panel_before.min.y - 20.0 * scale)).abs() < 2.0,
+            "panel should follow the selection while scrolling: before={panel_before:?} after={panel:?}"
+        );
+        assert!(reader.overlays.covers(panel.center()));
+        let icon = Pos2::new(panel.min.x + 8.0 + 15.0, panel.center().y);
+        frame(
+            &mut reader,
+            &actor,
+            &ctx,
+            path,
+            screen,
+            vec![Event::PointerMoved(icon)],
+        );
+        frame(
+            &mut reader,
+            &actor,
+            &ctx,
+            path,
+            screen,
+            vec![press_event(icon, true)],
+        );
+        frame(
+            &mut reader,
+            &actor,
+            &ctx,
+            path,
+            screen,
+            vec![press_event(icon, false)],
+        );
+        let mut created = false;
+        for _ in 0..40 {
+            let rx = actor.annotations();
+            if let Ok(Ok(annotations)) = futures::executor::block_on(rx) {
+                if annotations
+                    .iter()
+                    .any(|annot| annot.subtype == AnnotationSubtype::Highlight)
+                {
+                    created = true;
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(created, "clicking highlight should create a highlight annotation");
+    }
+
+    #[test]
+    fn clicking_existing_annotation_selects_it_without_text_selection() {
+        use egui::{Event, PointerButton, RawInput};
+
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/smoke.pdf");
+        let actor = PdfiumActor::spawn_thread();
+        let info = futures::executor::block_on(actor.open(&fixture))
+            .expect("actor open")
+            .expect("document info");
+        let mut reader = ReaderState::new(info, &actor, TextureFormat::Rgba8Unorm);
+        let ctx = Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 900.0));
+        let path = fixture.as_path();
+
+        fn frame(
+            reader: &mut ReaderState,
+            actor: &PdfiumActor,
+            ctx: &Context,
+            path: &std::path::Path,
+            screen: Rect,
+            events: Vec<Event>,
+        ) {
+            let mut input = RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            input.events = events;
+            let mut output = ctx.run_ui(input, |ui| {
+                reader.draw(ui, actor, path);
+            });
+            output.textures_delta.clear();
+        }
+
+        frame(&mut reader, &actor, &ctx, path, screen, Vec::new());
+        let edit = arc_pdf_worker::MarkupEdit {
+            page: PageId(0),
+            style: arc_pdf_model::MarkupStyle {
+                subtype: arc_pdf_model::MarkupSubtype::Highlight,
+                color: (0.98, 0.82, 0.25),
+            },
+            quads: vec![arc_pdf_model::Rect::new(36.55, 35.16, 15.52, 6.97)],
+        };
+        futures::executor::block_on(actor.create_markup(edit))
+            .expect("create_markup")
+            .expect("index");
+        reader.refresh_hit_data(&actor);
+        for _ in 0..240 {
+            if !reader.annotations.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            frame(&mut reader, &actor, &ctx, path, screen, Vec::new());
+        }
+        let annot = reader.annotations.first().expect("annotation loaded").clone();
+        let (_, page_rect) = *reader
+            .visible_page_rects
+            .iter()
+            .find(|(page, _)| *page == 0)
+            .expect("page 0 visible");
+        let scale = reader.current_scale();
+        let hit = Pos2::new(
+            page_rect.min.x + (annot.rect.origin.x + 2.0) * scale,
+            page_rect.min.y + (annot.rect.origin.y + 2.0) * scale,
+        );
+        let press = |pos: Pos2, pressed: bool| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+
+        frame(
+            &mut reader,
+            &actor,
+            &ctx,
+            path,
+            screen,
+            vec![Event::PointerMoved(hit), press(hit, true)],
+        );
+        frame(
+            &mut reader,
+            &actor,
+            &ctx,
+            path,
+            screen,
+            vec![press(hit, false)],
+        );
+        assert_eq!(
+            reader.overlays.selected_annotation(),
+            Some((0, annot.index))
+        );
+        assert_eq!(
+            reader.overlays.annotation_style(),
+            Some(crate::overlays::AnnotationPanelStyle::Markup)
+        );
+        assert!(
+            reader.selection.anchor.is_none(),
+            "annotation click must not start text selection"
+        );
+
+        let markup_rect = reader
+            .overlays
+            .annotation_panel_rect()
+            .expect("markup toolbar rect");
+        let squiggly_icon = Pos2::new(
+            markup_rect.min.x + 8.0 + 2.0 * (30.0 + 2.0) + 15.0,
+            markup_rect.min.y + 20.0,
+        );
+        frame(
+            &mut reader,
+            &actor,
+            &ctx,
+            path,
+            screen,
+            vec![Event::PointerMoved(squiggly_icon), press(squiggly_icon, true)],
+        );
+        frame(
+            &mut reader,
+            &actor,
+            &ctx,
+            path,
+            screen,
+            vec![press(squiggly_icon, false)],
+        );
+        let mut converted = false;
+        for _ in 0..240 {
+            let rx = actor.annotations();
+            if let Ok(Ok(annotations)) = futures::executor::block_on(rx) {
+                if annotations
+                    .iter()
+                    .any(|a| a.subtype == AnnotationSubtype::Squiggly)
+                {
+                    converted = true;
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            frame(&mut reader, &actor, &ctx, path, screen, Vec::new());
+        }
+        assert!(converted, "markup tool should convert highlight to squiggly");
+
+        let note_edit = arc_pdf_model::AnnotationEdit {
+            page: PageId(0),
+            kind: arc_pdf_model::AnnotationKind::TextNote,
+            rect: arc_pdf_model::Rect::new(120.0, 100.0, 20.0, 20.0),
+            points: Vec::new(),
+            color: (1.0, 0.84, 0.0),
+            opacity: 1.0,
+            line_width: 1.0,
+            contents: "Remember".to_owned(),
+        };
+        futures::executor::block_on(actor.create_annotation(note_edit))
+            .expect("create_annotation")
+            .expect("index");
+        reader.refresh_hit_data(&actor);
+        for _ in 0..240 {
+            if reader
+                .annotations
+                .iter()
+                .any(|a| a.subtype == AnnotationSubtype::Text)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            frame(&mut reader, &actor, &ctx, path, screen, Vec::new());
+        }
+        let note = reader
+            .annotations
+            .iter()
+            .find(|a| a.subtype == AnnotationSubtype::Text)
+            .expect("text note loaded")
+            .clone();
+        let note_hit = Pos2::new(
+            page_rect.min.x + (note.rect.origin.x + 10.0) * scale,
+            page_rect.min.y + (note.rect.origin.y + 10.0) * scale,
+        );
+        frame(
+            &mut reader,
+            &actor,
+            &ctx,
+            path,
+            screen,
+            vec![Event::PointerMoved(note_hit), press(note_hit, true)],
+        );
+        frame(
+            &mut reader,
+            &actor,
+            &ctx,
+            path,
+            screen,
+            vec![press(note_hit, false)],
+        );
+        assert_eq!(
+            reader.overlays.selected_annotation(),
+            Some((0, note.index))
+        );
+        assert_eq!(
+            reader.overlays.annotation_style(),
+            Some(crate::overlays::AnnotationPanelStyle::Note)
+        );
+
+        let empty = Pos2::new(page_rect.min.x + 400.0, page_rect.min.y + 400.0);
+        frame(
+            &mut reader,
+            &actor,
+            &ctx,
+            path,
+            screen,
+            vec![Event::PointerMoved(empty), press(empty, true)],
+        );
+        frame(
+            &mut reader,
+            &actor,
+            &ctx,
+            path,
+            screen,
+            vec![press(empty, false)],
+        );
+        assert_eq!(
+            reader.overlays.selected_annotation(),
+            None,
+            "click outside dismisses annotation panel"
+        );
+    }
+
+    #[test]
+    fn annotation_change_diff_only_invalidates_changed_layers() {
+        let snapshot = |index: usize, x: f32| AnnotationSnapshot {
+            page: PageId(0),
+            index,
+            subtype: AnnotationSubtype::Ink,
+            rect: arc_pdf_model::Rect::new(x, 100.0, 40.0, 20.0),
+            title: String::new(),
+            contents: String::new(),
+            pdf_date: String::new(),
+            markup_text: String::new(),
+            color: (1.0, 0.0, 0.0),
+            alpha: 1.0,
+            fill_color: None,
+            fill_alpha: 1.0,
+            border_width: 2.0,
+            name: String::new(),
+            date_format: String::new(),
+            quads: Vec::new(),
+            shape_type: String::new(),
+            resolved_shape_type: String::new(),
+            blend_mode: "Normal".to_owned(),
+        };
+        let first = snapshot(0, 100.0);
+        let second = snapshot(1, 200.0);
+        let old = vec![first.clone(), second.clone()];
+
+        assert!(changed_annotation_keys(&old, &old).is_empty());
+        assert_eq!(
+            changed_annotation_keys(&old, &[snapshot(0, 110.0), second.clone()]),
+            vec![(0, 0)]
+        );
+        assert_eq!(
+            changed_annotation_keys(&old, &[first.clone()]),
+            vec![(0, 1)]
+        );
+
+        let actor = PdfiumActor::spawn_thread();
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/smoke.pdf");
+        let info = futures::executor::block_on(actor.open(&fixture))
+            .expect("actor open")
+            .expect("document info");
+        let mut reader = ReaderState::new(info, &actor, TextureFormat::Rgba8Unorm);
+        for index in 0..2 {
+            reader.vector_geometry.insert(
+                (0, index),
+                AnnotationVectorSnapshot {
+                    subtype: AnnotationSubtype::Ink,
+                    rect: arc_pdf_model::Rect::new(index as f32 * 10.0, 0.0, 5.0, 5.0),
+                    geometry: VectorGeometry::Empty,
+                },
+            );
+        }
+        reader.invalidate_annotation_layer((0, 0));
+        assert!(reader.vector_geometry.contains_key(&(0, 0)));
+        assert!(reader.vector_dirty.contains(&(0, 0)));
+        assert!(reader.vector_geometry.contains_key(&(0, 1)));
+        assert!(!reader.vector_dirty.contains(&(0, 1)));
+    }
+
+    #[test]
+    fn clicking_ink_annotation_shows_selection_without_markup_panel() {
+        use egui::{Event, PointerButton, RawInput};
+
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/smoke.pdf");
+        let actor = PdfiumActor::spawn_thread();
+        let info = futures::executor::block_on(actor.open(&fixture))
+            .expect("actor open")
+            .expect("document info");
+        let mut reader = ReaderState::new(info, &actor, TextureFormat::Rgba8Unorm);
+        let ctx = Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 900.0));
+        let path = fixture.as_path();
+
+        fn frame(
+            reader: &mut ReaderState,
+            actor: &PdfiumActor,
+            ctx: &Context,
+            path: &std::path::Path,
+            screen: Rect,
+            events: Vec<Event>,
+        ) {
+            let mut input = RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            input.events = events;
+            let mut output = ctx.run_ui(input, |ui| {
+                reader.draw(ui, actor, path);
+            });
+            output.textures_delta.clear();
+        }
+
+        frame(&mut reader, &actor, &ctx, path, screen, Vec::new());
+        let ink_edit = arc_pdf_model::AnnotationEdit {
+            page: PageId(0),
+            kind: arc_pdf_model::AnnotationKind::Ink,
+            rect: arc_pdf_model::Rect::new(100.0, 100.0, 40.0, 20.0),
+            points: vec![
+                arc_pdf_model::Vec2::new(102.0, 110.0),
+                arc_pdf_model::Vec2::new(138.0, 110.0),
+            ],
+            color: (0.1, 0.1, 0.9),
+            opacity: 1.0,
+            line_width: 2.0,
+            contents: String::new(),
+        };
+        futures::executor::block_on(actor.create_annotation(ink_edit))
+            .expect("create_annotation")
+            .expect("index");
+        reader.refresh_hit_data(&actor);
+        for _ in 0..240 {
+            if reader
+                .annotations
+                .iter()
+                .any(|a| a.subtype == AnnotationSubtype::Ink)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            frame(&mut reader, &actor, &ctx, path, screen, Vec::new());
+        }
+        let ink = reader
+            .annotations
+            .iter()
+            .find(|a| a.subtype == AnnotationSubtype::Ink)
+            .expect("ink annotation loaded")
+            .clone();
+        for _ in 0..240 {
+            if reader.vector_geometry.contains_key(&(0, ink.index)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            frame(&mut reader, &actor, &ctx, path, screen, Vec::new());
+        }
+        let geometry = reader
+            .vector_geometry
+            .get(&(0, ink.index))
+            .expect("ink vector geometry");
+        match &geometry.geometry {
+            VectorGeometry::Ink { stroke, .. } => {
+                assert!(stroke.is_some_and(|rgb| rgb.b > 0.8), "ink stroke keeps color");
+            }
+            _ => panic!("ink must use native vector geometry"),
+        }
+        let (_, page_rect) = *reader
+            .visible_page_rects
+            .iter()
+            .find(|(page, _)| *page == 0)
+            .expect("page 0 visible");
+        let scale = reader.current_scale();
+        let center = Pos2::new(
+            page_rect.min.x + (ink.rect.origin.x + ink.rect.size.width * 0.5) * scale,
+            page_rect.min.y + (ink.rect.origin.y + ink.rect.size.height * 0.5) * scale,
+        );
+        let press = |pos: Pos2, pressed: bool| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(
+            &mut reader,
+            &actor,
+            &ctx,
+            path,
+            screen,
+            vec![Event::PointerMoved(center), press(center, true)],
+        );
+        frame(
+            &mut reader,
+            &actor,
+            &ctx,
+            path,
+            screen,
+            vec![press(center, false)],
+        );
+        assert_eq!(reader.overlays.selected_annotation(), Some((0, ink.index)));
+        assert_eq!(
+            reader.overlays.annotation_style(),
+            Some(crate::overlays::AnnotationPanelStyle::None)
+        );
+        assert_eq!(reader.overlays.annotation_panel_rect(), None);
+
+        let drag_to = center + Vec2::new(30.0, 15.0);
+        frame(
+            &mut reader,
+            &actor,
+            &ctx,
+            path,
+            screen,
+            vec![Event::PointerMoved(center), press(center, true)],
+        );
+        frame(
+            &mut reader,
+            &actor,
+            &ctx,
+            path,
+            screen,
+            vec![Event::PointerMoved(drag_to)],
+        );
+        let drag_delta = reader
+            .ink_drag
+            .map(|(_, _, _, delta)| delta)
+            .expect("ink drag active");
+        assert!((drag_delta.x - 30.0 / scale).abs() < 0.01);
+        assert!((drag_delta.y - 15.0 / scale).abs() < 0.01);
+        let unchanged = futures::executor::block_on(actor.annotations())
+            .expect("annotations")
+            .expect("ok")
+            .into_iter()
+            .find(|a| a.subtype == AnnotationSubtype::Ink)
+            .expect("ink");
+        assert_eq!(unchanged.rect, ink.rect, "drag preview must not write PDFium");
+
+        frame(
+            &mut reader,
+            &actor,
+            &ctx,
+            path,
+            screen,
+            vec![press(drag_to, false)],
+        );
+        let released_geometry = reader
+            .vector_geometry
+            .get(&(0, ink.index))
+            .expect("ink geometry after release");
+        match &released_geometry.geometry {
+            VectorGeometry::Ink { strokes, .. } => {
+                let first = strokes[0][0];
+                assert!(
+                    (first.x - (102.0 + 30.0 / scale)).abs() < 0.5,
+                    "vector layer must already sit at B on release frame"
+                );
+            }
+            _ => panic!("ink must stay vector after release"),
+        }
+        let mut committed = None;
+        for _ in 0..240 {
+            let annotations = futures::executor::block_on(actor.annotations())
+                .expect("annotations")
+                .expect("ok");
+            if let Some(moved) = annotations
+                .iter()
+                .find(|a| a.subtype == AnnotationSubtype::Ink)
+                .filter(|a| (a.rect.origin.x - ink.rect.origin.x - 30.0 / scale).abs() < 0.5)
+            {
+                committed = Some(moved.rect);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(committed.is_some(), "release commits ink move once");
     }
 
     #[test]
