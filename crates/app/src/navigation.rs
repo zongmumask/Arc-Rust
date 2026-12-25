@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use crate::canvas::ReaderState;
+use crate::pending_edit::EditRequest;
 use crate::icons::white_icon;
 use crate::theme::{accent_alpha, ACCENT, TOOLBAR_ICON_SIZE, TOOLBAR_ICON_TOP_INSET};
 
@@ -19,7 +20,7 @@ const THUMB_SCALE: f32 = 2.0;
 const THUMB_LIST_PAD: f32 = 10.0;
 const THUMB_LIST_GAP: f32 = 10.0;
 const ANNOT_COLORS: [(f32, f32, f32); 6] = [
-    (0.98, 0.82, 0.25),
+    crate::workmode_toolbar::DEFAULT_MARKUP_COLOR,
     (0.93, 0.26, 0.35),
     (0.25, 0.78, 0.72),
     (0.38, 0.55, 0.93),
@@ -761,11 +762,12 @@ impl NavigationState {
             match rx.try_recv() {
                 Ok(Some(Ok(Some(mut state)))) => {
                     state.color = color;
-                    let _ = actor.update_annotation(page, index, state);
-                    self.annotations_loaded = false;
-                    self.annotations_rx = None;
                     if let Some(reader) = reader {
-                        reader.refresh_annotations(actor);
+                        reader.enqueue_edit(EditRequest::UpdateAnnotation {
+                            page,
+                            index,
+                            state,
+                        });
                     }
                     ctx.request_repaint();
                 }
@@ -1519,11 +1521,11 @@ impl NavigationState {
                 response.context_menu(|ui| {
                     let delete = ui.button("Delete Annotation");
                     if delete.clicked() {
-                        let _ = actor.remove_annotation(annot_page, annot_index);
-                        self.annotations_loaded = false;
-                        self.annotations_rx = None;
                         if let Some(reader) = reader.as_mut() {
-                            reader.refresh_annotations(actor);
+                            reader.enqueue_edit(EditRequest::RemoveAnnotation {
+                                page: annot_page,
+                                index: annot_index,
+                            });
                         }
                         ui.close();
                     }

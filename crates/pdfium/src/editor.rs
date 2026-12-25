@@ -1,4 +1,5 @@
 use super::{
+    impact::{AffectedPages, EditImpact, Scope},
     save, undo::Command, CommitGate, CommitPayload, Document, EngineError, PdfSession, Result,
     UndoStack,
 };
@@ -39,6 +40,7 @@ pub struct PendingSession {
     pub session: Box<dyn PdfSession<Data = CommitPayload>>,
     pub undo: Box<dyn Command>,
     pub redo: Box<dyn Command>,
+    pub impact: EditImpact,
 }
 
 pub struct DocumentEditor {
@@ -96,6 +98,14 @@ impl DocumentEditor {
         self.history.can_redo()
     }
 
+    pub fn undo_label(&self) -> Option<&'static str> {
+        self.history.undo_label()
+    }
+
+    pub fn redo_label(&self) -> Option<&'static str> {
+        self.history.redo_label()
+    }
+
     fn advance_generation(&mut self) {
         self.generation = self.generation.wrapping_add(1);
     }
@@ -120,33 +130,96 @@ impl DocumentEditor {
         self.advance_generation();
     }
 
-    pub fn register_undo(&mut self, undo: Box<dyn Command>, redo: Box<dyn Command>) {
-        self.history.register(undo, redo);
+    pub fn mark_form_dirty(&mut self, page: u32) {
+        self.dirty.annotations = true;
+        if !self.dirty_pages.contains(&page) {
+            self.dirty_pages.push(page);
+        }
     }
 
-    pub fn undo(&mut self) -> Result<()> {
-        let result = super::with_current_document(&self.document, || self.history.undo());
-        if result.is_ok() {
-            self.after_history_replay();
+    pub fn apply_impact(&mut self, impact: &EditImpact) {
+        let pages: Vec<u32> = match impact.affected_pages() {
+            AffectedPages::Pages(pages) => pages.iter().map(|page| page.0).collect(),
+            AffectedPages::All => (0..self.document.page_count() as u32).collect(),
+        };
+        match impact.scope() {
+            Scope::Full => {
+                self.dirty.annotations = true;
+                self.dirty.content_streams = true;
+                self.dirty.document_structure = true;
+                if let AffectedPages::Pages(pages) = impact.affected_pages() {
+                    for page in pages {
+                        if !self.dirty_pages.contains(&page.0) {
+                            self.dirty_pages.push(page.0);
+                        }
+                    }
+                }
+                self.advance_generation();
+            }
+            Scope::Content => {
+                self.dirty.content_streams = true;
+                for page in pages {
+                    if !self.dirty_pages.contains(&page) {
+                        self.dirty_pages.push(page);
+                    }
+                }
+                self.advance_generation();
+            }
+            Scope::Comments | Scope::Form | Scope::Links => {
+                self.dirty.annotations = true;
+                for page in pages {
+                    if !self.dirty_pages.contains(&page) {
+                        self.dirty_pages.push(page);
+                    }
+                }
+            }
+            Scope::Metadata => {
+                self.dirty.document_structure = true;
+                if let AffectedPages::Pages(pages) = impact.affected_pages() {
+                    for page in pages {
+                        if !self.dirty_pages.contains(&page.0) {
+                            self.dirty_pages.push(page.0);
+                        }
+                    }
+                }
+                self.advance_generation();
+            }
         }
-        result
     }
 
-    pub fn redo(&mut self) -> Result<()> {
-        let result = super::with_current_document(&self.document, || self.history.redo());
-        if result.is_ok() {
-            self.after_history_replay();
-        }
-        result
+    pub fn register_undo(
+        &mut self,
+        undo: Box<dyn Command>,
+        redo: Box<dyn Command>,
+        impact: EditImpact,
+    ) {
+        self.history.register(undo, redo, impact);
     }
 
-    fn after_history_replay(&mut self) {
-        if self.history.last_content_touched() {
-            self.dirty.content_streams = true;
-        } else {
-            self.mark_annotation_dirty(0);
+    pub fn undo(&mut self) -> Result<Option<EditImpact>> {
+        if !self.history.can_undo() {
+            return Ok(None);
         }
-        self.advance_generation();
+        let impact = super::with_current_document(&self.document, || self.history.undo())?;
+        if let Some(impact) = &impact {
+            self.after_history_replay(impact);
+        }
+        Ok(impact)
+    }
+
+    pub fn redo(&mut self) -> Result<Option<EditImpact>> {
+        if !self.history.can_redo() {
+            return Ok(None);
+        }
+        let impact = super::with_current_document(&self.document, || self.history.redo())?;
+        if let Some(impact) = &impact {
+            self.after_history_replay(impact);
+        }
+        Ok(impact)
+    }
+
+    fn after_history_replay(&mut self, impact: &EditImpact) {
+        self.apply_impact(impact);
     }
 
     pub fn add_session(&mut self, dirty: bool) -> u64 {
@@ -182,6 +255,7 @@ impl DocumentEditor {
         session: &S,
         undo: Box<dyn Command>,
         redo: Box<dyn Command>,
+        impact: EditImpact,
     ) -> Result<bool>
     where
         S: PdfSession,
@@ -202,8 +276,8 @@ impl DocumentEditor {
         })?;
         self.history = history;
         if committed {
-            self.register_undo(undo, redo);
-            self.mark_annotation_dirty(0);
+            self.register_undo(undo, redo, impact.clone());
+            self.apply_impact(&impact);
         }
         Ok(committed)
     }
@@ -228,7 +302,8 @@ impl DocumentEditor {
         // registered for a write that never happened.
         save::save_document(&self.document, destination)?;
         for pending in committed_sessions {
-            self.history.register(pending.undo, pending.redo);
+            self.history
+                .register(pending.undo, pending.redo, pending.impact);
             if let Some(active) = self.sessions.get_mut(&pending.id) {
                 active.dirty = false;
             }
@@ -258,7 +333,7 @@ impl DocumentEditor {
                 .commit_with(pending.session.as_ref(), &mut scratch)
         })?;
         if did_commit {
-            self.mark_annotation_dirty(0);
+            self.apply_impact(&pending.impact);
         }
         Ok(did_commit)
     }
@@ -292,6 +367,129 @@ impl DocumentEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Debug)]
+    struct NoopCommand;
+
+    impl Command for NoopCommand {
+        fn label(&self) -> &'static str {
+            "noop"
+        }
+
+        fn execute(&self) -> Result<Box<dyn Command>> {
+            Ok(Box::new(NoopCommand))
+        }
+    }
+
+    #[derive(Debug)]
+    struct FailingCommand;
+
+    impl Command for FailingCommand {
+        fn label(&self) -> &'static str {
+            "failing"
+        }
+
+        fn execute(&self) -> Result<Box<dyn Command>> {
+            Err(EngineError::new("command failed"))
+        }
+    }
+
+    fn open_editor() -> DocumentEditor {
+        let runtime = crate::PdfiumRuntime::init();
+        let fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/smoke.pdf");
+        let doc = runtime.open_document(&fixture).expect("open fixture");
+        DocumentEditor::new(doc)
+    }
+
+    #[test]
+    fn empty_history_undo_and_redo_do_not_advance_generation() {
+        let mut editor = open_editor();
+        assert_eq!(editor.generation(), 0);
+        editor.undo().expect("empty undo");
+        editor.redo().expect("empty redo");
+        assert_eq!(editor.generation(), 0);
+        assert!(!editor.can_undo());
+        assert!(!editor.can_redo());
+        assert!(!editor.dirty().any());
+    }
+
+    #[test]
+    fn failed_undo_keeps_history_and_generation() {
+        let mut editor = open_editor();
+        editor.register_undo(
+            Box::new(FailingCommand),
+            Box::new(FailingCommand),
+            EditImpact::full(),
+        );
+        assert!(editor.undo().is_err());
+        assert!(editor.can_undo());
+        assert!(!editor.can_redo());
+        assert_eq!(editor.generation(), 0);
+        assert!(!editor.dirty().any());
+    }
+
+    #[test]
+    fn consecutive_undo_and_redo_advance_generation() {
+        let mut editor = open_editor();
+        let impact = EditImpact::page(Scope::Content, arc_pdf_model::PageId(0));
+        editor.register_undo(Box::new(NoopCommand), Box::new(NoopCommand), impact);
+        let undone = editor.undo().expect("undo").expect("impact");
+        assert_eq!(undone.scope(), Scope::Content);
+        assert_eq!(editor.generation(), 1);
+        assert!(!editor.can_undo());
+        assert!(editor.can_redo());
+        editor.redo().expect("redo").expect("impact");
+        assert_eq!(editor.generation(), 2);
+        assert!(editor.can_undo());
+        assert!(!editor.can_redo());
+    }
+
+    #[test]
+    fn history_replay_applies_entry_impact_instead_of_binary_content_flag() {
+        let mut editor = open_editor();
+        let comments = EditImpact::page(Scope::Comments, arc_pdf_model::PageId(1));
+        editor.register_undo(Box::new(NoopCommand), Box::new(NoopCommand), comments);
+        editor.undo().expect("undo comments").expect("impact");
+        assert!(editor.dirty().annotations);
+        assert!(!editor.dirty().content_streams);
+        assert!(!editor.dirty().document_structure);
+        assert_eq!(editor.generation(), 0);
+        assert!(editor.dirty_pages.contains(&1));
+        editor.redo().expect("redo comments").expect("impact");
+        assert_eq!(editor.generation(), 0);
+
+        let form = EditImpact::page(Scope::Form, arc_pdf_model::PageId(0));
+        editor.register_undo(Box::new(NoopCommand), Box::new(NoopCommand), form);
+        editor.undo().expect("undo form").expect("impact");
+        assert!(editor.dirty().annotations);
+        assert_eq!(editor.generation(), 0);
+
+        let content = EditImpact::page(Scope::Content, arc_pdf_model::PageId(2));
+        editor.register_undo(Box::new(NoopCommand), Box::new(NoopCommand), content);
+        editor.undo().expect("undo content").expect("impact");
+        assert!(editor.dirty().content_streams);
+        assert_eq!(editor.generation(), 1);
+        assert!(editor.dirty_pages.contains(&2));
+
+        let structure = EditImpact::full();
+        editor.register_undo(Box::new(NoopCommand), Box::new(NoopCommand), structure);
+        editor.undo().expect("undo structure").expect("impact");
+        assert!(editor.dirty().annotations);
+        assert!(editor.dirty().content_streams);
+        assert!(editor.dirty().document_structure);
+        assert_eq!(editor.generation(), 2);
+    }
+
+    #[test]
+    fn form_dirty_does_not_advance_generation() {
+        let mut editor = open_editor();
+        editor.mark_form_dirty(0);
+        assert!(editor.dirty().annotations);
+        assert!(!editor.dirty().content_streams);
+        assert_eq!(editor.generation(), 0);
+        assert!(editor.dirty_pages.contains(&0));
+    }
 
     #[test]
     fn dirty_flags_and_generation_track_changes() {

@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 use crate::canvas::ReaderState;
 use crate::navigation::NavigationState;
 use crate::theme::{ACCENT, TOOLBAR_ICON_SIZE};
-use arc_pdf_worker::{ActorError, DocumentInfo, PdfiumActor};
+use arc_pdf_worker::{ActorError, DocumentInfo, PdfiumActor, PendingEditOutcome};
+
+use crate::pending_edit::{CompletedEdit, EditId, EditRequest, EditValue, PendingEditQueue};
 
 const COLUMNS: usize = 6;
 const GAP: f32 = 20.0;
@@ -84,41 +86,33 @@ enum PageTaskResult {
     Ok,
     Failed,
     Select(usize),
+    Partial { applied: usize, failed: usize },
     Info(DocumentInfo),
     Bytes(Vec<u8>),
 }
 
+#[derive(Clone, Copy)]
+enum EditTaskMode {
+    Unit,
+    Bool,
+    Select(usize),
+    Batch,
+}
+
 struct PageTask {
     kind: PageTaskKind,
-    poll: Box<dyn FnMut() -> Option<PageTaskResult> + Send>,
+    edit_ids: Vec<EditId>,
+    edit_mode: EditTaskMode,
+    poll: Option<Box<dyn FnMut() -> Option<PageTaskResult> + Send>>,
 }
 
 impl PageTask {
-    fn unit<T: Send + 'static>(
-        mut rx: oneshot::Receiver<Result<T, ActorError>>,
-        kind: PageTaskKind,
-    ) -> Self {
+    fn edit(ids: Vec<EditId>, kind: PageTaskKind, mode: EditTaskMode) -> Self {
         Self {
             kind,
-            poll: Box::new(move || match rx.try_recv() {
-                Ok(Some(Ok(_))) => Some(PageTaskResult::Ok),
-                Ok(None) => None,
-                _ => Some(PageTaskResult::Failed),
-            }),
-        }
-    }
-
-    fn bool(
-        mut rx: oneshot::Receiver<Result<bool, ActorError>>,
-        kind: PageTaskKind,
-    ) -> Self {
-        Self {
-            kind,
-            poll: Box::new(move || match rx.try_recv() {
-                Ok(Some(Ok(true))) => Some(PageTaskResult::Ok),
-                Ok(None) => None,
-                _ => Some(PageTaskResult::Failed),
-            }),
+            edit_ids: ids,
+            edit_mode: mode,
+            poll: None,
         }
     }
 
@@ -129,11 +123,13 @@ impl PageTask {
     ) -> Self {
         Self {
             kind: PageTaskKind::Reload { select, reorder },
-            poll: Box::new(move || match rx.try_recv() {
+            edit_ids: Vec::new(),
+            edit_mode: EditTaskMode::Unit,
+            poll: Some(Box::new(move || match rx.try_recv() {
                 Ok(Some(Ok(info))) => Some(PageTaskResult::Info(info)),
                 Ok(None) => None,
                 _ => Some(PageTaskResult::Failed),
-            }),
+            })),
         }
     }
 
@@ -143,34 +139,65 @@ impl PageTask {
     ) -> Self {
         Self {
             kind,
-            poll: Box::new(move || match rx.try_recv() {
+            edit_ids: Vec::new(),
+            edit_mode: EditTaskMode::Unit,
+            poll: Some(Box::new(move || match rx.try_recv() {
                 Ok(Some(Ok(bytes))) => Some(PageTaskResult::Bytes(bytes)),
                 Ok(None) => None,
                 _ => Some(PageTaskResult::Failed),
-            }),
+            })),
         }
     }
 
-    fn select_after<T: Send + 'static>(
-        mut rx: oneshot::Receiver<Result<T, ActorError>>,
-        page: usize,
-    ) -> Self {
-        Self {
-            kind: PageTaskKind::Mutate,
-            poll: Box::new(move || match rx.try_recv() {
-                Ok(Some(Ok(_))) => Some(PageTaskResult::Select(page)),
-                Ok(None) => None,
-                _ => Some(PageTaskResult::Failed),
-            }),
+    fn resolve_edits(&self, completions: &[CompletedEdit]) -> Option<PageTaskResult> {
+        let mut changed = 0usize;
+        let mut failed = 0usize;
+        let mut changed_bool_true = false;
+        for id in &self.edit_ids {
+            let completion = completions.iter().find(|edit| edit.edit_id == *id)?;
+            match &completion.outcome {
+                PendingEditOutcome::Changed { .. } => {
+                    changed += 1;
+                    if matches!(&completion.value, EditValue::Bool(true)) {
+                        changed_bool_true = true;
+                    }
+                }
+                PendingEditOutcome::Unchanged { .. } => {}
+                PendingEditOutcome::Failed { .. } => failed += 1,
+            }
         }
-    }
-
-    fn batch(work: impl FnOnce() -> bool + Send + 'static, kind: PageTaskKind) -> Self {
-        let (tx, rx) = oneshot::channel::<Result<bool, ActorError>>();
-        std::thread::spawn(move || {
-            let _ = tx.send(Ok(work()));
-        });
-        Self::bool(rx, kind)
+        Some(match self.edit_mode {
+            EditTaskMode::Unit => {
+                if failed == 0 && changed > 0 {
+                    PageTaskResult::Ok
+                } else {
+                    PageTaskResult::Failed
+                }
+            }
+            EditTaskMode::Bool => {
+                if changed_bool_true {
+                    PageTaskResult::Ok
+                } else {
+                    PageTaskResult::Failed
+                }
+            }
+            EditTaskMode::Select(page) => {
+                if failed == 0 && changed > 0 {
+                    PageTaskResult::Select(page)
+                } else {
+                    PageTaskResult::Failed
+                }
+            }
+            EditTaskMode::Batch => {
+                if failed == 0 && changed > 0 {
+                    PageTaskResult::Ok
+                } else if changed > 0 {
+                    PageTaskResult::Partial { applied: changed, failed }
+                } else {
+                    PageTaskResult::Failed
+                }
+            }
+        })
     }
 }
 
@@ -460,40 +487,52 @@ impl PagesViewState {
             .min(page_count.saturating_sub(1))
     }
 
-    pub fn insert_page(&mut self, actor: &PdfiumActor, page_count: usize, size: arc_pdf_model::Size) {
+    pub fn insert_page(
+        &mut self,
+        queue: &mut PendingEditQueue,
+        page_count: usize,
+        size: arc_pdf_model::Size,
+    ) {
         let anchor = self.action_anchor(page_count);
-        let rx = actor.insert_blank_page(anchor + 1, size.width, size.height);
-        self.tasks.push(PageTask::select_after(rx, anchor + 1));
+        let id = queue.enqueue(EditRequest::InsertBlankPage {
+            index: anchor + 1,
+            width: size.width,
+            height: size.height,
+        });
+        self.tasks.push(PageTask::edit(
+            vec![id],
+            PageTaskKind::Mutate,
+            EditTaskMode::Select(anchor + 1),
+        ));
     }
 
-    pub fn append_file(&mut self, actor: &PdfiumActor, page_count: usize) -> Option<String> {
+    pub fn append_file(&mut self, queue: &mut PendingEditQueue, page_count: usize) -> Option<String> {
         let path = rfd::FileDialog::new()
             .add_filter("PDF", &["pdf"])
             .pick_file()?;
         let anchor = self.action_anchor(page_count);
-        let rx = actor.append_pages(path, anchor + 1);
-        self.tasks.push(PageTask::unit(rx, PageTaskKind::Mutate));
+        let id = queue.enqueue(EditRequest::AppendPages {
+            path,
+            index: anchor + 1,
+        });
+        self.tasks
+            .push(PageTask::edit(vec![id], PageTaskKind::Mutate, EditTaskMode::Unit));
         Some("Appending pages…".to_owned())
     }
 
-    pub fn rotate_selected(&mut self, actor: &PdfiumActor) {
+    pub fn rotate_selected(&mut self, queue: &mut PendingEditQueue) {
         let indices = self.selected_indices();
         if indices.is_empty() {
             return;
         }
-        let actor = actor.clone();
-        let task = PageTask::batch(
-            move || {
-                indices.into_iter().any(|index| {
-                    matches!(
-                        futures::executor::block_on(actor.rotate_page(index)),
-                        Ok(Ok(true))
-                    )
-                })
-            },
-            PageTaskKind::Mutate,
+        let ids = queue.enqueue_batch(
+            indices
+                .into_iter()
+                .map(EditRequest::RotatePage)
+                .collect(),
         );
-        self.tasks.push(task);
+        self.tasks
+            .push(PageTask::edit(ids, PageTaskKind::Mutate, EditTaskMode::Batch));
     }
 
     pub fn copy_selected(&mut self, actor: &PdfiumActor) {
@@ -507,13 +546,18 @@ impl PagesViewState {
             .push(PageTask::bytes(rx, PageTaskKind::Copy { count }));
     }
 
-    pub fn paste_after_anchor(&mut self, actor: &PdfiumActor, page_count: usize) {
+    pub fn paste_after_anchor(&mut self, queue: &mut PendingEditQueue, page_count: usize) {
         let Some((data, count)) = self.clipboard.clone() else {
             return;
         };
         let anchor = self.action_anchor(page_count);
-        let rx = actor.insert_pages_from_bytes(data, anchor + 1, count);
-        self.tasks.push(PageTask::unit(rx, PageTaskKind::Mutate));
+        let id = queue.enqueue(EditRequest::InsertPagesFromBytes {
+            data,
+            index: anchor + 1,
+            expected_count: count,
+        });
+        self.tasks
+            .push(PageTask::edit(vec![id], PageTaskKind::Mutate, EditTaskMode::Unit));
     }
 
     pub fn extract_selected(&mut self, actor: &PdfiumActor) {
@@ -532,7 +576,7 @@ impl PagesViewState {
             .push(PageTask::bytes(rx, PageTaskKind::Extract { path }));
     }
 
-    pub fn delete_selected(&mut self, actor: &PdfiumActor, page_count: usize) {
+    pub fn delete_selected(&mut self, queue: &mut PendingEditQueue, page_count: usize) {
         let indices = self.selected_indices();
         if indices.is_empty() {
             return;
@@ -541,27 +585,24 @@ impl PagesViewState {
             self.error = Some("Cannot delete all pages".to_owned());
             return;
         }
-        let actor = actor.clone();
-        let task = PageTask::batch(
-            move || {
-                indices.into_iter().rev().any(|index| {
-                    matches!(
-                        futures::executor::block_on(actor.delete_page(index)),
-                        Ok(Ok(true))
-                    )
-                })
-            },
-            PageTaskKind::Mutate,
+        let ids = queue.enqueue_batch(
+            indices
+                .into_iter()
+                .rev()
+                .map(EditRequest::DeletePage)
+                .collect(),
         );
-        self.tasks.push(task);
+        self.tasks
+            .push(PageTask::edit(ids, PageTaskKind::Mutate, EditTaskMode::Batch));
     }
 
-    pub fn commit_move(&mut self, actor: &PdfiumActor, from: usize, to: usize) {
+    pub fn commit_move(&mut self, queue: &mut PendingEditQueue, from: usize, to: usize) {
         if from == to {
             return;
         }
-        let rx = actor.move_page(from, to);
-        self.tasks.push(PageTask::bool(rx, PageTaskKind::Mutate));
+        let id = queue.enqueue(EditRequest::MovePage { from, to });
+        self.tasks
+            .push(PageTask::edit(vec![id], PageTaskKind::Mutate, EditTaskMode::Bool));
         self.pending_reorder = Some((from, to));
     }
 
@@ -571,11 +612,17 @@ impl PagesViewState {
         actor: &PdfiumActor,
         reader: &mut Option<ReaderState>,
         nav: &mut NavigationState,
+        completions: &[CompletedEdit],
     ) -> Option<String> {
         let mut remaining = Vec::new();
         let mut status = None;
         for mut task in std::mem::take(&mut self.tasks) {
-            match (task.poll)() {
+            let polled = if task.edit_ids.is_empty() {
+                task.poll.as_mut().and_then(|poll| poll())
+            } else {
+                task.resolve_edits(completions)
+            };
+            match polled {
                 None => remaining.push(task),
                 Some(result) => match (task.kind, result) {
                     (
@@ -628,6 +675,17 @@ impl PagesViewState {
                             reorder.map(|(_, to)| to),
                             reorder,
                         ));
+                    }
+                    (
+                        PageTaskKind::Mutate,
+                        PageTaskResult::Partial { applied, failed },
+                    ) => {
+                        let message =
+                            format!("Page operation partially applied: {applied} applied, {failed} failed");
+                        self.error = Some(message.clone());
+                        status = Some(message);
+                        let reorder = self.pending_reorder.take();
+                        remaining.push(PageTask::info(actor.metadata(), None, reorder));
                     }
                     (_, PageTaskResult::Failed) => {
                         self.pending_reorder = None;

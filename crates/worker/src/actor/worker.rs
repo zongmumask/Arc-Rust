@@ -1,4 +1,4 @@
-use super::edit::EditSnapshot;
+use super::edit::{EditCommand, EditSnapshot};
 use super::guard::RenderGuard;
 use super::message::{LayerSnapshot, PagesSnapshot, Request};
 use super::session::{
@@ -7,7 +7,7 @@ use super::session::{
     markup_commands, move_page_commands, object_matrix_commands, reorder_commands,
     rotate_page_commands, MoveInkCommand, UpdateAnnotationCommand, WatermarkSession,
 };
-use super::types::{ActorError, DocumentInfo, SaveReport, UndoStatus};
+use super::types::{ActorError, DocumentInfo, EditOutcome, EditReply, SaveReport, UndoStatus};
 use crate::pdfium_gate::PdfiumGate;
 use arc_pdf_comment::{
     annotation_edit_at, annotation_snapshots, annotation_state_at, create_annotation,
@@ -23,7 +23,7 @@ use arc_pdf_organize::{
     append_pages_from_path, delete_page, export_pages, insert_blank_page, insert_pages_from_bytes,
     move_page, rotate_page,
 };
-use arc_pdfium::{Document, DocumentEditor, PendingSession};
+use arc_pdfium::{Document, DocumentEditor, EditImpact, PendingSession, Scope};
 use futures::StreamExt;
 use std::path::PathBuf;
 
@@ -59,6 +59,36 @@ fn with_pdfium_slot<T>(
     job()
 }
 
+fn changed<T>(value: T, impact: EditImpact, editor: &DocumentEditor) -> EditReply<T> {
+    EditReply {
+        value,
+        outcome: EditOutcome::Changed {
+            impact,
+            generation: editor.generation(),
+        },
+    }
+}
+
+fn unchanged<T>(value: T, editor: &DocumentEditor) -> EditReply<T> {
+    EditReply {
+        value,
+        outcome: EditOutcome::Unchanged {
+            generation: editor.generation(),
+        },
+    }
+}
+
+fn impact_for_command(command: &EditCommand) -> EditImpact {
+    match command {
+        EditCommand::EditText(edit) => EditImpact::page(Scope::Content, edit.page()),
+        EditCommand::AddWatermark(edit) => EditImpact::page(Scope::Content, edit.page),
+        EditCommand::RemoveWatermark(page, _) => EditImpact::page(Scope::Content, *page),
+        EditCommand::AddWatermarkGroup(edits) | EditCommand::RemoveWatermarkGroup(edits) => {
+            EditImpact::pages(Scope::Content, edits.iter().map(|edit| edit.page))
+        }
+    }
+}
+
 fn document_info(doc: &Document) -> DocumentInfo {
     let page_count = doc.page_count();
     let page_sizes = (0..page_count)
@@ -68,9 +98,18 @@ fn document_info(doc: &Document) -> DocumentInfo {
                 .map(|(width, height)| arc_pdf_model::Size::new(width, height))
         })
         .collect();
+    let page_rotations = (0..page_count)
+        .map(|index| {
+            doc.page(PageId(index as u32))
+                .and_then(|page| page.rotation())
+                .map(|rotation| rotation.rem_euclid(4) as u8)
+                .unwrap_or(0)
+        })
+        .collect();
     DocumentInfo {
         page_count,
         page_sizes,
+        page_rotations,
         generation: arc_pdf_model::ContentGeneration::default(),
     }
 }
@@ -260,27 +299,28 @@ fn handle(
                 .as_mut()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
                 .and_then(|editor| {
-                    let changed = before != after;
-                    {
-                        let document = editor.document();
-                        let handle = document
-                            .page(page)
-                            .map_err(|error| ActorError::Engine(error.to_string()))?;
-                        arc_pdf_edit::apply_text_model_and_generate_content(&handle, &after)
-                            .map_err(|error| ActorError::Engine(error.to_string()))?;
-                    }
-                    if changed {
-                        // One reversible action per keystroke, like macOS
-                        // `ParagraphMutation.commit(registerUndo: true)`.
+                    if before != after {
+                        {
+                            let document = editor.document();
+                            let handle = document
+                                .page(page)
+                                .map_err(|error| ActorError::Engine(error.to_string()))?;
+                            arc_pdf_edit::apply_text_model_and_generate_content(&handle, &after)
+                                .map_err(|error| ActorError::Engine(error.to_string()))?;
+                        }
                         let (undo, redo) = arc_pdf_edit::TextEditSnapshot {
                             page,
                             before,
                             after,
                         }
                         .commands();
-                        editor.register_undo(undo, redo);
+                        editor.register_undo(
+                            undo,
+                            redo,
+                            EditImpact::page(Scope::Content, page),
+                        );
+                        editor.mark_content_dirty(page.0);
                     }
-                    editor.mark_content_dirty(page.0);
                     Ok(snapshot_of(editor))
                 });
             let _ = reply.send(result);
@@ -365,12 +405,12 @@ fn handle(
             let _ = reply.send(result);
         }
         Request::CreateMarkup { edit, reply } => {
-            let result: std::result::Result<Option<usize>, ActorError> = editor
+            let result: std::result::Result<EditReply<Option<usize>>, ActorError> = editor
                 .as_mut()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
                 .and_then(|editor| {
                     if edit.is_empty() {
-                        return Ok(None);
+                        return Ok(unchanged(None, editor));
                     }
                     let index = {
                         let document = editor.document();
@@ -381,14 +421,15 @@ fn handle(
                             .map_err(|error| ActorError::Engine(error.to_string()))?
                     };
                     let (undo, redo) = markup_commands(&edit, index);
-                    editor.register_undo(undo, redo);
+                    let impact = EditImpact::page(Scope::Comments, edit.page);
+                    editor.register_undo(undo, redo, impact.clone());
                     editor.mark_annotation_dirty(edit.page.0);
-                    Ok(Some(index))
+                    Ok(changed(Some(index), impact, editor))
                 });
             let _ = reply.send(result);
         }
         Request::CreateAnnotation { edit, reply } => {
-            let result: std::result::Result<Option<usize>, ActorError> = editor
+            let result: std::result::Result<EditReply<Option<usize>>, ActorError> = editor
                 .as_mut()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
                 .and_then(|editor| {
@@ -401,14 +442,15 @@ fn handle(
                             .map_err(|error| ActorError::Engine(error.to_string()))?
                     };
                     let (undo, redo) = annotation_commands(&edit, index);
-                    editor.register_undo(undo, redo);
+                    let impact = EditImpact::page(Scope::Comments, edit.page);
+                    editor.register_undo(undo, redo, impact.clone());
                     editor.mark_annotation_dirty(edit.page.0);
-                    Ok(Some(index))
+                    Ok(changed(Some(index), impact, editor))
                 });
             let _ = reply.send(result);
         }
         Request::CreateFillSign { edit, reply } => {
-            let result: std::result::Result<Option<usize>, ActorError> = editor
+            let result: std::result::Result<EditReply<Option<usize>>, ActorError> = editor
                 .as_mut()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
                 .and_then(|editor| {
@@ -421,9 +463,10 @@ fn handle(
                             .map_err(|error| ActorError::Engine(error.to_string()))?
                     };
                     let (undo, redo) = fillsign_commands(&edit, index);
-                    editor.register_undo(undo, redo);
+                    let impact = EditImpact::page(Scope::Comments, edit.page);
+                    editor.register_undo(undo, redo, impact.clone());
                     editor.mark_annotation_dirty(edit.page.0);
-                    Ok(Some(index))
+                    Ok(changed(Some(index), impact, editor))
                 });
             let _ = reply.send(result);
         }
@@ -435,9 +478,10 @@ fn handle(
                     let rotation = rotate_page(editor.document(), index)
                         .map_err(|error| ActorError::Engine(error.to_string()))?;
                     let (undo, redo) = rotate_page_commands(index, rotation.0, rotation.1);
-                    editor.register_undo(undo, redo);
+                    let impact = EditImpact::full();
+                    editor.register_undo(undo, redo, impact.clone());
                     editor.mark_structure_dirty();
-                    Ok(true)
+                    Ok(changed(true, impact, editor))
                 });
             let _ = reply.send(result);
         }
@@ -449,9 +493,10 @@ fn handle(
                     let data = delete_page(editor.document(), index)
                         .map_err(|error| ActorError::Engine(error.to_string()))?;
                     let (undo, redo) = delete_page_commands(index, data);
-                    editor.register_undo(undo, redo);
+                    let impact = EditImpact::full();
+                    editor.register_undo(undo, redo, impact.clone());
                     editor.mark_structure_dirty();
-                    Ok(true)
+                    Ok(changed(true, impact, editor))
                 });
             let _ = reply.send(result);
         }
@@ -463,9 +508,10 @@ fn handle(
                     let (old_order, new_order) = move_page(editor.document(), from, to)
                         .map_err(|error| ActorError::Engine(error.to_string()))?;
                     let (undo, redo) = move_page_commands(old_order, new_order);
-                    editor.register_undo(undo, redo);
+                    let impact = EditImpact::full();
+                    editor.register_undo(undo, redo, impact.clone());
                     editor.mark_structure_dirty();
-                    Ok(true)
+                    Ok(changed(true, impact, editor))
                 });
             let _ = reply.send(result);
         }
@@ -482,9 +528,11 @@ fn handle(
                     insert_blank_page(editor.document(), index, width, height)
                         .map_err(|error| ActorError::Engine(error.to_string()))?;
                     let (undo, redo) = insert_blank_page_commands(index, width, height);
-                    editor.register_undo(undo, redo);
+                    let impact = EditImpact::full();
+                    editor.register_undo(undo, redo, impact.clone());
                     editor.mark_structure_dirty();
-                    Ok(pages_snapshot_of(editor))
+                    let snapshot = pages_snapshot_of(editor);
+                    Ok(changed(snapshot, impact, editor))
                 });
             let _ = reply.send(result);
         }
@@ -499,9 +547,11 @@ fn handle(
                     let data = export_pages(editor.document(), &indices)
                         .map_err(|error| ActorError::Engine(error.to_string()))?;
                     let (undo, redo) = insert_pages_commands(index, data, inserted);
-                    editor.register_undo(undo, redo);
+                    let impact = EditImpact::full();
+                    editor.register_undo(undo, redo, impact.clone());
                     editor.mark_structure_dirty();
-                    Ok((inserted, pages_snapshot_of(editor)))
+                    let snapshot = pages_snapshot_of(editor);
+                    Ok(changed((inserted, snapshot), impact, editor))
                 });
             let _ = reply.send(result);
         }
@@ -528,9 +578,27 @@ fn handle(
                     insert_pages_from_bytes(editor.document(), &data, index, expected_count)
                         .map_err(|error| ActorError::Engine(error.to_string()))?;
                     let (undo, redo) = insert_pages_commands(index, data, expected_count);
-                    editor.register_undo(undo, redo);
+                    let impact = EditImpact::full();
+                    editor.register_undo(undo, redo, impact.clone());
                     editor.mark_structure_dirty();
-                    Ok(pages_snapshot_of(editor))
+                    let snapshot = pages_snapshot_of(editor);
+                    Ok(changed(snapshot, impact, editor))
+                });
+            let _ = reply.send(result);
+        }
+        Request::FormWidgets { page, reply } => {
+            let result = editor
+                .as_mut()
+                .ok_or_else(|| ActorError::Engine("no document open".into()))
+                .and_then(|editor| {
+                    let document = editor.document();
+                    let page_handle = document
+                        .page(page)
+                        .map_err(|error| ActorError::Engine(error.to_string()))?;
+                    Ok(document
+                        .form_handler()
+                        .map(|form| form.widgets_on_page(&page_handle))
+                        .unwrap_or_default())
                 });
             let _ = reply.send(result);
         }
@@ -560,7 +628,7 @@ fn handle(
             value,
             reply,
         } => {
-            let result = editor
+            let result: std::result::Result<EditReply<bool>, ActorError> = editor
                 .as_mut()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
                 .and_then(|editor| {
@@ -578,8 +646,13 @@ fn handle(
                             form.set_text_field_value(user_point, &value, &page_handle)
                         })
                     };
-                    editor.mark_content_dirty(page.0);
-                    Ok(ok)
+                    if ok {
+                        let impact = EditImpact::page(Scope::Form, page);
+                        editor.mark_form_dirty(page.0);
+                        Ok(changed(true, impact, editor))
+                    } else {
+                        Ok(unchanged(false, editor))
+                    }
                 });
             let _ = reply.send(result);
         }
@@ -591,7 +664,7 @@ fn handle(
             }
         }
         Request::RemoveAnnotation { page, index, reply } => {
-            let result: std::result::Result<bool, ActorError> = editor
+            let result: std::result::Result<EditReply<bool>, ActorError> = editor
                 .as_mut()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
                 .and_then(|editor| {
@@ -603,7 +676,7 @@ fn handle(
                         annotation_edit_at(&page_handle, index)
                     };
                     let Some(edit) = snapshot else {
-                        return Ok(false);
+                        return Ok(unchanged(false, editor));
                     };
                     {
                         let document = editor.document();
@@ -614,9 +687,10 @@ fn handle(
                             .map_err(|error| ActorError::Engine(error.to_string()))?;
                     }
                     let (undo, redo) = annotation_removal_commands(page, index, &edit);
-                    editor.register_undo(undo, redo);
+                    let impact = EditImpact::page(Scope::Comments, page);
+                    editor.register_undo(undo, redo, impact.clone());
                     editor.mark_annotation_dirty(page.0);
-                    Ok(true)
+                    Ok(changed(true, impact, editor))
                 });
             let _ = reply.send(result);
         }
@@ -626,7 +700,7 @@ fn handle(
             state,
             reply,
         } => {
-            let result: std::result::Result<bool, ActorError> = editor
+            let result: std::result::Result<EditReply<bool>, ActorError> = editor
                 .as_mut()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
                 .and_then(|editor| {
@@ -638,10 +712,10 @@ fn handle(
                         annotation_state_at(&page_handle, index)
                     };
                     let Some(before) = before else {
-                        return Ok(false);
+                        return Ok(unchanged(false, editor));
                     };
                     if before == state {
-                        return Ok(true);
+                        return Ok(unchanged(true, editor));
                     }
                     {
                         let document = editor.document();
@@ -651,12 +725,14 @@ fn handle(
                         update_annotation(&page_handle, index, &state)
                             .map_err(|error| ActorError::Engine(error.to_string()))?;
                     }
+                    let impact = EditImpact::page(Scope::Comments, page);
                     editor.register_undo(
                         Box::new(UpdateAnnotationCommand::new(page, index, before)),
                         Box::new(UpdateAnnotationCommand::new(page, index, state.clone())),
+                        impact.clone(),
                     );
                     editor.mark_annotation_dirty(page.0);
-                    Ok(true)
+                    Ok(changed(true, impact, editor))
                 });
             let _ = reply.send(result);
         }
@@ -674,7 +750,7 @@ fn handle(
                 dx,
                 dy
             );
-            let result: std::result::Result<bool, ActorError> = editor
+            let result: std::result::Result<EditReply<bool>, ActorError> = editor
                 .as_mut()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
                 .and_then(|editor| {
@@ -686,23 +762,25 @@ fn handle(
                         move_ink_annotation(&page_handle, index, dx, dy)
                             .map_err(|error| ActorError::Engine(error.to_string()))?;
                     }
+                    let impact = EditImpact::page(Scope::Comments, page);
                     editor.register_undo(
                         Box::new(MoveInkCommand::new(page, index, -dx, -dy)),
                         Box::new(MoveInkCommand::new(page, index, dx, dy)),
+                        impact.clone(),
                     );
                     // Annotation edits stay on the cheap path: no generation bump.
                     editor.mark_annotation_dirty(page.0);
                     log::info!("[InkDrag] actor MoveInkAnnotation committed + undo registered");
-                    Ok(true)
+                    Ok(changed(true, impact, editor))
                 });
             log::info!(
                 "[InkDrag] actor MoveInkAnnotation result={:?}",
-                result.as_ref().map(|b| *b)
+                result.as_ref().map(|b| b.value)
             );
             let _ = reply.send(result);
         }
         Request::CreateImage { edit, reply } => {
-            let result: std::result::Result<Option<usize>, ActorError> = editor
+            let result: std::result::Result<EditReply<Option<usize>>, ActorError> = editor
                 .as_mut()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
                 .and_then(|editor| {
@@ -715,9 +793,10 @@ fn handle(
                             .map_err(|error| ActorError::Engine(error.to_string()))?
                     };
                     let (undo, redo) = image_commands(&edit, index);
-                    editor.register_undo(undo, redo);
+                    let impact = EditImpact::page(Scope::Content, edit.page);
+                    editor.register_undo(undo, redo, impact.clone());
                     editor.mark_content_dirty(edit.page.0);
-                    Ok(Some(index))
+                    Ok(changed(Some(index), impact, editor))
                 });
             let _ = reply.send(result);
         }
@@ -727,40 +806,42 @@ fn handle(
             font_size,
             reply,
         } => {
-            let result: std::result::Result<(usize, arc_pdf_model::TextModel), ActorError> = editor
-                .as_mut()
-                .ok_or_else(|| ActorError::Engine("no document open".into()))
-                .and_then(|editor| {
-                    let (index, mut model, baseline) = {
-                        let document = editor.document();
-                        let handle = document
-                            .page(page)
-                            .map_err(|error| ActorError::Engine(error.to_string()))?;
-                        let height = handle
-                            .size()
-                            .map_err(|error| ActorError::Engine(error.to_string()))?
-                            .height;
-                        let index = create_text(&handle, point, font_size)
-                            .map_err(|error| ActorError::Engine(error.to_string()))?;
-                        let model = arc_pdf_edit::extract_text_model(&handle)
-                            .map_err(|error| ActorError::Engine(error.to_string()))?;
-                        (index, model, height - point.y)
-                    };
-                    let char_start = model.characters.len();
-                    model.objects.push(arc_pdf_model::TextObjectInfo {
-                        object_index: model.objects.len(),
-                        char_start,
-                        char_end: char_start,
-                        font_name: "Helvetica".into(),
-                        font_size,
-                        matrix_e: point.x,
-                        matrix_f: baseline,
-                        char_spacing: 0.0,
-                        word_spacing: 0.0,
+            let result: std::result::Result<EditReply<(usize, arc_pdf_model::TextModel)>, ActorError> =
+                editor
+                    .as_mut()
+                    .ok_or_else(|| ActorError::Engine("no document open".into()))
+                    .and_then(|editor| {
+                        let (index, mut model, baseline) = {
+                            let document = editor.document();
+                            let handle = document
+                                .page(page)
+                                .map_err(|error| ActorError::Engine(error.to_string()))?;
+                            let height = handle
+                                .size()
+                                .map_err(|error| ActorError::Engine(error.to_string()))?
+                                .height;
+                            let index = create_text(&handle, point, font_size)
+                                .map_err(|error| ActorError::Engine(error.to_string()))?;
+                            let model = arc_pdf_edit::extract_text_model(&handle)
+                                .map_err(|error| ActorError::Engine(error.to_string()))?;
+                            (index, model, height - point.y)
+                        };
+                        let char_start = model.characters.len();
+                        model.objects.push(arc_pdf_model::TextObjectInfo {
+                            object_index: model.objects.len(),
+                            char_start,
+                            char_end: char_start,
+                            font_name: "Helvetica".into(),
+                            font_size,
+                            matrix_e: point.x,
+                            matrix_f: baseline,
+                            char_spacing: 0.0,
+                            word_spacing: 0.0,
+                        });
+                        let impact = EditImpact::page(Scope::Content, page);
+                        editor.mark_content_dirty(page.0);
+                        Ok(changed((index, model), impact, editor))
                     });
-                    editor.mark_content_dirty(page.0);
-                    Ok((index, model))
-                });
             let _ = reply.send(result);
         }
         Request::SetObjectMatrix {
@@ -769,7 +850,7 @@ fn handle(
             matrix,
             reply,
         } => {
-            let result: std::result::Result<bool, ActorError> = editor
+            let result: std::result::Result<EditReply<bool>, ActorError> = editor
                 .as_mut()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
                 .and_then(|editor| {
@@ -781,7 +862,7 @@ fn handle(
                         object_matrix(&page_handle, index)
                     };
                     let Some(before) = before else {
-                        return Ok(false);
+                        return Ok(unchanged(false, editor));
                     };
                     {
                         let document = editor.document();
@@ -792,14 +873,15 @@ fn handle(
                             .map_err(|error| ActorError::Engine(error.to_string()))?;
                     }
                     let (undo, redo) = object_matrix_commands(page, index, before, matrix);
-                    editor.register_undo(undo, redo);
+                    let impact = EditImpact::page(Scope::Content, page);
+                    editor.register_undo(undo, redo, impact.clone());
                     editor.mark_content_dirty(page.0);
-                    Ok(true)
+                    Ok(changed(true, impact, editor))
                 });
             let _ = reply.send(result);
         }
         Request::RemoveObject { edit, index, reply } => {
-            let result: std::result::Result<bool, ActorError> = editor
+            let result: std::result::Result<EditReply<bool>, ActorError> = editor
                 .as_mut()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
                 .and_then(|editor| {
@@ -812,9 +894,10 @@ fn handle(
                             .map_err(|error| ActorError::Engine(error.to_string()))?;
                     }
                     let (undo, redo) = image_commands(&edit, index);
-                    editor.register_undo(redo, undo);
+                    let impact = EditImpact::page(Scope::Content, edit.page);
+                    editor.register_undo(redo, undo, impact.clone());
                     editor.mark_content_dirty(edit.page.0);
-                    Ok(true)
+                    Ok(changed(true, impact, editor))
                 });
             let _ = reply.send(result);
         }
@@ -824,10 +907,13 @@ fn handle(
             to,
             reply,
         } => {
-            let result: std::result::Result<bool, ActorError> = editor
+            let result: std::result::Result<EditReply<bool>, ActorError> = editor
                 .as_mut()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
                 .and_then(|editor| {
+                    if from == to {
+                        return Ok(unchanged(true, editor));
+                    }
                     {
                         let document = editor.document();
                         let page_handle = document
@@ -837,9 +923,10 @@ fn handle(
                             .map_err(|error| ActorError::Engine(error.to_string()))?;
                     }
                     let (undo, redo) = reorder_commands(page, from, to);
-                    editor.register_undo(undo, redo);
+                    let impact = EditImpact::page(Scope::Content, page);
+                    editor.register_undo(undo, redo, impact.clone());
                     editor.mark_content_dirty(page.0);
-                    Ok(true)
+                    Ok(changed(true, impact, editor))
                 });
             let _ = reply.send(result);
         }
@@ -1070,9 +1157,10 @@ fn handle(
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
                 .and_then(|editor| {
                     let session = WatermarkSession::new(command.clone());
+                    let impact = impact_for_command(&command);
                     let (undo, redo) = commands_for(&command);
                     editor
-                        .commit_session(id, &session, undo, redo)
+                        .commit_session(id, &session, undo, redo, impact)
                         .map_err(|error| ActorError::Engine(error.to_string()))
                 });
             let _ = reply.send(result);
@@ -1097,12 +1185,14 @@ fn handle(
                         .into_iter()
                         .map(|(id, command)| {
                             let session = WatermarkSession::new(command.clone());
+                            let impact = impact_for_command(&command);
                             let (undo, redo) = commands_for(&command);
                             Ok(PendingSession {
                                 id,
                                 session: Box::new(session),
                                 undo,
                                 redo,
+                                impact,
                             })
                         })
                         .collect::<Result<Vec<_>, ActorError>>()?;
@@ -1121,15 +1211,17 @@ fn handle(
                 .as_mut()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
                 .and_then(|editor| {
-                    let before = (editor.can_undo(), editor.can_redo());
-                    editor
+                    let label = editor.undo_label();
+                    let impact = editor
                         .undo()
                         .map_err(|e| ActorError::Engine(e.to_string()))?;
                     Ok(UndoStatus {
-                        applied: before.0,
+                        applied: impact.is_some(),
                         can_undo: editor.can_undo(),
                         can_redo: editor.can_redo(),
-                        generation: editor.content_generation().0,
+                        generation: editor.generation(),
+                        label,
+                        impact,
                     })
                 });
             let _ = reply.send(result);
@@ -1139,15 +1231,17 @@ fn handle(
                 .as_mut()
                 .ok_or_else(|| ActorError::Engine("no document open".into()))
                 .and_then(|editor| {
-                    let before = (editor.can_undo(), editor.can_redo());
-                    editor
+                    let label = editor.redo_label();
+                    let impact = editor
                         .redo()
                         .map_err(|e| ActorError::Engine(e.to_string()))?;
                     Ok(UndoStatus {
-                        applied: before.1,
+                        applied: impact.is_some(),
                         can_undo: editor.can_undo(),
                         can_redo: editor.can_redo(),
-                        generation: editor.content_generation().0,
+                        generation: editor.generation(),
+                        label,
+                        impact,
                     })
                 });
             let _ = reply.send(result);

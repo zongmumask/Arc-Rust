@@ -424,6 +424,7 @@ fn p2_open_render_text_commit_save_reopen_and_undo_round_trip() {
             &session,
             Box::new(NoopCommand),
             Box::new(NoopCommand),
+            EditImpact::full(),
         )
     })
     .unwrap_or_else(|e| panic!("commit session: {e}"));
@@ -433,7 +434,8 @@ fn p2_open_render_text_commit_save_reopen_and_undo_round_trip() {
             session_id,
             &session,
             Box::new(NoopCommand),
-            Box::new(NoopCommand)
+            Box::new(NoopCommand),
+            EditImpact::full(),
         )
         .expect("second commit"));
     session.cleanup();
@@ -474,7 +476,11 @@ fn p2_open_render_text_commit_save_reopen_and_undo_round_trip() {
         definition: definition.clone(),
         page: PageId(0),
     };
-    editor.register_undo(Box::new(undo), Box::new(redo));
+    editor.register_undo(
+        Box::new(undo),
+        Box::new(redo),
+        EditImpact::page(Scope::Content, PageId(0)),
+    );
     assert!(editor.can_undo());
     editor
         .undo()
@@ -566,7 +572,11 @@ fn p3_text_edit_extract_mutate_writeback_and_reopen_round_trip() {
         after,
     };
     let (undo, redo) = snapshot.commands();
-    editor.register_undo(undo, redo);
+    editor.register_undo(
+        undo,
+        redo,
+        EditImpact::page(Scope::Content, PageId(0)),
+    );
     editor.undo().expect("undo text edit");
     {
         let page = editor.document().page(PageId(0)).expect("page");

@@ -1,3 +1,4 @@
+use super::impact::EditImpact;
 use super::undo::{Command, UndoStack};
 use super::Result;
 
@@ -126,7 +127,7 @@ where
     }
 
     fn register_commit_undo(&self, history: &mut UndoStack) {
-        history.register((self.undo)(), (self.redo)());
+        history.register((self.undo)(), (self.redo)(), EditImpact::full());
     }
 
     fn cleanup(&mut self) {

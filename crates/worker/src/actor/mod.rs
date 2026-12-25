@@ -215,7 +215,7 @@ impl PdfiumActor {
     pub fn create_markup(
         &self,
         edit: edit::MarkupEdit,
-    ) -> oneshot::Receiver<Result<Option<usize>, ActorError>> {
+    ) -> oneshot::Receiver<Result<types::EditReply<Option<usize>>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self
             .sender
@@ -226,7 +226,7 @@ impl PdfiumActor {
     pub fn create_annotation(
         &self,
         edit: arc_pdf_model::AnnotationEdit,
-    ) -> oneshot::Receiver<Result<Option<usize>, ActorError>> {
+    ) -> oneshot::Receiver<Result<types::EditReply<Option<usize>>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self
             .sender
@@ -237,7 +237,7 @@ impl PdfiumActor {
     pub fn create_fill_sign(
         &self,
         edit: arc_pdf_model::FillSignEdit,
-    ) -> oneshot::Receiver<Result<Option<usize>, ActorError>> {
+    ) -> oneshot::Receiver<Result<types::EditReply<Option<usize>>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self
             .sender
@@ -245,7 +245,10 @@ impl PdfiumActor {
         receiver
     }
 
-    pub fn rotate_page(&self, index: usize) -> oneshot::Receiver<Result<bool, ActorError>> {
+    pub fn rotate_page(
+        &self,
+        index: usize,
+    ) -> oneshot::Receiver<Result<types::EditReply<bool>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self
             .sender
@@ -253,7 +256,10 @@ impl PdfiumActor {
         receiver
     }
 
-    pub fn delete_page(&self, index: usize) -> oneshot::Receiver<Result<bool, ActorError>> {
+    pub fn delete_page(
+        &self,
+        index: usize,
+    ) -> oneshot::Receiver<Result<types::EditReply<bool>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self
             .sender
@@ -261,7 +267,11 @@ impl PdfiumActor {
         receiver
     }
 
-    pub fn move_page(&self, from: usize, to: usize) -> oneshot::Receiver<Result<bool, ActorError>> {
+    pub fn move_page(
+        &self,
+        from: usize,
+        to: usize,
+    ) -> oneshot::Receiver<Result<types::EditReply<bool>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self
             .sender
@@ -274,7 +284,7 @@ impl PdfiumActor {
         index: usize,
         width: f32,
         height: f32,
-    ) -> oneshot::Receiver<Result<message::PagesSnapshot, ActorError>> {
+    ) -> oneshot::Receiver<Result<types::EditReply<message::PagesSnapshot>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self.sender.unbounded_send(Request::InsertBlankPage {
             index,
@@ -289,7 +299,7 @@ impl PdfiumActor {
         &self,
         path: impl AsRef<Path>,
         index: usize,
-    ) -> oneshot::Receiver<Result<(usize, message::PagesSnapshot), ActorError>> {
+    ) -> oneshot::Receiver<Result<types::EditReply<(usize, message::PagesSnapshot)>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self.sender.unbounded_send(Request::AppendPages {
             path: path.as_ref().to_path_buf(),
@@ -315,7 +325,7 @@ impl PdfiumActor {
         data: Vec<u8>,
         index: usize,
         expected_count: usize,
-    ) -> oneshot::Receiver<Result<message::PagesSnapshot, ActorError>> {
+    ) -> oneshot::Receiver<Result<types::EditReply<message::PagesSnapshot>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self.sender.unbounded_send(Request::InsertPagesFromBytes {
             data,
@@ -338,12 +348,23 @@ impl PdfiumActor {
         receiver
     }
 
+    pub fn form_widgets(
+        &self,
+        page: PageId,
+    ) -> oneshot::Receiver<Result<Vec<arc_pdfium::FormWidgetInfo>, ActorError>> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = self
+            .sender
+            .unbounded_send(Request::FormWidgets { page, reply });
+        receiver
+    }
+
     pub fn set_form_field_value(
         &self,
         page: PageId,
         point: arc_pdf_model::Vec2,
         value: String,
-    ) -> oneshot::Receiver<Result<bool, ActorError>> {
+    ) -> oneshot::Receiver<Result<types::EditReply<bool>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self.sender.unbounded_send(Request::SetFormFieldValue {
             page,
@@ -362,7 +383,7 @@ impl PdfiumActor {
         &self,
         page: PageId,
         index: usize,
-    ) -> oneshot::Receiver<Result<bool, ActorError>> {
+    ) -> oneshot::Receiver<Result<types::EditReply<bool>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self
             .sender
@@ -375,7 +396,7 @@ impl PdfiumActor {
         page: PageId,
         index: usize,
         state: arc_pdf_model::AnnotationState,
-    ) -> oneshot::Receiver<Result<bool, ActorError>> {
+    ) -> oneshot::Receiver<Result<types::EditReply<bool>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self.sender.unbounded_send(Request::UpdateAnnotation {
             page,
@@ -392,7 +413,7 @@ impl PdfiumActor {
         index: usize,
         dx: f32,
         dy: f32,
-    ) -> oneshot::Receiver<Result<bool, ActorError>> {
+    ) -> oneshot::Receiver<Result<types::EditReply<bool>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self.sender.unbounded_send(Request::MoveInkAnnotation {
             page,
@@ -407,7 +428,7 @@ impl PdfiumActor {
     pub fn create_image(
         &self,
         edit: arc_pdf_edit::ImageEdit,
-    ) -> oneshot::Receiver<Result<Option<usize>, ActorError>> {
+    ) -> oneshot::Receiver<Result<types::EditReply<Option<usize>>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self
             .sender
@@ -420,7 +441,8 @@ impl PdfiumActor {
         page: PageId,
         point: Vec2,
         font_size: f32,
-    ) -> oneshot::Receiver<Result<(usize, arc_pdf_model::TextModel), ActorError>> {
+    ) -> oneshot::Receiver<Result<types::EditReply<(usize, arc_pdf_model::TextModel)>, ActorError>>
+    {
         let (reply, receiver) = oneshot::channel();
         let _ = self.sender.unbounded_send(Request::CreateText {
             page,
@@ -436,7 +458,7 @@ impl PdfiumActor {
         page: PageId,
         index: usize,
         matrix: arc_pdf_edit::ObjectMatrix,
-    ) -> oneshot::Receiver<Result<bool, ActorError>> {
+    ) -> oneshot::Receiver<Result<types::EditReply<bool>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self.sender.unbounded_send(Request::SetObjectMatrix {
             page,
@@ -451,7 +473,7 @@ impl PdfiumActor {
         &self,
         edit: arc_pdf_edit::ImageEdit,
         index: usize,
-    ) -> oneshot::Receiver<Result<bool, ActorError>> {
+    ) -> oneshot::Receiver<Result<types::EditReply<bool>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self
             .sender
@@ -464,7 +486,7 @@ impl PdfiumActor {
         page: PageId,
         from: usize,
         to: usize,
-    ) -> oneshot::Receiver<Result<bool, ActorError>> {
+    ) -> oneshot::Receiver<Result<types::EditReply<bool>, ActorError>> {
         let (reply, receiver) = oneshot::channel();
         let _ = self.sender.unbounded_send(Request::ReorderObject {
             page,
@@ -745,8 +767,8 @@ mod tests {
 
     #[test]
     fn squiggly_markup_undo_redo_dirty_and_save_roundtrip() {
-        use arc_pdf_model::{MarkupStyle, MarkupSubtype, PageId, Rect};
         use crate::MarkupEdit;
+        use arc_pdf_model::{MarkupStyle, MarkupSubtype, PageId, Rect};
         use futures::executor::block_on;
 
         let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -769,9 +791,14 @@ mod tests {
             },
             quads: vec![Rect::new(36.55, 35.16, 15.52, 6.97)],
         };
-        block_on(actor.create_markup(edit.clone()))
+        let created = block_on(actor.create_markup(edit.clone()))
             .expect("create_markup")
-            .expect("index");
+            .expect("reply");
+        assert!(created.value.is_some());
+        assert!(matches!(
+            created.outcome,
+            crate::EditOutcome::Changed { .. }
+        ));
         assert!(block_on(actor.is_dirty()).expect("is_dirty").expect("ok"));
         let annotations = block_on(actor.annotations())
             .expect("annotations")
@@ -781,7 +808,10 @@ mod tests {
 
         let undo = block_on(actor.undo()).expect("undo").expect("status");
         assert!(undo.applied);
-        assert!(undo.generation > 0);
+        assert_eq!(
+            undo.impact.as_ref().map(|impact| impact.scope()),
+            Some(crate::Scope::Comments)
+        );
         let annotations = block_on(actor.annotations())
             .expect("annotations")
             .expect("ok");
@@ -790,7 +820,11 @@ mod tests {
 
         let redo = block_on(actor.redo()).expect("redo").expect("status");
         assert!(redo.applied);
-        assert!(redo.generation > undo.generation);
+        assert_eq!(
+            redo.impact.as_ref().map(|impact| impact.scope()),
+            Some(crate::Scope::Comments)
+        );
+        assert_eq!(redo.generation, undo.generation);
         let annotations = block_on(actor.annotations())
             .expect("annotations")
             .expect("ok");
@@ -811,5 +845,119 @@ mod tests {
             .expect("ok");
         assert_eq!(annotations.len(), 1);
         assert_eq!(annotations[0].subtype, arc_pdfium::AnnotationSubtype::Squiggly);
+    }
+
+    #[test]
+    fn failed_form_field_edit_is_unchanged_and_does_not_mark_dirty() {
+        use futures::executor::block_on;
+
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/form.pdf");
+        let actor = super::PdfiumActor::spawn_thread();
+        block_on(actor.open(&fixture))
+            .expect("open")
+            .expect("document info");
+        let before = block_on(actor.edit_snapshot())
+            .expect("snapshot reply")
+            .expect("snapshot");
+        let reply = block_on(actor.set_form_field_value(
+            arc_pdf_model::PageId(0),
+            arc_pdf_model::Vec2::new(5.0, 5.0),
+            "filled".to_owned(),
+        ))
+        .expect("form reply")
+        .expect("form edit");
+        assert!(!reply.value);
+        match reply.outcome {
+            crate::EditOutcome::Unchanged { generation } => {
+                assert_eq!(generation, before.content_generation.0);
+            }
+            other => panic!("expected unchanged, got {other:?}"),
+        }
+        assert!(!block_on(actor.is_dirty()).expect("dirty reply").expect("dirty"));
+        let after = block_on(actor.edit_snapshot())
+            .expect("snapshot reply")
+            .expect("snapshot");
+        assert_eq!(after.content_generation.0, before.content_generation.0);
+    }
+
+    #[test]
+    fn undo_on_empty_history_does_not_advance_generation() {
+        use futures::executor::block_on;
+
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/smoke.pdf");
+        let actor = super::PdfiumActor::spawn_thread();
+        block_on(actor.open(&fixture))
+            .expect("open")
+            .expect("document info");
+        let before = block_on(actor.edit_snapshot())
+            .expect("snapshot reply")
+            .expect("snapshot");
+        let status = block_on(actor.undo()).expect("undo reply").expect("status");
+        assert!(!status.applied);
+        assert!(!status.can_undo);
+        assert!(!status.can_redo);
+        assert!(status.impact.is_none());
+        assert_eq!(status.generation, before.content_generation.0);
+        let after = block_on(actor.edit_snapshot())
+            .expect("snapshot reply")
+            .expect("snapshot");
+        assert_eq!(after.generation, before.generation);
+        assert_eq!(after.content_generation.0, before.content_generation.0);
+    }
+
+    #[test]
+    fn consecutive_actor_undo_and_redo_restore_each_step() {
+        use crate::MarkupEdit;
+        use arc_pdf_model::{MarkupStyle, MarkupSubtype, PageId, Rect};
+        use futures::executor::block_on;
+
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/smoke.pdf");
+        let actor = super::PdfiumActor::spawn_thread();
+        block_on(actor.open(&fixture))
+            .expect("open")
+            .expect("document info");
+        for index in 0..2 {
+            let edit = MarkupEdit {
+                page: PageId(0),
+                style: MarkupStyle {
+                    subtype: MarkupSubtype::Highlight,
+                    color: (0.98, 0.82, 0.25),
+                },
+                quads: vec![Rect::new(36.55, 35.16 + index as f32 * 20.0, 15.52, 6.97)],
+            };
+            block_on(actor.create_markup(edit))
+                .expect("create_markup")
+                .expect("reply")
+                .value
+                .expect("index");
+        }
+        let count = |actor: &super::PdfiumActor| {
+            block_on(actor.annotations())
+                .expect("annotations")
+                .expect("ok")
+                .len()
+        };
+        assert_eq!(count(&actor), 2);
+        let first_undo = block_on(actor.undo()).expect("undo").expect("status");
+        assert!(first_undo.applied);
+        assert_eq!(count(&actor), 1);
+        let second_undo = block_on(actor.undo()).expect("undo").expect("status");
+        assert!(second_undo.applied);
+        assert_eq!(count(&actor), 0);
+        assert!(!second_undo.can_undo);
+        assert!(second_undo.can_redo);
+        let empty_undo = block_on(actor.undo()).expect("undo").expect("status");
+        assert!(!empty_undo.applied);
+        assert_eq!(empty_undo.generation, second_undo.generation);
+        let first_redo = block_on(actor.redo()).expect("redo").expect("status");
+        assert!(first_redo.applied);
+        assert_eq!(count(&actor), 1);
+        let second_redo = block_on(actor.redo()).expect("redo").expect("status");
+        assert!(second_redo.applied);
+        assert_eq!(count(&actor), 2);
+        assert!(!second_redo.can_redo);
     }
 }

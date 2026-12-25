@@ -19,8 +19,9 @@ const POPOVER_SLIDER_H: f32 = 24.0;
 const POPOVER_SWATCH_SIZE: f32 = 24.0;
 const POPOVER_SWATCH_ROW_H: f32 = 38.0;
 const POPOVER_ANIM_DURATION: Duration = Duration::from_millis(150);
+pub const DEFAULT_MARKUP_COLOR: (f32, f32, f32) = (0.98, 0.82, 0.25);
 const MARKUP_POPOVER_COLORS: [(f32, f32, f32); 6] = [
-    (0.98, 0.82, 0.25),
+    DEFAULT_MARKUP_COLOR,
     (0.93, 0.26, 0.35),
     (0.25, 0.78, 0.72),
     (0.38, 0.55, 0.93),

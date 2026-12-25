@@ -54,6 +54,19 @@ impl<'doc> Page<'doc> {
         Ok(arc_pdf_model::Size::new(width, height))
     }
 
+    pub fn rotation(&self) -> Result<i32> {
+        let rotation = serial::with_pdfium(|| unsafe {
+            sys::FPDFPage_GetRotation(self.handle.as_ptr())
+        });
+        if rotation < 0 {
+            return Err(EngineError::new(format!(
+                "invalid page rotation for page {}",
+                self.id.0
+            )));
+        }
+        Ok(rotation.rem_euclid(4))
+    }
+
     /// `cropBox.origin - mediaBox.origin` in PDF bottom-left space, mirroring
     /// macOS `Page.cropBoxOffset`. PDFium renders relative to the CropBox while
     /// text/annotation/link APIs return MediaBox-based coordinates.

@@ -13,6 +13,7 @@ mod navigation;
 mod overlays;
 mod pages_view;
 mod paint;
+mod pending_edit;
 mod scrollbar;
 mod signature;
 mod watermark;

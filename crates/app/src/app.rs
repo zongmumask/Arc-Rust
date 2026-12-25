@@ -4,8 +4,10 @@ use eframe::App;
 use egui::{Align2, Color32, FontId, Id, IdSalt, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Sense, Vec2};
 use futures::channel::oneshot;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use arc_pdf_worker::{ActorError, DocumentInfo, PdfiumActor, SaveReport, UndoStatus};
+use crate::pending_edit::EditId;
 use crate::canvas::ReaderState;
 use crate::inspector::{InspectorPanel, InspectorState};
 use crate::library::{LibraryAction, LibraryState};
@@ -217,6 +219,80 @@ enum SidebarMode {
     Ai,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HistoryRequest {
+    Undo {
+        failure_baseline: usize,
+        edit_boundary: EditId,
+    },
+    Redo {
+        failure_baseline: usize,
+        edit_boundary: EditId,
+    },
+}
+
+impl HistoryRequest {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Undo { .. } => "Undo",
+            Self::Redo { .. } => "Redo",
+        }
+    }
+
+    fn failure_baseline(self) -> usize {
+        match self {
+            Self::Undo { failure_baseline, .. } | Self::Redo { failure_baseline, .. } => {
+                failure_baseline
+            }
+        }
+    }
+
+    fn edit_boundary(self) -> EditId {
+        match self {
+            Self::Undo { edit_boundary, .. } | Self::Redo { edit_boundary, .. } => edit_boundary,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct DeferredSave {
+    path: PathBuf,
+    boundary: EditId,
+}
+
+fn advance_pending_history(tab: &mut DocumentTab) -> Option<String> {
+    let request = tab.pending_history_request?;
+    if tab.pending_history.is_some() {
+        return None;
+    }
+    if let Some(reader) = tab.reader.as_ref() {
+        if !reader
+            .pending_edits
+            .is_idle_before(request.edit_boundary())
+        {
+            return None;
+        }
+    }
+    tab.pending_history_request = None;
+    let actor = tab.actor.clone();
+    let failure = tab.reader.as_ref().and_then(|reader| {
+        reader
+            .pending_edits
+            .failure_summary_before(request.edit_boundary(), request.failure_baseline())
+    });
+    if let Some(reader) = tab.reader.as_mut() {
+        reader.pending_edits.release_flush_barrier();
+    }
+    if let Some(summary) = failure {
+        return Some(format!("{} cancelled: {summary}", request.label()));
+    }
+    tab.pending_history = Some(match request {
+        HistoryRequest::Undo { .. } => actor.undo(),
+        HistoryRequest::Redo { .. } => actor.redo(),
+    });
+    None
+}
+
 struct DocumentTab {
     actor: PdfiumActor,
     path: PathBuf,
@@ -232,12 +308,18 @@ struct DocumentTab {
     work_toolbar: WorkToolbarState,
     pages: crate::pages_view::PagesViewState,
     text_session: Option<crate::edit_session::TextEditSession>,
+    retired_text_sessions: Vec<crate::edit_session::TextEditSession>,
     pending_extract: Option<(
         oneshot::Receiver<Result<arc_pdf_model::TextModel, ActorError>>,
         arc_pdf_model::Vec2,
     )>,
     pending_history: Option<oneshot::Receiver<Result<UndoStatus, ActorError>>>,
     pending_save: Option<oneshot::Receiver<Result<SaveReport, ActorError>>>,
+    pending_save_path: Option<PathBuf>,
+    pending_save_marker: Option<EditId>,
+    pending_save_edit_after: bool,
+    pending_save_deferred: Option<DeferredSave>,
+    pending_history_request: Option<HistoryRequest>,
     dirty: bool,
     page_history: Vec<(usize, f32)>,
     page_history_index: usize,
@@ -272,9 +354,15 @@ impl DocumentTab {
             work_toolbar: WorkToolbarState::default(),
             pages: crate::pages_view::PagesViewState::default(),
             text_session: None,
+            retired_text_sessions: Vec::new(),
             pending_extract: None,
             pending_history: None,
             pending_save: None,
+            pending_save_path: None,
+            pending_save_marker: None,
+            pending_save_edit_after: false,
+            pending_save_deferred: None,
+            pending_history_request: None,
             dirty: false,
             page_history: vec![(0, 0.0)],
             page_history_index: 0,
@@ -282,11 +370,126 @@ impl DocumentTab {
     }
 }
 
+fn settle_history_barrier_blocking(
+    tab: &mut DocumentTab,
+    timeout: Duration,
+) -> Result<Vec<String>, String> {
+    let mut messages = Vec::new();
+    let actor = tab.actor.clone();
+    let deadline = Instant::now() + timeout;
+    loop {
+        let Some(request) = tab.pending_history_request else {
+            break;
+        };
+        if tab.pending_history.is_some() {
+            break;
+        }
+        let ready = {
+            let Some(reader) = tab.reader.as_mut() else {
+                break;
+            };
+            reader.pending_edits.flush(&actor);
+            let completed = reader.pending_edits.poll();
+            reader.apply_completed_edits(&actor, completed);
+            reader
+                .pending_edits
+                .is_idle_before(request.edit_boundary())
+        };
+        if !ready {
+            if Instant::now() >= deadline {
+                return Err("Pending history edits did not settle".to_owned());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+            continue;
+        }
+        if let Some(message) = advance_pending_history(tab) {
+            messages.push(message);
+        }
+        break;
+    }
+    Ok(messages)
+}
+
+fn drain_tab_pending_edits(tab: &mut DocumentTab, timeout: Duration) -> Result<Vec<String>, String> {
+    let actor = tab.actor.clone();
+    let mut messages = settle_history_barrier_blocking(tab, timeout)?;
+    let Some(reader) = tab.reader.as_mut() else {
+        return Ok(messages);
+    };
+    reader.cancel_gesture();
+    let completions = reader
+        .pending_edits
+        .wait_idle_blocking(&actor, timeout)
+        .map_err(|error| format!("Pending edits did not settle: {error}"))?;
+    reader.apply_completed_edits(&actor, completions);
+    let applied = std::mem::take(&mut reader.pending_edit_applied);
+    messages.extend(std::mem::take(&mut reader.pending_edit_messages));
+    if !applied.is_empty() {
+        tab.dirty = true;
+    }
+    tab.pending_save_marker = None;
+    tab.pending_save_edit_after = false;
+    Ok(messages)
+}
+
+fn tab_edit_failure_summary(tab: &DocumentTab) -> Option<String> {
+    tab.reader
+        .as_ref()
+        .and_then(|reader| reader.pending_edits.failure_summary())
+}
+
+fn acknowledge_tab_edit_failures(tab: &mut DocumentTab) {
+    if let Some(reader) = tab.reader.as_mut() {
+        reader.pending_edits.clear_failures();
+        reader.pending_edit_messages.clear();
+    }
+}
+
+fn set_tab_path(tab: &mut DocumentTab, path: PathBuf) {
+    if tab.path == path {
+        return;
+    }
+    tab.title = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Untitled.pdf".to_owned());
+    tab.path = path;
+}
+
+fn apply_pending_text_format(tab: &mut DocumentTab) -> Result<bool, String> {
+    if tab.work_mode != WorkMode::Edit || tab.text_session.is_none() {
+        tab.inspector.pending_format = None;
+        return Ok(false);
+    }
+    if tab
+        .text_session
+        .as_ref()
+        .is_some_and(|session| session.is_closed())
+    {
+        tab.text_session = None;
+        tab.inspector.pending_format = None;
+        return Ok(false);
+    }
+    let Some(change) = tab.inspector.pending_format.take() else {
+        return Ok(false);
+    };
+    let Some(session) = tab.text_session.as_mut() else {
+        return Ok(false);
+    };
+    if let Err(error) = session.apply(change.clone()) {
+        tab.inspector.pending_format = Some(change);
+        return Err(format!("Text format change failed: {error}"));
+    }
+    session.preview(&tab.actor);
+    Ok(true)
+}
+
 pub struct ArcPdfApp {
     actions: ActionRegistry,
     target_format: egui_wgpu::wgpu::TextureFormat,
     tabs: Vec<DocumentTab>,
     active_tab: Option<usize>,
+    last_active_tab: Option<usize>,
     library: LibraryState,
     sidebar_glass: NativeSidebarGlass,
     inspector_glass: NativeSidebarGlass,
@@ -372,6 +575,7 @@ impl ArcPdfApp {
             target_format,
             tabs: Vec::new(),
             active_tab: None,
+            last_active_tab: None,
             library: LibraryState::default(),
             sidebar_glass: NativeSidebarGlass::default(),
             inspector_glass: NativeSidebarGlass::right(),
@@ -434,26 +638,66 @@ impl ArcPdfApp {
     }
 
     fn request_close(&mut self, window: bool, quit: bool, tabs: Vec<usize>, ctx: &egui::Context) {
+        for &index in &tabs {
+            if let Some(tab) = self.tabs.get_mut(index) {
+                let _ = drain_tab_pending_edits(tab, Duration::from_secs(2));
+            }
+        }
         let dirty: Vec<usize> = tabs
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|&index| {
                 self.tabs.get(index).is_some_and(|tab| {
-                    futures::executor::block_on(tab.actor.is_dirty())
+                    let actor_dirty = futures::executor::block_on(tab.actor.is_dirty())
                         .unwrap_or(Ok(tab.dirty))
-                        .unwrap_or(tab.dirty)
+                        .unwrap_or(tab.dirty);
+                    let edit_pending = tab.reader.as_ref().is_some_and(|reader| {
+                        !reader.pending_edits.is_idle() || reader.pending_edits.has_failures()
+                    });
+                    actor_dirty
+                        || tab.dirty
+                        || edit_pending
+                        || tab.pending_save.is_some()
+                        || tab.pending_save_deferred.is_some()
+                        || tab.pending_history.is_some()
+                        || tab.pending_history_request.is_some()
+                        || tab.inspector.pending_format.is_some()
+                        || tab
+                            .text_session
+                            .as_ref()
+                            .is_some_and(|session| session.has_local_changes())
+                        || tab
+                            .retired_text_sessions
+                            .iter()
+                            .any(|session| session.has_local_changes())
                 })
             })
             .collect();
         if dirty.is_empty() {
-            self.finish_close(window, &[], quit, ctx);
+            if let Err(error) = self.finish_close(window, &tabs, quit, ctx) {
+                self.status = error;
+            }
         } else {
-            self.close_prompt = Some(ClosePrompt { tabs: dirty, window, quit });
+            self.close_prompt = Some(ClosePrompt {
+                tabs: dirty,
+                window,
+                quit,
+            });
         }
     }
 
-    fn finish_close(&mut self, window: bool, tabs: &[usize], quit: bool, ctx: &egui::Context) {
+    fn finish_close(
+        &mut self,
+        window: bool,
+        tabs: &[usize],
+        quit: bool,
+        ctx: &egui::Context,
+    ) -> Result<(), String> {
         if window {
             self.persist_reading_position();
+            for &index in tabs.iter().rev() {
+                self.close_tab(index)?;
+            }
             self.allow_close = true;
             if quit {
                 crate::request_quit();
@@ -461,21 +705,42 @@ impl ArcPdfApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         } else {
             for &index in tabs.iter().rev() {
-                self.close_tab(index);
+                self.close_tab(index)?;
             }
         }
+        Ok(())
     }
 
-    fn close_tab(&mut self, index: usize) {
+    fn close_tab(&mut self, index: usize) -> Result<(), String> {
         if index >= self.tabs.len() {
-            return;
+            return Ok(());
         }
         if self.active_tab == Some(index) {
             self.persist_reading_position();
         }
         let actor = self.tabs[index].actor.clone();
-        if let Some(session) = self.tabs[index].text_session.as_mut() {
-            session.end(&actor);
+        if let Some(reader) = self.tabs[index].reader.as_mut() {
+            reader.cancel_gesture();
+            let completions = reader
+                .pending_edits
+                .wait_idle_blocking(&actor, Duration::from_secs(5))
+                .map_err(|error| format!("Close failed: {error}"))?;
+            reader.apply_completed_edits(&actor, completions);
+            if let Some(summary) = reader.pending_edits.failure_summary() {
+                return Err(format!("Close blocked by unapplied edits: {summary}"));
+            }
+        }
+        if let Some(mut session) = self.tabs[index].text_session.take() {
+            if let Err(error) = session.commit_and_end_blocking(&actor) {
+                self.tabs[index].text_session = Some(session);
+                return Err(error);
+            }
+        }
+        while let Some(mut session) = self.tabs[index].retired_text_sessions.pop() {
+            if let Err(error) = session.commit_and_end_blocking(&actor) {
+                self.tabs[index].retired_text_sessions.push(session);
+                return Err(error);
+            }
         }
         self.tabs.remove(index);
         self.active_tab = match self.tabs.len() {
@@ -487,12 +752,44 @@ impl ArcPdfApp {
             self.view = View::Library;
             self.status = "Library".to_owned();
         }
+        Ok(())
     }
 
-    fn close_active_tab(&mut self) {
+    fn close_active_tab(&mut self, ctx: &egui::Context) {
         if let Some(index) = self.active_tab {
-            self.close_tab(index);
+            self.request_close(false, false, vec![index], ctx);
         }
+    }
+
+    fn discard_tab_text_changes(&mut self, index: usize) {
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        tab.inspector.pending_format = None;
+        let actor = tab.actor.clone();
+        if let Some(reader) = tab.reader.as_mut() {
+            reader.cancel_gesture();
+            reader.pending_edits.discard_all();
+            reader.pending_edit_applied.clear();
+            reader.pending_edit_messages.clear();
+            reader.pending_page_edit_completions.clear();
+        }
+        tab.pending_history_request = None;
+        tab.pending_save_marker = None;
+        tab.pending_save_edit_after = false;
+        tab.pending_save_deferred = None;
+        if let Some(mut session) = tab.text_session.take() {
+            if !session.cancel(&actor) {
+                tab.retired_text_sessions.push(session);
+            }
+        }
+        let mut remaining = Vec::new();
+        for mut session in tab.retired_text_sessions.drain(..) {
+            if !session.cancel(&actor) {
+                remaining.push(session);
+            }
+        }
+        tab.retired_text_sessions = remaining;
     }
 
     fn select_next_tab(&mut self) {
@@ -548,38 +845,110 @@ impl ArcPdfApp {
             if let Some((mut receiver, point)) = tab.pending_extract.take() {
                 match receiver.try_recv() {
                     Ok(Some(Ok(model))) => {
-                        let object_index = model
-                            .characters
-                            .iter()
-                            .find(|character| {
-                                character.rect.origin.x <= point.x
-                                    && point.x <= character.rect.origin.x + character.rect.size.width
-                                    && character.rect.origin.y <= point.y
-                                    && point.y <= character.rect.origin.y + character.rect.size.height
-                            })
-                            .map(|character| character.object_index)
-                            .unwrap_or(0);
-                        let mut session = crate::edit_session::TextEditSession::new(
-                            model,
-                            object_index,
-                        );
-                        session.begin(&tab.actor);
-                        tab.text_session = Some(session);
-                        status = Some("Text session started".to_owned());
+                        if tab.work_mode != WorkMode::Edit {
+                            status = Some("Text edit cancelled".to_owned());
+                        } else {
+                            let object_index = model
+                                .characters
+                                .iter()
+                                .find(|character| {
+                                    character.rect.origin.x <= point.x
+                                        && point.x
+                                            <= character.rect.origin.x + character.rect.size.width
+                                        && character.rect.origin.y <= point.y
+                                        && point.y
+                                            <= character.rect.origin.y + character.rect.size.height
+                                })
+                                .map(|character| character.object_index)
+                                .unwrap_or(0);
+                            if let Some(mut previous) = tab.text_session.take() {
+                                let _ = previous.commit_and_end_blocking(&tab.actor);
+                                if !previous.is_closed() {
+                                    tab.retired_text_sessions.push(previous);
+                                }
+                            }
+                            let mut session =
+                                crate::edit_session::TextEditSession::new(model, object_index);
+                            session.begin(&tab.actor);
+                            tab.text_session = Some(session);
+                            status = Some("Text session started".to_owned());
+                        }
                     }
                     Ok(Some(Err(error))) => status = Some(format!("Extract text failed: {error}")),
                     Ok(None) => tab.pending_extract = Some((receiver, point)),
                     Err(_) => {}
                 }
             }
+            let mut edit_applied = Vec::new();
+            let mut edit_messages = Vec::new();
+            let mut page_completions = Vec::new();
+            if let Some(reader) = tab.reader.as_mut() {
+                let actor = tab.actor.clone();
+                reader.poll_pending_edits(&actor);
+                edit_applied = std::mem::take(&mut reader.pending_edit_applied);
+                edit_messages = std::mem::take(&mut reader.pending_edit_messages);
+                page_completions = std::mem::take(&mut reader.pending_page_edit_completions);
+            }
+            if !edit_applied.is_empty() {
+                tab.dirty = true;
+                if let Some(marker) = tab.pending_save_marker {
+                    if edit_applied.iter().any(|edit_id| *edit_id >= marker) {
+                        tab.pending_save_edit_after = true;
+                    }
+                }
+            }
+            if let Some(message) = edit_messages.last() {
+                status = Some(message.clone());
+            }
+            if let Some(message) = advance_pending_history(tab) {
+                status = Some(message);
+            }
+            if let Some(save) = tab.pending_save_deferred.take() {
+                if tab.pending_history_request.is_some() {
+                    tab.pending_save_deferred = Some(save);
+                } else {
+                    let actor = tab.actor.clone();
+                    if let Some(reader) = tab.reader.as_mut() {
+                        reader.pending_edits.hold_flush_before(save.boundary);
+                        reader.pending_edits.flush(&actor);
+                        reader.pending_edits.release_flush_barrier();
+                    }
+                    tab.pending_save_marker = Some(save.boundary);
+                    tab.pending_save_edit_after = false;
+                    tab.pending_save = Some(actor.save(&save.path, Vec::new()));
+                    tab.pending_save_path = Some(save.path);
+                }
+            }
+            if tab
+                .reader
+                .as_ref()
+                .is_some_and(|reader| !reader.pending_edits.is_idle())
+                || tab.pending_history_request.is_some()
+                || tab.pending_history.is_some()
+                || tab.pending_save.is_some()
+                || tab.pending_save_deferred.is_some()
+            {
+                pending = true;
+            }
             if let Some(mut rx) = tab.pending_history.take() {
                 match rx.try_recv() {
                     Ok(Some(Ok(history))) => {
                         if let Some(reader) = tab.reader.as_mut() {
-                            reader.apply_edit_generation(history.generation);
-                            reader.refresh_annotations(&tab.actor);
+                            if let Some(impact) = history.impact.as_ref() {
+                                reader.apply_edit_generation(history.generation);
+                                if impact.affects_annotations() || impact.affects_structure() {
+                                    if impact.affects_structure() {
+                                        reader.refresh_annotations(&tab.actor);
+                                    } else {
+                                        reader.apply_impact_refresh(&tab.actor, impact);
+                                    }
+                                    reader.annotations_changed = true;
+                                }
+                            }
                         }
-                        tab.dirty = true;
+                        if history.applied {
+                            tab.dirty = true;
+                        }
                         status = Some(if history.applied {
                             "Undo/Redo applied".to_owned()
                         } else {
@@ -599,20 +968,45 @@ impl ArcPdfApp {
                             reader.apply_edit_generation(report.outcome.generation);
                             reader.refresh_annotations(&tab.actor);
                         }
-                        tab.dirty = false;
-                        status = Some("Saved document".to_owned());
+                        if let Some(path) = tab.pending_save_path.take() {
+                            set_tab_path(tab, path);
+                        }
+                        let edits_still_pending = tab
+                            .reader
+                            .as_ref()
+                            .is_some_and(|reader| !reader.pending_edits.is_idle());
+                        let edited_after = tab.pending_save_edit_after || edits_still_pending;
+                        tab.dirty = edited_after;
+                        tab.pending_save_marker = None;
+                        tab.pending_save_edit_after = false;
+                        let failures = tab_edit_failure_summary(tab);
+                        status = Some(match (failures, edited_after) {
+                            (Some(summary), true) => {
+                                format!("Saved document; {summary}; newer edits pending")
+                            }
+                            (Some(summary), false) => format!("Saved document; {summary}"),
+                            (None, true) => "Saved document; newer edits pending".to_owned(),
+                            (None, false) => "Saved document".to_owned(),
+                        });
                         ctx.request_repaint();
                     }
-                    Ok(Some(Err(error))) => status = Some(format!("Save failed: {error}")),
+                    Ok(Some(Err(error))) => {
+                        tab.pending_save_path = None;
+                        tab.pending_save_marker = None;
+                        tab.pending_save_edit_after = false;
+                        status = Some(format!("Save failed: {error}"));
+                    }
                     Ok(None) => tab.pending_save = Some(rx),
-                    Err(_) => {}
+                    Err(_) => {
+                        tab.pending_save_path = None;
+                        tab.pending_save_marker = None;
+                        tab.pending_save_edit_after = false;
+                    }
                 }
             }
-            if let Some(change) = tab.inspector.pending_format.take() {
-                if let Some(session) = tab.text_session.as_mut() {
-                    if session.apply(change) {
-                        session.preview(&tab.actor);
-                    }
+            if tab.inspector.pending_format.is_some() {
+                if let Err(error) = apply_pending_text_format(tab) {
+                    status = Some(error);
                 }
             }
             if let Some(action) = tab.inspector.pending_object_action.take() {
@@ -623,21 +1017,62 @@ impl ArcPdfApp {
                     reader.objects.pending_action = Some(action);
                 }
             }
+            let mut saved_path = None;
+            let mut session_generation = None;
             if let Some(session) = tab.text_session.as_mut() {
-                if let Some(message) = session.poll(ctx) {
+                if let Some(message) = session.poll(ctx, &tab.actor) {
                     status = Some(message);
                 }
-                if let Some(generation) = session.last_generation {
-                    if let Some(reader) = tab.reader.as_mut() {
-                        reader.apply_edit_generation(generation);
-                    }
-                    session.last_generation = None;
+                saved_path = session.take_saved_path();
+                session_generation = session.last_generation.take();
+            }
+            if let Some(path) = saved_path {
+                set_tab_path(tab, path);
+                if let Some(reader) = tab.reader.as_mut() {
+                    reader.refresh_annotations(&tab.actor);
                 }
             }
-            if let Some(message) =
-                tab.pages
-                    .poll_tasks(ctx, &tab.actor, &mut tab.reader, &mut tab.nav)
+            if let Some(generation) = session_generation {
+                if let Some(reader) = tab.reader.as_mut() {
+                    reader.apply_edit_generation(generation);
+                }
+            }
+            if tab
+                .text_session
+                .as_ref()
+                .is_some_and(|session| session.is_closed())
             {
+                tab.text_session = None;
+            }
+            let mut retired_generations = Vec::new();
+            for session in &mut tab.retired_text_sessions {
+                if let Some(message) = session.poll(ctx, &tab.actor) {
+                    let commit_failed = message.starts_with("Text commit failed");
+                    if message.contains("failed") {
+                        status = Some(message);
+                    }
+                    if commit_failed {
+                        let _ = session.cancel(&tab.actor);
+                    }
+                }
+                if let Some(generation) = session.last_generation.take() {
+                    retired_generations.push(generation);
+                }
+            }
+            for generation in retired_generations {
+                if let Some(reader) = tab.reader.as_mut() {
+                    reader.apply_edit_generation(generation);
+                }
+            }
+            tab.retired_text_sessions
+                .retain(|session| !session.is_closed());
+            if let Some(message) = tab.pages.poll_tasks(
+                ctx,
+                &tab.actor,
+                &mut tab.reader,
+                &mut tab.nav,
+                &page_completions,
+            ) {
                 status = Some(message);
             }
             if let Some(reader) = tab.reader.as_ref() {
@@ -724,10 +1159,115 @@ impl ArcPdfApp {
         }
     }
 
+    fn request_save_to(&mut self, index: usize, path: PathBuf) -> Result<(), String> {
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return Err("No active tab".to_owned());
+        };
+        apply_pending_text_format(tab)?;
+        let actor = tab.actor.clone();
+        let session_usable = tab.work_mode == WorkMode::Edit
+            && tab
+                .text_session
+                .as_ref()
+                .is_some_and(|session| !session.is_closed());
+        if tab.work_mode == WorkMode::Edit
+            && tab
+                .text_session
+                .as_ref()
+                .is_some_and(|session| session.is_closed())
+        {
+            tab.text_session = None;
+        }
+        if !session_usable && tab.pending_history_request.is_some() {
+            let boundary = tab
+                .reader
+                .as_ref()
+                .map(|reader| reader.pending_edits.next_edit_id())
+                .unwrap_or(0);
+            if let Some(reader) = tab.reader.as_mut() {
+                reader.cancel_gesture();
+                reader.pending_edits.hold_flush_before(boundary);
+                tab.pending_save_marker = Some(boundary);
+                tab.pending_save_edit_after = false;
+            }
+            tab.pending_save_deferred = Some(DeferredSave { path, boundary });
+            return Ok(());
+        }
+        if let Some(reader) = tab.reader.as_mut() {
+            reader.cancel_gesture();
+            reader.pending_edits.flush(&actor);
+            tab.pending_save_marker = Some(reader.pending_edits.next_edit_id());
+            tab.pending_save_edit_after = false;
+        }
+        if session_usable {
+            let session = tab.text_session.as_mut().expect("checked above");
+            if !session.save(&actor, &path) {
+                return Err("Text session could not start save".to_owned());
+            }
+            tab.pending_save_marker = None;
+        } else {
+            tab.pending_save = Some(actor.save(&path, Vec::new()));
+            tab.pending_save_path = Some(path);
+        }
+        Ok(())
+    }
+
+    fn save_as_to(&mut self, path: PathBuf) {
+        if let Some(index) = self.active_tab {
+            match self.request_save_to(index, path) {
+                Ok(()) => self.status = "Saving…".to_owned(),
+                Err(error) => self.status = error,
+            }
+        }
+    }
+
+    fn save_tab_blocking(&mut self, index: usize) -> Result<Option<String>, String> {
+        let tab = self
+            .tabs
+            .get_mut(index)
+            .ok_or_else(|| "Tab closed".to_owned())?;
+        apply_pending_text_format(tab)?;
+        let path = tab.path.clone();
+        let actor = tab.actor.clone();
+        drain_tab_pending_edits(tab, Duration::from_secs(5))?;
+        tab.pending_save_deferred = None;
+        let failure_warning = tab_edit_failure_summary(tab)
+            .map(|summary| format!("Saved document; {summary}"));
+        if tab.work_mode == WorkMode::Edit
+            && tab
+                .text_session
+                .as_ref()
+                .is_some_and(|session| !session.is_closed())
+        {
+            if let Some(session) = tab.text_session.as_mut() {
+                let generation = session.save_blocking(&actor, &path)?;
+                if let Some(reader) = tab.reader.as_mut() {
+                    reader.apply_edit_generation(generation);
+                    reader.refresh_annotations(&actor);
+                }
+                tab.dirty = false;
+                return Ok(failure_warning);
+            }
+        }
+        let rx = actor.save(&path, Vec::new());
+        match futures::executor::block_on(rx) {
+            Ok(Ok(report)) => {
+                if let Some(reader) = tab.reader.as_mut() {
+                    reader.apply_edit_generation(report.outcome.generation);
+                    reader.refresh_annotations(&actor);
+                }
+                tab.dirty = false;
+                Ok(failure_warning)
+            }
+            Ok(Err(error)) => Err(format!("Save failed: {error}")),
+            Err(_) => Err("Save failed".to_owned()),
+        }
+    }
+
     fn perform_action(&mut self, action: Action, ctx: &egui::Context) {
         match action {
             Action::Open => self.open_file_dialog(),
-            Action::CloseTab => self.close_active_tab(),
+            Action::CloseTab => self.close_active_tab(ctx),
             Action::NextTab => self.select_next_tab(),
             Action::PreviousTab => self.select_previous_tab(),
             Action::Library => {
@@ -740,9 +1280,27 @@ impl ArcPdfApp {
             Action::CancelTool => {
                 if let Some(index) = self.active_tab {
                     let tab = &mut self.tabs[index];
+                    let cancelled_gesture = tab
+                        .reader
+                        .as_mut()
+                        .is_some_and(|reader| reader.cancel_gesture());
                     if tab.work_mode == WorkMode::Pages {
                         tab.pages.request_dismiss();
                         tab.work_mode = WorkMode::Read;
+                    } else if !cancelled_gesture && tab.work_mode == WorkMode::Edit {
+                        let had_session = tab.text_session.is_some();
+                        let had_inspector = tab.inspector.is_open();
+                        tab.inspector.pending_format = None;
+                        if let Some(mut session) = tab.text_session.take() {
+                            session.cancel(&tab.actor);
+                            if !session.is_closed() {
+                                tab.retired_text_sessions.push(session);
+                            }
+                        }
+                        tab.inspector.close();
+                        if had_session || had_inspector {
+                            tab.work_mode = WorkMode::Read;
+                        }
                     }
                 }
             }
@@ -759,28 +1317,43 @@ impl ArcPdfApp {
                 };
             }
             Action::Save => {
-                let path = self
-                    .active_tab
-                    .and_then(|index| self.tabs.get(index))
-                    .map(|tab| tab.path.clone());
-                if let (Some(index), Some(path)) = (self.active_tab, path) {
-                    let actor = self.tabs[index].actor.clone();
-                    if let Some(session) = self.tabs[index].text_session.as_mut() {
-                        session.save(&actor, &path);
-                        self.status = "Saving…".to_owned();
-                    } else {
-                        self.tabs[index].pending_save = Some(actor.save(&path, Vec::new()));
-                        self.status = "Saving…".to_owned();
+                if let Some(index) = self.active_tab {
+                    let path = self.tabs[index].path.clone();
+                    match self.request_save_to(index, path) {
+                        Ok(()) => self.status = "Saving…".to_owned(),
+                        Err(error) => self.status = error,
                     }
                 }
             }
             Action::Undo => {
                 if let Some(index) = self.active_tab {
                     let actor = self.tabs[index].actor.clone();
-                    if let Some(session) = self.tabs[index].text_session.as_mut() {
-                        session.undo(&actor);
+                    let session = if self.tabs[index].work_mode == WorkMode::Edit {
+                        self.tabs[index].text_session.as_mut()
                     } else {
-                        self.tabs[index].pending_history = Some(actor.undo());
+                        None
+                    };
+                    if let Some(session) = session {
+                        session.undo(&actor);
+                    } else if self.tabs[index].pending_history_request.is_none() {
+                        let (failure_baseline, edit_boundary) = self.tabs[index]
+                            .reader
+                            .as_ref()
+                            .map(|reader| {
+                                (
+                                    reader.pending_edits.failures().len(),
+                                    reader.pending_edits.next_edit_id(),
+                                )
+                            })
+                            .unwrap_or((0, 0));
+                        if let Some(reader) = self.tabs[index].reader.as_mut() {
+                            reader.pending_edits.hold_flush_before(edit_boundary);
+                            reader.pending_edits.flush(&actor);
+                        }
+                        self.tabs[index].pending_history_request = Some(HistoryRequest::Undo {
+                            failure_baseline,
+                            edit_boundary,
+                        });
                     }
                     self.status = "Undo…".to_owned();
                 }
@@ -788,10 +1361,32 @@ impl ArcPdfApp {
             Action::Redo => {
                 if let Some(index) = self.active_tab {
                     let actor = self.tabs[index].actor.clone();
-                    if let Some(session) = self.tabs[index].text_session.as_mut() {
-                        session.redo(&actor);
+                    let session = if self.tabs[index].work_mode == WorkMode::Edit {
+                        self.tabs[index].text_session.as_mut()
                     } else {
-                        self.tabs[index].pending_history = Some(actor.redo());
+                        None
+                    };
+                    if let Some(session) = session {
+                        session.redo(&actor);
+                    } else if self.tabs[index].pending_history_request.is_none() {
+                        let (failure_baseline, edit_boundary) = self.tabs[index]
+                            .reader
+                            .as_ref()
+                            .map(|reader| {
+                                (
+                                    reader.pending_edits.failures().len(),
+                                    reader.pending_edits.next_edit_id(),
+                                )
+                            })
+                            .unwrap_or((0, 0));
+                        if let Some(reader) = self.tabs[index].reader.as_mut() {
+                            reader.pending_edits.hold_flush_before(edit_boundary);
+                            reader.pending_edits.flush(&actor);
+                        }
+                        self.tabs[index].pending_history_request = Some(HistoryRequest::Redo {
+                            failure_baseline,
+                            edit_boundary,
+                        });
                     }
                     self.status = "Redo…".to_owned();
                 }
@@ -974,7 +1569,7 @@ impl ArcPdfApp {
                 self.request_close(true, true, indices, ctx);
             }
             MenuAction::NewTab | MenuAction::Open => self.open_file_dialog(),
-            MenuAction::CloseTab => self.close_active_tab(),
+            MenuAction::CloseTab => self.close_active_tab(ctx),
             MenuAction::OpenRecent(index) => {
                 let recents = arc_pdf_library::load();
                 if let Some(entry) = recents.get(index) {
@@ -994,10 +1589,7 @@ impl ArcPdfApp {
                     .add_filter("PDF", &["pdf"])
                     .save_file()
                 {
-                    if let Some(index) = self.active_tab {
-                        self.tabs[index].pending_save = Some(self.tabs[index].actor.save(&path, Vec::new()));
-                        self.status = "Saving…".to_owned();
-                    }
+                    self.save_as_to(path);
                 }
             }
             MenuAction::Print => {
@@ -1345,38 +1937,47 @@ impl ArcPdfApp {
                     ui.horizontal(|ui| {
                         if ui.button("Save").clicked() {
                             let mut ok = true;
+                            let mut warnings = Vec::new();
                             for &index in &prompt.tabs {
-                                if let Some(tab) = self.tabs.get(index) {
-                                    let path = tab.path.clone();
-                                    let rx = tab.actor.save(&path, Vec::new());
-                                    match futures::executor::block_on(rx) {
-                                        Ok(Ok(report)) => {
-                                            let actor = self.tabs[index].actor.clone();
-                                            if let Some(reader) = self.tabs[index].reader.as_mut() {
-                                                reader.apply_edit_generation(report.outcome.generation);
-                                                reader.refresh_annotations(&actor);
-                                            }
-                                            self.tabs[index].dirty = false;
+                                match self.save_tab_blocking(index) {
+                                    Ok(warning) => {
+                                        if let Some(warning) = warning {
+                                            warnings.push(warning);
                                         }
-                                        Ok(Err(error)) => {
-                                            self.status = format!("Save failed: {error}");
-                                            ok = false;
-                                        }
-                                        Err(_) => {
-                                            self.status = "Save failed".to_owned();
-                                            ok = false;
-                                        }
+                                    }
+                                    Err(error) => {
+                                        self.status = error;
+                                        ok = false;
                                     }
                                 }
                             }
                             if ok {
+                                if let Some(tab) = warnings.first() {
+                                    self.status = tab.clone();
+                                }
+                                for &index in &prompt.tabs {
+                                    if let Some(tab) = self.tabs.get_mut(index) {
+                                        acknowledge_tab_edit_failures(tab);
+                                    }
+                                }
                                 self.close_prompt = None;
-                                self.finish_close(prompt.window, &prompt.tabs, prompt.quit, ctx);
+                                if let Err(error) =
+                                    self.finish_close(prompt.window, &prompt.tabs, prompt.quit, ctx)
+                                {
+                                    self.status = error;
+                                }
                             }
                         }
                         if ui.button("Don't Save").clicked() {
                             self.close_prompt = None;
-                            self.finish_close(prompt.window, &prompt.tabs, prompt.quit, ctx);
+                            for &index in &prompt.tabs {
+                                self.discard_tab_text_changes(index);
+                            }
+                            if let Err(error) =
+                                self.finish_close(prompt.window, &prompt.tabs, prompt.quit, ctx)
+                            {
+                                self.status = error;
+                            }
                         }
                         if ui.button("Cancel").clicked() {
                             self.close_prompt = None;
@@ -1647,26 +2248,39 @@ impl ArcPdfApp {
             }
             PdfToolbarAction::SetWorkMode(requested) => {
                 if let Some(index) = self.active_tab {
+                    let mut format_error = None;
                     if let Some(tab) = self.tabs.get_mut(index) {
                         let mode = if tab.work_mode == requested {
                             WorkMode::Read
                         } else {
                             requested
                         };
-                        tab.work_mode = mode;
-                        self.tools_popover = mode == WorkMode::Tools;
-                        if mode == WorkMode::Pages {
-                            tab.pages.request_show();
-                        } else {
-                            tab.pages.request_dismiss();
-                        }
-                        if mode != WorkMode::Edit {
-                            if let Some(session) = tab.text_session.take() {
-                                let mut session = session;
-                                session.end(&tab.actor);
+                        if tab.work_mode == WorkMode::Edit && mode != WorkMode::Edit {
+                            if let Err(error) = apply_pending_text_format(tab) {
+                                format_error = Some(error);
                             }
-                            tab.inspector.close();
                         }
+                        if format_error.is_none() {
+                            tab.work_mode = mode;
+                            self.tools_popover = mode == WorkMode::Tools;
+                            if mode == WorkMode::Pages {
+                                tab.pages.request_show();
+                            } else {
+                                tab.pages.request_dismiss();
+                            }
+                            if mode != WorkMode::Edit {
+                                tab.inspector.pending_format = None;
+                                if let Some(mut session) = tab.text_session.take() {
+                                    if !session.commit_and_end(&tab.actor) {
+                                        tab.retired_text_sessions.push(session);
+                                    }
+                                }
+                                tab.inspector.close();
+                            }
+                        }
+                    }
+                    if let Some(error) = format_error {
+                        self.status = error;
                     }
                 }
             }
@@ -1751,34 +2365,44 @@ impl ArcPdfApp {
                             .as_ref()
                             .and_then(|reader| reader.page_size(tab.pages.action_anchor(page_count)))
                             .unwrap_or(arc_pdf_model::Size::new(595.0, 842.0));
-                        let actor = tab.actor.clone();
-                        tab.pages.insert_page(&actor, page_count, size);
+                        if let Some(reader) = tab.reader.as_mut() {
+                            tab.pages
+                                .insert_page(&mut reader.pending_edits, page_count, size);
+                        }
                     }
                     PagesTool::Append => {
-                        let actor = tab.actor.clone();
-                        if let Some(message) = tab.pages.append_file(&actor, page_count) {
-                            self.status = message;
+                        if let Some(reader) = tab.reader.as_mut() {
+                            if let Some(message) =
+                                tab.pages.append_file(&mut reader.pending_edits, page_count)
+                            {
+                                self.status = message;
+                            }
                         }
                     }
                     PagesTool::Rotate => {
-                        let actor = tab.actor.clone();
-                        tab.pages.rotate_selected(&actor);
+                        if let Some(reader) = tab.reader.as_mut() {
+                            tab.pages.rotate_selected(&mut reader.pending_edits);
+                        }
                     }
                     PagesTool::Copy => {
                         let actor = tab.actor.clone();
                         tab.pages.copy_selected(&actor);
                     }
                     PagesTool::Paste => {
-                        let actor = tab.actor.clone();
-                        tab.pages.paste_after_anchor(&actor, page_count);
+                        if let Some(reader) = tab.reader.as_mut() {
+                            tab.pages
+                                .paste_after_anchor(&mut reader.pending_edits, page_count);
+                        }
                     }
                     PagesTool::Extract => {
                         let actor = tab.actor.clone();
                         tab.pages.extract_selected(&actor);
                     }
                     PagesTool::Delete => {
-                        let actor = tab.actor.clone();
-                        tab.pages.delete_selected(&actor, page_count);
+                        if let Some(reader) = tab.reader.as_mut() {
+                            tab.pages
+                                .delete_selected(&mut reader.pending_edits, page_count);
+                        }
                     }
                     PagesTool::Exit => {}
                 }
@@ -1990,6 +2614,16 @@ impl App for ArcPdfApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         window_chrome::sync_traffic_lights(frame, ui.ctx());
+        if self.active_tab != self.last_active_tab {
+            self.last_active_tab = self.active_tab;
+            if let Some(reader) = self
+                .active_tab
+                .and_then(|index| self.tabs.get_mut(index))
+                .and_then(|tab| tab.reader.as_mut())
+            {
+                reader.on_document_switched();
+            }
+        }
         if self.view == View::Library || self.tabs.is_empty() {
             let sidebar_width = self.split.animated_width(ui.ctx());
             self.sidebar_glass
@@ -2261,8 +2895,10 @@ impl App for ArcPdfApp {
                     tab.work_mode = WorkMode::Read;
                 }
                 if let Some((from, to)) = output.drag_commit {
-                    let actor = tab.actor.clone();
-                    tab.pages.commit_move(&actor, from, to);
+                    if let Some(reader) = tab.reader.as_mut() {
+                        tab.pages
+                            .commit_move(&mut reader.pending_edits, from, to);
+                    }
                 }
                 if !tab.pages.is_active() && tab.work_mode == WorkMode::Pages {
                     tab.work_mode = WorkMode::Read;
@@ -2319,6 +2955,7 @@ impl App for ArcPdfApp {
             {
                 self.tabs[index].nav.set_annotation_selected(Some((page, annot_index)));
                 if let Some(reader) = self.tabs[index].reader.as_mut() {
+                    reader.begin_edit_preview();
                     reader
                         .overlays
                         .open_annotation(page, annot_index, style, contents, color);
@@ -2526,6 +3163,1064 @@ mod tests {
     fn pinch_zoom_drops_all_wheel_events() {
         let events = frame(vec![Event::Zoom(1.1), wheel(Modifiers::NONE)]);
         assert_eq!(events, vec![Event::Zoom(1.1)]);
+    }
+
+    fn test_app_with_fixture() -> (ArcPdfApp, PdfiumActor, PathBuf) {
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/smoke.pdf");
+        let (app, actor) = test_app_with_path(&fixture);
+        (app, actor, fixture)
+    }
+
+    fn test_app_with_path(path: &Path) -> (ArcPdfApp, PdfiumActor) {
+        let actor = PdfiumActor::spawn_thread();
+        let info = futures::executor::block_on(actor.open(path))
+            .expect("actor open")
+            .expect("document info");
+        let mut tab = DocumentTab::new(actor.clone(), path.to_path_buf());
+        tab.load = TabLoadState::Ready;
+        tab.reader = Some(ReaderState::new(
+            info,
+            &actor,
+            crate::paint::TextureFormat::Rgba8Unorm,
+        ));
+        let app = ArcPdfApp {
+            actions: ActionRegistry::new(),
+            target_format: crate::paint::TextureFormat::Rgba8Unorm,
+            tabs: vec![tab],
+            active_tab: Some(0),
+            last_active_tab: None,
+            library: LibraryState::default(),
+            sidebar_glass: NativeSidebarGlass::default(),
+            inspector_glass: NativeSidebarGlass::right(),
+            show_settings: false,
+            show_about: false,
+            show_batch: false,
+            batch: crate::batch_window::BatchState::default(),
+            theme_preference: egui::ThemePreference::System,
+            watermark: crate::watermark::WatermarkState::default(),
+            signatures: crate::signature::SignatureLibrary::default(),
+            settings_section: SettingsSection::General,
+            tools_popover: false,
+            status: String::new(),
+            allow_close: false,
+            pending_close_tab: None,
+            close_prompt: None,
+            view: View::Document,
+            split: SplitState::default(),
+        };
+        (app, actor)
+    }
+
+    fn temp_pdf() -> PathBuf {
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/smoke.pdf");
+        let unique = format!(
+            "arc-pdf-app-session-{}-{}.pdf",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        );
+        let destination = std::env::temp_dir().join(unique);
+        std::fs::copy(&fixture, &destination).expect("copy fixture");
+        destination
+    }
+
+    fn wait_status(
+        app: &mut ArcPdfApp,
+        ctx: &egui::Context,
+        predicate: impl Fn(&str) -> bool,
+    ) -> String {
+        for _ in 0..2000 {
+            app.poll_tabs(ctx);
+            if predicate(&app.status) {
+                return app.status.clone();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("expected status did not arrive; status={}", app.status);
+    }
+
+    fn start_text_session(app: &mut ArcPdfApp, ctx: &egui::Context) {
+        let actor = app.tabs[0].actor.clone();
+        let model = futures::executor::block_on(actor.extract_text(arc_pdf_model::PageId(0)))
+            .expect("extract reply")
+            .expect("text model");
+        let mut session = crate::edit_session::TextEditSession::new(model, 0);
+        session.begin(&actor);
+        app.tabs[0].text_session = Some(session);
+        for _ in 0..2000 {
+            let started = app.tabs[0].text_session.as_mut().is_some_and(|session| {
+                session
+                    .poll(ctx, &actor)
+                    .is_some_and(|message| message == "Text session started")
+            });
+            if started {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("text session did not start");
+    }
+
+    #[test]
+    fn escape_key_is_bound_to_cancel_tool() {
+        let ctx = egui::Context::default();
+        let actions = ActionRegistry::new();
+        let input = egui::RawInput {
+            events: vec![Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |_| {
+            let consumed = actions.consume(&ctx);
+            assert_eq!(consumed.len(), 1);
+            assert!(matches!(consumed[0], Action::CancelTool));
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn cancel_tool_cancels_canvas_gesture_before_text_session() {
+        let (mut app, actor, fixture) = test_app_with_fixture();
+        let ctx = egui::Context::default();
+        app.tabs[0].work_mode = WorkMode::Edit;
+        app.tabs[0]
+            .inspector
+            .open(crate::inspector::InspectorPanel::Text);
+        start_text_session(&mut app, &ctx);
+        app.tabs[0].inspector.pending_format =
+            Some(crate::edit_session::TextFormatChange::FontSize(24.0));
+        app.tabs[0]
+            .reader
+            .as_mut()
+            .expect("reader")
+            .overlays
+            .open_context(Pos2::new(10.0, 10.0), "text".into(), fixture);
+
+        app.perform_action(Action::CancelTool, &ctx);
+        {
+            let tab = &app.tabs[0];
+            assert!(!tab
+                .reader
+                .as_ref()
+                .expect("reader")
+                .overlays
+                .covers(Pos2::new(20.0, 20.0)));
+            assert!(
+                tab.text_session.is_some(),
+                "gesture cancel leaves the session"
+            );
+            assert_eq!(tab.work_mode, WorkMode::Edit);
+            assert!(tab.inspector.pending_format.is_some());
+        }
+
+        app.perform_action(Action::CancelTool, &ctx);
+        {
+            let tab = &app.tabs[0];
+            assert!(tab.text_session.is_none());
+            assert!(!tab.inspector.is_open());
+            assert_eq!(tab.work_mode, WorkMode::Read);
+            assert!(tab.inspector.pending_format.is_none());
+        }
+        let snapshot = futures::executor::block_on(actor.edit_snapshot())
+            .expect("snapshot reply")
+            .expect("snapshot");
+        assert!(!snapshot.can_undo, "cancelled text session must not write");
+        assert_eq!(snapshot.content_generation.0, 0);
+        assert!(!futures::executor::block_on(actor.is_dirty())
+            .expect("dirty reply")
+            .expect("dirty"));
+    }
+
+    #[test]
+    fn switching_work_mode_commits_pending_text_format_change() {
+        let (mut app, actor, _fixture) = test_app_with_fixture();
+        let ctx = egui::Context::default();
+        app.tabs[0].work_mode = WorkMode::Edit;
+        app.tabs[0]
+            .inspector
+            .open(crate::inspector::InspectorPanel::Text);
+        start_text_session(&mut app, &ctx);
+        app.tabs[0].inspector.pending_format =
+            Some(crate::edit_session::TextFormatChange::FontSize(24.0));
+
+        app.handle_pdf_toolbar_action(PdfToolbarAction::SetWorkMode(WorkMode::Read), &ctx);
+        {
+            let tab = &app.tabs[0];
+            assert_eq!(tab.work_mode, WorkMode::Read);
+            assert!(!tab.inspector.is_open());
+            assert!(tab.text_session.is_none(), "committed session should close");
+        }
+        for _ in 0..2000 {
+            app.poll_tabs(&ctx);
+            if app.tabs[0].retired_text_sessions.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(app.tabs[0].retired_text_sessions.is_empty());
+        let snapshot = futures::executor::block_on(actor.edit_snapshot())
+            .expect("snapshot reply")
+            .expect("snapshot");
+        assert!(
+            snapshot.can_undo,
+            "mode switch must flush the pending text change into history"
+        );
+        assert!(snapshot.content_generation.0 > 0);
+        assert!(futures::executor::block_on(actor.is_dirty())
+            .expect("dirty reply")
+            .expect("dirty"));
+    }
+
+    #[test]
+    fn save_action_flushes_pending_format_and_preview() {
+        let source = temp_pdf();
+        let (mut app, actor) = test_app_with_path(&source);
+        let ctx = egui::Context::default();
+        app.tabs[0].work_mode = WorkMode::Edit;
+        app.tabs[0]
+            .inspector
+            .open(crate::inspector::InspectorPanel::Text);
+        start_text_session(&mut app, &ctx);
+        app.tabs[0].inspector.pending_format =
+            Some(crate::edit_session::TextFormatChange::FontSize(24.0));
+
+        app.perform_action(Action::Save, &ctx);
+        assert_eq!(app.status, "Saving…");
+        wait_status(&mut app, &ctx, |status| status == "Saved document");
+        assert!(app.tabs[0].inspector.pending_format.is_none());
+        assert!(!app.tabs[0].dirty);
+        let snapshot = futures::executor::block_on(actor.edit_snapshot())
+            .expect("snapshot reply")
+            .expect("snapshot");
+        assert!(snapshot.can_undo);
+        assert!(snapshot.content_generation.0 > 0);
+
+        let reopened = PdfiumActor::spawn_thread();
+        futures::executor::block_on(reopened.open(&source))
+            .expect("open reply")
+            .expect("document info");
+        drop(app);
+        drop(actor);
+        drop(reopened);
+        let _ = std::fs::remove_file(&source);
+    }
+
+    #[test]
+    fn save_as_uses_unified_pending_text_path_and_updates_tab_path() {
+        let source = temp_pdf();
+        let destination = temp_pdf();
+        let _ = std::fs::remove_file(&destination);
+        let original_bytes = std::fs::read(&source).expect("read source");
+        let (mut app, actor) = test_app_with_path(&source);
+        let ctx = egui::Context::default();
+        app.tabs[0].work_mode = WorkMode::Edit;
+        app.tabs[0]
+            .inspector
+            .open(crate::inspector::InspectorPanel::Text);
+        start_text_session(&mut app, &ctx);
+        app.tabs[0].inspector.pending_format =
+            Some(crate::edit_session::TextFormatChange::FontSize(24.0));
+
+        app.save_as_to(destination.clone());
+        wait_status(&mut app, &ctx, |status| status == "Saved document");
+        assert_eq!(app.tabs[0].path, destination);
+        assert_eq!(
+            app.tabs[0].title,
+            destination.file_name().unwrap().to_string_lossy()
+        );
+        assert_eq!(std::fs::read(&source).expect("read source"), original_bytes);
+        let reopened = PdfiumActor::spawn_thread();
+        futures::executor::block_on(reopened.open(&destination))
+            .expect("open reply")
+            .expect("document info");
+        let snapshot = futures::executor::block_on(actor.edit_snapshot())
+            .expect("snapshot reply")
+            .expect("snapshot");
+        assert!(snapshot.can_undo);
+        drop(app);
+        drop(actor);
+        drop(reopened);
+        let _ = std::fs::remove_file(&source);
+        let _ = std::fs::remove_file(&destination);
+    }
+
+    #[test]
+    fn close_prompt_save_flushes_pending_text_change() {
+        let source = temp_pdf();
+        let (mut app, actor) = test_app_with_path(&source);
+        let ctx = egui::Context::default();
+        app.tabs[0].work_mode = WorkMode::Edit;
+        app.tabs[0]
+            .inspector
+            .open(crate::inspector::InspectorPanel::Text);
+        start_text_session(&mut app, &ctx);
+        app.tabs[0].inspector.pending_format =
+            Some(crate::edit_session::TextFormatChange::FontSize(24.0));
+
+        app.save_tab_blocking(0).expect("close save succeeds");
+        assert!(app.tabs[0].inspector.pending_format.is_none());
+        assert!(!app.tabs[0].dirty);
+        let snapshot = futures::executor::block_on(actor.edit_snapshot())
+            .expect("snapshot reply")
+            .expect("snapshot");
+        assert!(snapshot.can_undo);
+        let reopened = PdfiumActor::spawn_thread();
+        futures::executor::block_on(reopened.open(&source))
+            .expect("open reply")
+            .expect("document info");
+        drop(app);
+        drop(actor);
+        drop(reopened);
+        let _ = std::fs::remove_file(&source);
+    }
+
+    #[test]
+    fn failed_pending_format_reports_error_and_blocks_save_close_and_mode_switch() {
+        let source = temp_pdf();
+        let destination = temp_pdf();
+        let _ = std::fs::remove_file(&destination);
+        let original_bytes = std::fs::read(&source).expect("read source");
+        let (mut app, actor) = test_app_with_path(&source);
+        let ctx = egui::Context::default();
+        app.tabs[0].work_mode = WorkMode::Edit;
+        app.tabs[0]
+            .inspector
+            .open(crate::inspector::InspectorPanel::Text);
+        let mut model = futures::executor::block_on(actor.extract_text(arc_pdf_model::PageId(0)))
+            .expect("extract reply")
+            .expect("text model");
+        model.objects[0].char_end = model.characters.len() + 1;
+        let mut session = crate::edit_session::TextEditSession::new(model, 0);
+        session.begin(&actor);
+        app.tabs[0].text_session = Some(session);
+        for _ in 0..2000 {
+            let started = app.tabs[0].text_session.as_mut().is_some_and(|session| {
+                session
+                    .poll(&ctx, &actor)
+                    .is_some_and(|message| message == "Text session started")
+            });
+            if started {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(app.tabs[0]
+            .text_session
+            .as_ref()
+            .is_some_and(|session| !session.is_closed()));
+        app.tabs[0].inspector.pending_format =
+            Some(crate::edit_session::TextFormatChange::FontSize(24.0));
+
+        let error = app.save_tab_blocking(0).expect_err("close save must fail");
+        assert!(error.contains("Text format change failed"), "error={error}");
+        assert_eq!(std::fs::read(&source).expect("read source"), original_bytes);
+        assert!(app.tabs[0].inspector.pending_format.is_some());
+
+        app.perform_action(Action::Save, &ctx);
+        assert!(
+            app.status.contains("Text format change failed"),
+            "status={}",
+            app.status
+        );
+        assert!(app.tabs[0].pending_save.is_none());
+
+        app.save_as_to(destination.clone());
+        assert!(
+            app.status.contains("Text format change failed"),
+            "status={}",
+            app.status
+        );
+        assert!(!destination.exists());
+
+        app.handle_pdf_toolbar_action(PdfToolbarAction::SetWorkMode(WorkMode::Read), &ctx);
+        assert!(
+            app.status.contains("Text format change failed"),
+            "status={}",
+            app.status
+        );
+        assert_eq!(app.tabs[0].work_mode, WorkMode::Edit);
+        assert!(app.tabs[0].text_session.is_some());
+        assert!(app.tabs[0].inspector.is_open());
+        drop(app);
+        drop(actor);
+        let _ = std::fs::remove_file(&source);
+        let _ = std::fs::remove_file(&destination);
+    }
+
+    #[test]
+    fn close_prompt_includes_unapplied_local_text_change_before_actor_dirty() {
+        let source = temp_pdf();
+        let (mut app, actor) = test_app_with_path(&source);
+        let ctx = egui::Context::default();
+        app.tabs[0].work_mode = WorkMode::Edit;
+        app.tabs[0]
+            .inspector
+            .open(crate::inspector::InspectorPanel::Text);
+        start_text_session(&mut app, &ctx);
+        app.tabs[0]
+            .text_session
+            .as_mut()
+            .expect("session")
+            .apply(crate::edit_session::TextFormatChange::FontSize(24.0))
+            .expect("local format change");
+        assert!(!futures::executor::block_on(actor.is_dirty())
+            .expect("dirty reply")
+            .expect("dirty"));
+        assert!(app.tabs[0]
+            .text_session
+            .as_ref()
+            .expect("session")
+            .has_local_changes());
+
+        app.request_close(false, false, vec![0], &ctx);
+        assert!(app.close_prompt.is_some());
+        assert_eq!(app.tabs.len(), 1);
+        drop(app);
+        drop(actor);
+        let _ = std::fs::remove_file(&source);
+    }
+
+    #[test]
+    fn close_prompt_includes_pending_format_before_actor_dirty() {
+        let source = temp_pdf();
+        let (mut app, actor) = test_app_with_path(&source);
+        let ctx = egui::Context::default();
+        app.tabs[0].work_mode = WorkMode::Edit;
+        app.tabs[0]
+            .inspector
+            .open(crate::inspector::InspectorPanel::Text);
+        start_text_session(&mut app, &ctx);
+        app.tabs[0].inspector.pending_format =
+            Some(crate::edit_session::TextFormatChange::FontSize(24.0));
+        assert!(!futures::executor::block_on(actor.is_dirty())
+            .expect("dirty reply")
+            .expect("dirty"));
+
+        app.request_close(false, false, vec![0], &ctx);
+        assert!(app.close_prompt.is_some());
+        assert_eq!(app.tabs.len(), 1);
+        drop(app);
+        drop(actor);
+        let _ = std::fs::remove_file(&source);
+    }
+
+    #[test]
+    fn close_tab_commit_failure_keeps_tab_and_reports_error() {
+        let source = temp_pdf();
+        let (mut app, actor) = test_app_with_path(&source);
+        let ctx = egui::Context::default();
+        app.tabs[0].work_mode = WorkMode::Edit;
+        app.tabs[0]
+            .inspector
+            .open(crate::inspector::InspectorPanel::Text);
+        start_text_session(&mut app, &ctx);
+        let mut model = futures::executor::block_on(actor.extract_text(arc_pdf_model::PageId(0)))
+            .expect("extract reply")
+            .expect("text model");
+        model.objects[0].char_end = model.characters.len() + 1;
+        app.tabs[0]
+            .text_session
+            .as_mut()
+            .expect("session")
+            .replace_current_for_test(model);
+        assert!(!futures::executor::block_on(actor.is_dirty())
+            .expect("dirty reply")
+            .expect("dirty"));
+
+        let error = app
+            .close_tab(0)
+            .expect_err("commit failure must not remove the tab");
+        assert!(error.contains("Text commit failed"), "error={error}");
+        assert_eq!(app.tabs.len(), 1);
+        assert!(app.tabs[0].text_session.is_some());
+        assert!(app.tabs[0]
+            .text_session
+            .as_ref()
+            .expect("session")
+            .has_local_changes());
+
+        app.close_active_tab(&ctx);
+        assert!(
+            app.close_prompt.is_some(),
+            "dirty tab must prompt before closing"
+        );
+        assert_eq!(app.tabs.len(), 1);
+        drop(app);
+        drop(actor);
+        let _ = std::fs::remove_file(&source);
+    }
+
+    #[test]
+    fn request_close_removes_clean_tab_without_prompt() {
+        let source = temp_pdf();
+        let (mut app, actor) = test_app_with_path(&source);
+        let ctx = egui::Context::default();
+        app.request_close(false, false, vec![0], &ctx);
+        assert!(app.close_prompt.is_none());
+        assert!(app.tabs.is_empty());
+        drop(app);
+        drop(actor);
+        let _ = std::fs::remove_file(&source);
+    }
+
+    fn p2_markup_request(page: u32) -> crate::pending_edit::EditRequest {
+        use arc_pdf_model::MarkupSubtype;
+        p2_markup_request_with(page, MarkupSubtype::Highlight)
+    }
+
+    fn p2_markup_request_with(
+        page: u32,
+        subtype: arc_pdf_model::MarkupSubtype,
+    ) -> crate::pending_edit::EditRequest {
+        use arc_pdf_model::{MarkupStyle, PageId, Rect};
+        crate::pending_edit::EditRequest::Markup(arc_pdf_worker::MarkupEdit {
+            page: PageId(page),
+            style: MarkupStyle {
+                subtype,
+                color: (0.98, 0.82, 0.25),
+            },
+            quads: vec![Rect::new(36.55, 35.16, 15.52, 6.97)],
+        })
+    }
+
+    #[test]
+    fn edit_then_immediate_save_flushes_pending_edit_before_writing() {
+        let source = temp_pdf();
+        let (mut app, actor) = test_app_with_path(&source);
+        let ctx = egui::Context::default();
+        {
+            let reader = app.tabs[0].reader.as_mut().expect("reader");
+            reader.enqueue_edit(p2_markup_request(0));
+            assert!(reader.pending_edits.has_unsent());
+        }
+        app.perform_action(Action::Save, &ctx);
+        assert!(!app.tabs[0]
+            .reader
+            .as_ref()
+            .expect("reader")
+            .pending_edits
+            .has_unsent());
+        let status = wait_status(&mut app, &ctx, |status| status.contains("Saved document"));
+        assert!(!status.contains("not applied"), "status={status}");
+        assert!(!app.tabs[0].dirty);
+        let reopened = PdfiumActor::spawn_thread();
+        futures::executor::block_on(reopened.open(&source))
+            .expect("open reply")
+            .expect("document info");
+        let annotations = futures::executor::block_on(reopened.annotations())
+            .expect("annotations reply")
+            .expect("annotations");
+        assert_eq!(annotations.len(), 1);
+        drop(app);
+        drop(actor);
+        drop(reopened);
+        let _ = std::fs::remove_file(&source);
+    }
+
+    #[test]
+    fn edit_then_immediate_undo_waits_for_pending_edit_result() {
+        let source = temp_pdf();
+        let (mut app, actor) = test_app_with_path(&source);
+        let ctx = egui::Context::default();
+        {
+            let reader = app.tabs[0].reader.as_mut().expect("reader");
+            reader.enqueue_edit(p2_markup_request(0));
+            assert!(reader.pending_edits.has_unsent());
+        }
+        app.perform_action(Action::Undo, &ctx);
+        wait_status(&mut app, &ctx, |status| status == "Undo/Redo applied");
+        let annotations = futures::executor::block_on(actor.annotations())
+            .expect("annotations reply")
+            .expect("annotations");
+        assert!(annotations.is_empty());
+        let snapshot = futures::executor::block_on(actor.edit_snapshot())
+            .expect("snapshot reply")
+            .expect("snapshot");
+        assert!(!snapshot.can_undo);
+        assert!(app.tabs[0].dirty);
+        drop(app);
+        drop(actor);
+        let _ = std::fs::remove_file(&source);
+    }
+
+    #[test]
+    fn edit_then_immediate_close_settles_edit_and_prompts_then_saves() {
+        let source = temp_pdf();
+        let (mut app, actor) = test_app_with_path(&source);
+        let ctx = egui::Context::default();
+        app.tabs[0]
+            .reader
+            .as_mut()
+            .expect("reader")
+            .enqueue_edit(p2_markup_request(0));
+        app.request_close(false, false, vec![0], &ctx);
+        let prompt = app.close_prompt.clone().expect("unsaved edit must prompt");
+        assert_eq!(prompt.tabs, vec![0]);
+        assert!(app.tabs[0].dirty);
+        let warning = app.save_tab_blocking(0).expect("save succeeds");
+        assert!(warning.is_none(), "warning={warning:?}");
+        assert!(!app.tabs[0].dirty);
+        app.finish_close(false, &[0], false, &ctx)
+            .expect("close after save");
+        assert!(app.tabs.is_empty());
+        drop(app);
+        drop(actor);
+        let _ = std::fs::remove_file(&source);
+    }
+
+    #[test]
+    fn failed_edit_is_reported_on_save_and_blocks_close_until_handled() {
+        let source = temp_pdf();
+        let (mut app, actor) = test_app_with_path(&source);
+        let ctx = egui::Context::default();
+        {
+            let reader = app.tabs[0].reader.as_mut().expect("reader");
+            reader.enqueue_edit(p2_markup_request(999));
+            assert!(reader.pending_edits.has_unsent());
+        }
+        app.perform_action(Action::Save, &ctx);
+        let status = wait_status(&mut app, &ctx, |status| {
+            status.contains("Saved document") && status.contains("not applied")
+        });
+        assert!(status.contains("Markup"), "status={status}");
+        assert!(app.tabs[0]
+            .reader
+            .as_ref()
+            .expect("reader")
+            .pending_edits
+            .has_failures());
+        assert!(!app.tabs[0].dirty);
+
+        app.request_close(false, false, vec![0], &ctx);
+        let prompt = app.close_prompt.clone().expect("failed edit must prompt");
+        assert_eq!(prompt.tabs, vec![0]);
+        app.close_prompt = None;
+        app.discard_tab_text_changes(0);
+        app.finish_close(false, &[0], false, &ctx)
+            .expect("close after discarding failed edit");
+        assert!(app.tabs.is_empty());
+        drop(app);
+        drop(actor);
+        let _ = std::fs::remove_file(&source);
+    }
+
+    #[test]
+    fn edit_then_tab_switch_delivers_reply_to_original_tab() {
+        let source = temp_pdf();
+        let other = temp_pdf();
+        let (mut app, actor) = test_app_with_path(&source);
+        let ctx = egui::Context::default();
+        app.open_document(other.clone());
+        for _ in 0..2000 {
+            app.poll_tabs(&ctx);
+            if app.tabs.get(1).is_some_and(|tab| tab.reader.is_some()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(app.tabs[1].reader.is_some());
+        app.active_tab = Some(1);
+        {
+            let reader = app.tabs[0].reader.as_mut().expect("reader");
+            reader.enqueue_edit(p2_markup_request(0));
+            reader.pending_edits.flush(&actor);
+        }
+        for _ in 0..2000 {
+            app.poll_tabs(&ctx);
+            if app.tabs[0].dirty {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(app.tabs[0].dirty);
+        assert!(!app.tabs[1].dirty);
+        assert_eq!(app.active_tab, Some(1));
+        let annotations = futures::executor::block_on(actor.annotations())
+            .expect("annotations reply")
+            .expect("annotations");
+        assert_eq!(annotations.len(), 1);
+        drop(app);
+        drop(actor);
+        let _ = std::fs::remove_file(&source);
+        let _ = std::fs::remove_file(&other);
+    }
+
+    #[test]
+    fn edit_then_undo_then_edit_then_immediate_save_keeps_order() {
+        use arc_pdf_model::MarkupSubtype;
+        let source = temp_pdf();
+        let (mut app, actor) = test_app_with_path(&source);
+        let ctx = egui::Context::default();
+        {
+            let reader = app.tabs[0].reader.as_mut().expect("reader");
+            reader.enqueue_edit(p2_markup_request_with(0, MarkupSubtype::Highlight));
+            reader.pending_edits.flush(&actor);
+        }
+        for _ in 0..2000 {
+            app.poll_tabs(&ctx);
+            let idle = app.tabs[0]
+                .reader
+                .as_ref()
+                .is_some_and(|reader| reader.pending_edits.is_idle());
+            if idle && app.tabs[0].dirty {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(app.tabs[0].dirty);
+
+        app.perform_action(Action::Undo, &ctx);
+        {
+            let reader = app.tabs[0].reader.as_mut().expect("reader");
+            reader.enqueue_edit(p2_markup_request_with(0, MarkupSubtype::Strikeout));
+            reader.pending_edits.flush(&actor);
+        }
+        app.perform_action(Action::Save, &ctx);
+        let status = wait_status(&mut app, &ctx, |status| status.contains("Saved document"));
+        assert!(!status.contains("not applied"), "status={status}");
+        let reopened = PdfiumActor::spawn_thread();
+        futures::executor::block_on(reopened.open(&source))
+            .expect("open reply")
+            .expect("document info");
+        let annotations = futures::executor::block_on(reopened.annotations())
+            .expect("annotations reply")
+            .expect("annotations");
+        assert_eq!(annotations.len(), 1);
+        assert_eq!(
+            annotations[0].subtype,
+            arc_pdfium::AnnotationSubtype::Strikeout,
+            "undo must run before the later edit, and the later edit must be saved"
+        );
+        drop(app);
+        drop(actor);
+        drop(reopened);
+        let _ = std::fs::remove_file(&source);
+    }
+
+    #[test]
+    fn edit_then_undo_then_immediate_save_writes_undone_state() {
+        let source = temp_pdf();
+        let (mut app, actor) = test_app_with_path(&source);
+        let ctx = egui::Context::default();
+        {
+            let reader = app.tabs[0].reader.as_mut().expect("reader");
+            reader.enqueue_edit(p2_markup_request(0));
+            reader.pending_edits.flush(&actor);
+        }
+        app.perform_action(Action::Undo, &ctx);
+        app.perform_action(Action::Save, &ctx);
+        let status = wait_status(&mut app, &ctx, |status| status.contains("Saved document"));
+        assert!(!status.contains("not applied"), "status={status}");
+        assert!(!app.tabs[0].dirty);
+        let reopened = PdfiumActor::spawn_thread();
+        futures::executor::block_on(reopened.open(&source))
+            .expect("open reply")
+            .expect("document info");
+        let annotations = futures::executor::block_on(reopened.annotations())
+            .expect("annotations reply")
+            .expect("annotations");
+        assert!(
+            annotations.is_empty(),
+            "save must wait for the pending undo to reach the actor first"
+        );
+        drop(app);
+        drop(actor);
+        drop(reopened);
+        let _ = std::fs::remove_file(&source);
+    }
+
+    #[test]
+    fn edit_then_undo_then_redo_then_immediate_save_writes_redone_state() {
+        let source = temp_pdf();
+        let (mut app, actor) = test_app_with_path(&source);
+        let ctx = egui::Context::default();
+        {
+            let reader = app.tabs[0].reader.as_mut().expect("reader");
+            reader.enqueue_edit(p2_markup_request(0));
+            reader.pending_edits.flush(&actor);
+        }
+        for _ in 0..2000 {
+            app.poll_tabs(&ctx);
+            let idle = app.tabs[0]
+                .reader
+                .as_ref()
+                .is_some_and(|reader| reader.pending_edits.is_idle());
+            if idle && app.tabs[0].dirty {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(app.tabs[0].dirty);
+        app.perform_action(Action::Undo, &ctx);
+        wait_status(&mut app, &ctx, |status| status == "Undo/Redo applied");
+        app.perform_action(Action::Redo, &ctx);
+        app.perform_action(Action::Save, &ctx);
+        let status = wait_status(&mut app, &ctx, |status| status.contains("Saved document"));
+        assert!(!status.contains("not applied"), "status={status}");
+        assert!(!app.tabs[0].dirty);
+        let reopened = PdfiumActor::spawn_thread();
+        futures::executor::block_on(reopened.open(&source))
+            .expect("open reply")
+            .expect("document info");
+        let annotations = futures::executor::block_on(reopened.annotations())
+            .expect("annotations reply")
+            .expect("annotations");
+        assert_eq!(
+            annotations.len(),
+            1,
+            "save must wait for the pending redo to reach the actor first"
+        );
+        drop(app);
+        drop(actor);
+        drop(reopened);
+        let _ = std::fs::remove_file(&source);
+    }
+
+    #[test]
+    fn history_request_does_not_wait_for_later_edits_and_keeps_order() {
+        use arc_pdf_model::MarkupSubtype;
+        let source = temp_pdf();
+        let (mut app, actor) = test_app_with_path(&source);
+        let ctx = egui::Context::default();
+        {
+            let reader = app.tabs[0].reader.as_mut().expect("reader");
+            reader.enqueue_edit(p2_markup_request_with(0, MarkupSubtype::Highlight));
+            reader.pending_edits.flush(&actor);
+        }
+        for _ in 0..2000 {
+            app.poll_tabs(&ctx);
+            let idle = app.tabs[0]
+                .reader
+                .as_ref()
+                .is_some_and(|reader| reader.pending_edits.is_idle());
+            if idle && app.tabs[0].dirty {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(app.tabs[0].dirty);
+
+        app.perform_action(Action::Undo, &ctx);
+        {
+            let reader = app.tabs[0].reader.as_mut().expect("reader");
+            reader.enqueue_edit(p2_markup_request_with(0, MarkupSubtype::Strikeout));
+            reader.pending_edits.flush(&actor);
+            assert!(
+                reader.pending_edits.has_unsent(),
+                "later edit must wait behind the pending history barrier"
+            );
+        }
+        for _ in 0..2000 {
+            app.poll_tabs(&ctx);
+            let settled = app.tabs[0].reader.as_ref().is_some_and(|reader| {
+                reader.pending_edits.is_idle()
+            }) && app.tabs[0].pending_history.is_none()
+                && app.tabs[0].pending_history_request.is_none();
+            if settled {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let annotations = futures::executor::block_on(actor.annotations())
+            .expect("annotations reply")
+            .expect("annotations");
+        assert_eq!(annotations.len(), 1);
+        assert_eq!(
+            annotations[0].subtype,
+            arc_pdfium::AnnotationSubtype::Strikeout,
+            "undo must remove the earlier edit and leave the later edit"
+        );
+        drop(app);
+        drop(actor);
+        let _ = std::fs::remove_file(&source);
+    }
+
+    #[test]
+    fn history_request_ignores_later_edit_failure() {
+        let source = temp_pdf();
+        let (mut app, actor) = test_app_with_path(&source);
+        let ctx = egui::Context::default();
+        {
+            let reader = app.tabs[0].reader.as_mut().expect("reader");
+            reader.enqueue_edit(p2_markup_request(0));
+            reader.pending_edits.flush(&actor);
+        }
+        for _ in 0..2000 {
+            app.poll_tabs(&ctx);
+            let idle = app.tabs[0]
+                .reader
+                .as_ref()
+                .is_some_and(|reader| reader.pending_edits.is_idle());
+            if idle && app.tabs[0].dirty {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(app.tabs[0].dirty);
+
+        app.perform_action(Action::Undo, &ctx);
+        {
+            let reader = app.tabs[0].reader.as_mut().expect("reader");
+            reader.enqueue_edit(p2_markup_request(999));
+            reader.pending_edits.flush(&actor);
+            assert!(
+                reader.pending_edits.has_unsent(),
+                "later failing edit must wait behind the pending history barrier"
+            );
+        }
+        for _ in 0..2000 {
+            app.poll_tabs(&ctx);
+            let settled = app.tabs[0].reader.as_ref().is_some_and(|reader| {
+                reader.pending_edits.is_idle() && reader.pending_edits.has_failures()
+            }) && app.tabs[0].pending_history.is_none()
+                && app.tabs[0].pending_history_request.is_none();
+            if settled {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(
+            app.tabs[0]
+                .reader
+                .as_ref()
+                .expect("reader")
+                .pending_edits
+                .has_failures()
+        );
+        let annotations = futures::executor::block_on(actor.annotations())
+            .expect("annotations reply")
+            .expect("annotations");
+        assert!(
+            annotations.is_empty(),
+            "later edit failure must not cancel the history request"
+        );
+        let snapshot = futures::executor::block_on(actor.edit_snapshot())
+            .expect("snapshot reply")
+            .expect("snapshot");
+        assert!(!snapshot.can_undo);
+        drop(app);
+        drop(actor);
+        let _ = std::fs::remove_file(&source);
+    }
+
+    #[test]
+    fn close_tab_menu_and_shortcut_prompt_for_unsaved_edits() {
+        let source = temp_pdf();
+        let (mut app, actor) = test_app_with_path(&source);
+        let ctx = egui::Context::default();
+        {
+            let reader = app.tabs[0].reader.as_mut().expect("reader");
+            reader.enqueue_edit(p2_markup_request(0));
+        }
+        app.perform_action(Action::CloseTab, &ctx);
+        assert!(
+            app.close_prompt.is_some(),
+            "shortcut close must prompt for unsaved edits"
+        );
+        assert_eq!(app.tabs.len(), 1);
+        app.close_prompt = None;
+
+        app.handle_menu_action(crate::native_menu::MenuAction::CloseTab, &ctx);
+        assert!(
+            app.close_prompt.is_some(),
+            "menu close must prompt for unsaved edits"
+        );
+        assert_eq!(app.tabs.len(), 1);
+        drop(app);
+        drop(actor);
+        let _ = std::fs::remove_file(&source);
+    }
+
+    #[test]
+    fn failed_pending_edit_cancels_undo_and_redo() {
+        let source = temp_pdf();
+        let (mut app, actor) = test_app_with_path(&source);
+        let ctx = egui::Context::default();
+        {
+            let reader = app.tabs[0].reader.as_mut().expect("reader");
+            reader.enqueue_edit(p2_markup_request(0));
+            reader.pending_edits.flush(&actor);
+        }
+        for _ in 0..2000 {
+            app.poll_tabs(&ctx);
+            let idle = app.tabs[0]
+                .reader
+                .as_ref()
+                .is_some_and(|reader| reader.pending_edits.is_idle());
+            if idle && app.tabs[0].dirty {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(app.tabs[0].dirty);
+        let annotations = futures::executor::block_on(actor.annotations())
+            .expect("annotations reply")
+            .expect("annotations");
+        assert_eq!(annotations.len(), 1);
+
+        {
+            let reader = app.tabs[0].reader.as_mut().expect("reader");
+            reader.enqueue_edit(p2_markup_request(999));
+            reader.pending_edits.flush(&actor);
+        }
+        app.perform_action(Action::Undo, &ctx);
+        let status = wait_status(&mut app, &ctx, |status| status.contains("Undo cancelled"));
+        assert!(status.contains("Markup"), "status={status}");
+        let annotations = futures::executor::block_on(actor.annotations())
+            .expect("annotations reply")
+            .expect("annotations");
+        assert_eq!(
+            annotations.len(),
+            1,
+            "failed pending edit must not undo the previous valid edit"
+        );
+        let snapshot = futures::executor::block_on(actor.edit_snapshot())
+            .expect("snapshot reply")
+            .expect("snapshot");
+        assert!(snapshot.can_undo);
+
+        app.perform_action(Action::Undo, &ctx);
+        wait_status(&mut app, &ctx, |status| status == "Undo/Redo applied");
+        let annotations = futures::executor::block_on(actor.annotations())
+            .expect("annotations reply")
+            .expect("annotations");
+        assert!(annotations.is_empty());
+        let snapshot = futures::executor::block_on(actor.edit_snapshot())
+            .expect("snapshot reply")
+            .expect("snapshot");
+        assert!(snapshot.can_redo);
+
+        {
+            let reader = app.tabs[0].reader.as_mut().expect("reader");
+            reader.enqueue_edit(p2_markup_request(999));
+            reader.pending_edits.flush(&actor);
+        }
+        app.perform_action(Action::Redo, &ctx);
+        let status = wait_status(&mut app, &ctx, |status| status.contains("Redo cancelled"));
+        assert!(status.contains("Markup"), "status={status}");
+        let annotations = futures::executor::block_on(actor.annotations())
+            .expect("annotations reply")
+            .expect("annotations");
+        assert!(
+            annotations.is_empty(),
+            "failed pending edit must not redo the previous valid edit"
+        );
+        let snapshot = futures::executor::block_on(actor.edit_snapshot())
+            .expect("snapshot reply")
+            .expect("snapshot");
+        assert!(snapshot.can_redo);
+        drop(app);
+        drop(actor);
+        let _ = std::fs::remove_file(&source);
     }
 
     #[test]

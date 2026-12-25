@@ -1,6 +1,6 @@
 use super::edit::{EditCommand, EditSnapshot, MarkupEdit};
 use super::guard::RenderGuard;
-use super::types::{ActorError, DocumentInfo, SaveReport, UndoStatus};
+use super::types::{ActorError, DocumentInfo, EditReply, SaveReport, UndoStatus};
 use arc_pdf_model::{
     AnnotationEdit, AnnotationState, ContentGeneration, PageId, Rect, TextSelection, Vec2,
 };
@@ -93,39 +93,39 @@ pub enum Request {
     },
     CreateMarkup {
         edit: MarkupEdit,
-        reply: Reply<Option<usize>>,
+        reply: Reply<EditReply<Option<usize>>>,
     },
     CreateAnnotation {
         edit: AnnotationEdit,
-        reply: Reply<Option<usize>>,
+        reply: Reply<EditReply<Option<usize>>>,
     },
     CreateFillSign {
         edit: arc_pdf_model::FillSignEdit,
-        reply: Reply<Option<usize>>,
+        reply: Reply<EditReply<Option<usize>>>,
     },
     RotatePage {
         index: usize,
-        reply: Reply<bool>,
+        reply: Reply<EditReply<bool>>,
     },
     DeletePage {
         index: usize,
-        reply: Reply<bool>,
+        reply: Reply<EditReply<bool>>,
     },
     MovePage {
         from: usize,
         to: usize,
-        reply: Reply<bool>,
+        reply: Reply<EditReply<bool>>,
     },
     InsertBlankPage {
         index: usize,
         width: f32,
         height: f32,
-        reply: Reply<PagesSnapshot>,
+        reply: Reply<EditReply<PagesSnapshot>>,
     },
     AppendPages {
         path: PathBuf,
         index: usize,
-        reply: Reply<(usize, PagesSnapshot)>,
+        reply: Reply<EditReply<(usize, PagesSnapshot)>>,
     },
     ExportPages {
         indices: Vec<usize>,
@@ -135,64 +135,68 @@ pub enum Request {
         data: Vec<u8>,
         index: usize,
         expected_count: usize,
-        reply: Reply<PagesSnapshot>,
+        reply: Reply<EditReply<PagesSnapshot>>,
     },
     FormFieldAt {
         page: PageId,
         point: Vec2,
         reply: Reply<Option<arc_pdfium::FormFieldInfo>>,
     },
+    FormWidgets {
+        page: PageId,
+        reply: Reply<Vec<arc_pdfium::FormWidgetInfo>>,
+    },
     SetFormFieldValue {
         page: PageId,
         point: Vec2,
         value: String,
-        reply: Reply<bool>,
+        reply: Reply<EditReply<bool>>,
     },
     ResetFormFocus,
     RemoveAnnotation {
         page: PageId,
         index: usize,
-        reply: Reply<bool>,
+        reply: Reply<EditReply<bool>>,
     },
     UpdateAnnotation {
         page: PageId,
         index: usize,
         state: AnnotationState,
-        reply: Reply<bool>,
+        reply: Reply<EditReply<bool>>,
     },
     MoveInkAnnotation {
         page: PageId,
         index: usize,
         dx: f32,
         dy: f32,
-        reply: Reply<bool>,
+        reply: Reply<EditReply<bool>>,
     },
     CreateImage {
         edit: arc_pdf_edit::ImageEdit,
-        reply: Reply<Option<usize>>,
+        reply: Reply<EditReply<Option<usize>>>,
     },
     CreateText {
         page: PageId,
         point: Vec2,
         font_size: f32,
-        reply: Reply<(usize, arc_pdf_model::TextModel)>,
+        reply: Reply<EditReply<(usize, arc_pdf_model::TextModel)>>,
     },
     SetObjectMatrix {
         page: PageId,
         index: usize,
         matrix: arc_pdf_edit::ObjectMatrix,
-        reply: Reply<bool>,
+        reply: Reply<EditReply<bool>>,
     },
     RemoveObject {
         edit: arc_pdf_edit::ImageEdit,
         index: usize,
-        reply: Reply<bool>,
+        reply: Reply<EditReply<bool>>,
     },
     ReorderObject {
         page: PageId,
         from: usize,
         to: usize,
-        reply: Reply<bool>,
+        reply: Reply<EditReply<bool>>,
     },
     RenderPage {
         page: PageId,

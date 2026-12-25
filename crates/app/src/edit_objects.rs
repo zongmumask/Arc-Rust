@@ -4,6 +4,8 @@ use arc_pdf_worker::{ActorError, PdfiumActor};
 use egui::{Color32, Context, Pos2, Rect, Ui, Vec2 as EguiVec2};
 use futures::channel::oneshot;
 
+use crate::pending_edit::{EditRequest, PendingEditQueue};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObjectAction {
     RotateCw,
@@ -39,13 +41,16 @@ pub struct ObjectEditState {
     form_field: Option<arc_pdfium::FormFieldInfo>,
     form_page: Option<PageId>,
     form_rx: Option<oneshot::Receiver<Result<Option<arc_pdfium::FormFieldInfo>, ActorError>>>,
+    form_probe: Option<(usize, Vec2)>,
+    form_probe_miss: Option<(usize, Vec2)>,
     form_editor: Option<(PageId, Vec2, String)>,
+    #[cfg(test)]
+    form_query_count: usize,
     detach_token: Option<(usize, usize)>,
     detached_image_token: Option<usize>,
     link_url: String,
     link_page: usize,
     drag: Option<(usize, usize, Vec2, ObjectMatrix)>,
-    pending: Vec<Box<dyn FnMut() -> Option<Result<(), ActorError>> + Send>>,
     image_rx: Option<oneshot::Receiver<Result<Option<arc_pdfium::Raster>, ActorError>>>,
     paragraph_rx: Option<oneshot::Receiver<Result<Option<arc_pdf_edit::ParagraphSnapshot>, ActorError>>>,
     snapshot_rx: Option<oneshot::Receiver<Result<arc_pdf_worker::EditSnapshot, ActorError>>>,
@@ -68,13 +73,16 @@ impl Default for ObjectEditState {
             form_field: None,
             form_page: None,
             form_rx: None,
+            form_probe: None,
+            form_probe_miss: None,
             form_editor: None,
+            #[cfg(test)]
+            form_query_count: 0,
             detach_token: None,
             detached_image_token: None,
             link_url: String::new(),
             link_page: 0,
             drag: None,
-            pending: Vec::new(),
             image_rx: None,
             paragraph_rx: None,
             snapshot_rx: None,
@@ -86,15 +94,6 @@ impl Default for ObjectEditState {
 }
 
 impl ObjectEditState {
-    fn push<T: Send + 'static>(&mut self, mut rx: oneshot::Receiver<Result<T, ActorError>>) {
-        self.pending.push(Box::new(move || match rx.try_recv() {
-            Ok(Some(Ok(_))) => Some(Ok(())),
-            Ok(Some(Err(error))) => Some(Err(error)),
-            Ok(None) => None,
-            Err(_) => None,
-        }));
-    }
-
     pub fn request_page(&mut self, actor: &PdfiumActor, page: usize) {
         if self.loaded_page == Some(page) || self.element_rx.is_some() {
             return;
@@ -105,7 +104,12 @@ impl ObjectEditState {
         self.loaded_page = Some(page);
     }
 
-    pub fn poll(&mut self, ctx: &Context, actor: &PdfiumActor) -> Option<ObjectStatus> {
+    pub fn poll(
+        &mut self,
+        ctx: &Context,
+        actor: &PdfiumActor,
+        queue: &mut PendingEditQueue,
+    ) -> Option<ObjectStatus> {
         let mut result = None;
         if let Some(mut rx) = self.element_rx.take() {
             match rx.try_recv() {
@@ -137,16 +141,25 @@ impl ObjectEditState {
                         field.rect.origin.y + field.rect.size.height * 0.5,
                     );
                     let page = self.form_page.unwrap_or(PageId(0));
+                    queue.begin_preview();
                     self.begin_form_editor(page, point, field.value.clone());
                     self.form_field = Some(field);
+                    self.form_probe = None;
+                    self.form_probe_miss = None;
                     ctx.request_repaint();
                 }
                 Ok(Some(Ok(None))) => {
                     self.form_field = None;
+                    self.form_probe_miss = self.form_probe.take();
                 }
                 Ok(None) => self.form_rx = Some(rx),
-                Ok(Some(Err(error))) => self.status = Some(format!("Form field query failed: {error}")),
-                Err(_) => {}
+                Ok(Some(Err(error))) => {
+                    self.form_probe = None;
+                    self.status = Some(format!("Form field query failed: {error}"));
+                }
+                Err(_) => {
+                    self.form_probe = None;
+                }
             }
         }
         if let Some(mut rx) = self.image_rx.take() {
@@ -177,23 +190,14 @@ impl ObjectEditState {
                 _ => {}
             }
         }
-        let mut pending = Vec::new();
-        for mut poll in self.pending.drain(..) {
-            match poll() {
-                Some(Ok(())) => {
-                    self.status = Some("Object updated".to_owned());
-                    self.loaded_page = None;
-                }
-                Some(Err(error)) => self.status = Some(format!("Object update failed: {error}")),
-                None => pending.push(poll),
-            }
-        }
-        self.pending = pending;
         if let Some(action) = self.pending_action.take() {
-            self.apply_action(actor, action);
+            self.apply_action(actor, queue, action);
         }
-        let _ = actor;
         result
+    }
+
+    pub fn invalidate_loaded(&mut self) {
+        self.loaded_page = None;
     }
 
     pub fn hit_test(&self, page: usize, point: Vec2) -> Option<(usize, &PageElement)> {
@@ -251,7 +255,7 @@ impl ObjectEditState {
         }
     }
 
-    pub fn commit_drag(&mut self, actor: &PdfiumActor) {
+    pub fn commit_drag(&mut self, queue: &mut PendingEditQueue) {
         let Some((page, index, start, original)) = self.drag.take() else {
             return;
         };
@@ -265,24 +269,64 @@ impl ObjectEditState {
         }
         if let Some((_, element)) = self.hit_test(page, Vec2::new(original.e, original.f)) {
             if matches!(element.kind, PageElementKind::Vector { .. }) {
-                self.push(actor.move_ink_annotation(PageId(page as u32), index, delta.x, delta.y));
+                queue.enqueue(EditRequest::MoveInk {
+                    page: PageId(page as u32),
+                    index,
+                    dx: delta.x,
+                    dy: delta.y,
+                });
                 return;
             }
         }
-        self.push(actor.set_object_matrix(PageId(page as u32), index, current));
+        queue.enqueue(EditRequest::SetObjectMatrix {
+            page: PageId(page as u32),
+            index,
+            matrix: current,
+        });
     }
 
     pub fn form_field_at(&mut self, actor: &PdfiumActor, page: usize, point: Vec2) {
         self.form_page = Some(PageId(page as u32));
+        self.form_probe = Some((page, point));
+        self.form_probe_miss = None;
+        #[cfg(test)]
+        {
+            self.form_query_count += 1;
+        }
         self.form_rx = Some(actor.form_field_at(PageId(page as u32), point));
     }
 
-    pub fn set_form_field(&mut self, actor: &PdfiumActor, page: usize, point: Vec2, value: String) {
-        self.push(actor.set_form_field_value(PageId(page as u32), point, value));
+    pub fn take_form_probe_miss(&mut self) -> Option<(usize, Vec2)> {
+        self.form_probe_miss.take()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn form_query_count(&self) -> usize {
+        self.form_query_count
+    }
+
+    pub fn set_form_field(
+        &mut self,
+        actor: &PdfiumActor,
+        queue: &mut PendingEditQueue,
+        page: usize,
+        point: Vec2,
+        value: String,
+    ) {
+        queue.enqueue(EditRequest::FormField {
+            page: PageId(page as u32),
+            point,
+            value,
+        });
         actor.reset_form_focus();
     }
 
-    pub fn apply_action(&mut self, actor: &PdfiumActor, action: ObjectAction) {
+    pub fn apply_action(
+        &mut self,
+        actor: &PdfiumActor,
+        queue: &mut PendingEditQueue,
+        action: ObjectAction,
+    ) {
         let Some((page, index)) = self.selected else {
             self.status = Some("Select an object first".to_owned());
             return;
@@ -290,20 +334,20 @@ impl ObjectEditState {
         match action {
             ObjectAction::RotateCw | ObjectAction::RotateCcw => {
                 if let Some(matrix) = self.matrix {
-                    self.push(actor.set_object_matrix(
-                        PageId(page as u32),
+                    queue.enqueue(EditRequest::SetObjectMatrix {
+                        page: PageId(page as u32),
                         index,
-                        arc_pdf_edit::rotate(matrix, action == ObjectAction::RotateCw),
-                    ));
+                        matrix: arc_pdf_edit::rotate(matrix, action == ObjectAction::RotateCw),
+                    });
                 }
             }
             ObjectAction::FlipHorizontal | ObjectAction::FlipVertical => {
                 if let Some(matrix) = self.matrix {
-                    self.push(actor.set_object_matrix(
-                        PageId(page as u32),
+                    queue.enqueue(EditRequest::SetObjectMatrix {
+                        page: PageId(page as u32),
                         index,
-                        arc_pdf_edit::flip(matrix, action == ObjectAction::FlipHorizontal),
-                    ));
+                        matrix: arc_pdf_edit::flip(matrix, action == ObjectAction::FlipHorizontal),
+                    });
                 }
             }
             ObjectAction::BringToFront | ObjectAction::BringForward | ObjectAction::SendBackward
@@ -314,7 +358,11 @@ impl ObjectEditState {
                     ObjectAction::SendBackward => index.saturating_sub(1),
                     _ => 0,
                 };
-                self.push(actor.reorder_object(PageId(page as u32), index, target));
+                queue.enqueue(EditRequest::ReorderObject {
+                    page: PageId(page as u32),
+                    from: index,
+                    to: target,
+                });
             }
             ObjectAction::Delete => {
                 let edit = arc_pdf_edit::ImageEdit {
@@ -327,7 +375,7 @@ impl ObjectEditState {
                         .unwrap_or_default(),
                     matrix: self.matrix.unwrap_or(arc_pdf_edit::matrix_for_rect(arc_pdf_model::Rect::new(0.0, 0.0, 1.0, 1.0))),
                 };
-                self.push(actor.remove_object(edit, index));
+                queue.enqueue(EditRequest::RemoveObject { edit, index });
             }
             ObjectAction::ExtractImage => {
                 self.image_rx = Some(actor.extract_image(PageId(page as u32), index));
@@ -350,7 +398,7 @@ impl ObjectEditState {
                     rect,
                     matrix: arc_pdf_edit::matrix_for_rect(rect),
                 };
-                self.push(actor.create_image(edit));
+                queue.enqueue(EditRequest::CreateImage(edit));
             }
             ObjectAction::DetachImage => {
                 self.detach_image(actor, page, index);
@@ -364,7 +412,11 @@ impl ObjectEditState {
                 match rx.try_recv() {
                     Ok(Some(Ok(Some(mut state)))) => {
                         state.name = url;
-                        self.push(actor.update_annotation(PageId(page as u32), index, state));
+                        queue.enqueue(EditRequest::UpdateAnnotation {
+                            page: PageId(page as u32),
+                            index,
+                            state,
+                        });
                     }
                     _ => self.status = Some("Link annotation not found".to_owned()),
                 }
@@ -381,12 +433,12 @@ impl ObjectEditState {
         &self.link_url
     }
 
-    pub fn create_text(&mut self, actor: &PdfiumActor, page: usize, point: Vec2) -> Option<(usize, arc_pdf_model::TextModel)> {
-        let mut rx = actor.create_text(PageId(page as u32), point, 14.0);
-        match rx.try_recv() {
-            Ok(Some(Ok(value))) => Some(value),
-            _ => None,
-        }
+    pub fn create_text(&mut self, queue: &mut PendingEditQueue, page: usize, point: Vec2) {
+        queue.enqueue(EditRequest::CreateText {
+            page: PageId(page as u32),
+            point,
+            font_size: 14.0,
+        });
     }
 
     pub fn request_snapshot(&mut self, actor: &PdfiumActor) {
@@ -423,6 +475,11 @@ impl ObjectEditState {
         self.form_editor.as_ref()
     }
 
+    #[cfg(test)]
+    pub(crate) fn form_editor_open(&self) -> bool {
+        self.form_editor.is_some()
+    }
+
     pub fn begin_form_editor(&mut self, page: PageId, point: Vec2, value: String) {
         self.form_editor = Some((page, point, value));
     }
@@ -431,17 +488,36 @@ impl ObjectEditState {
         self.form_editor = None;
     }
 
+    pub fn cancel_interaction(&mut self) -> bool {
+        let mut cancelled = false;
+        if let Some((_, _, _, original)) = self.drag.take() {
+            self.matrix = Some(original);
+            cancelled = true;
+        }
+        if self.form_editor.take().is_some() {
+            cancelled = true;
+        }
+        if self.form_rx.take().is_some() {
+            self.form_field = None;
+            self.form_page = None;
+            cancelled = true;
+        }
+        self.form_probe = None;
+        self.form_probe_miss = None;
+        cancelled
+    }
+
     pub fn update_form_editor(&mut self, value: String) {
         if let Some((_, _, editor)) = self.form_editor.as_mut() {
             *editor = value;
         }
     }
 
-    pub fn commit_form_editor(&mut self, actor: &PdfiumActor) {
+    pub fn commit_form_editor(&mut self, actor: &PdfiumActor, queue: &mut PendingEditQueue) {
         let Some((page, point, value)) = self.form_editor.take() else {
             return;
         };
-        self.set_form_field(actor, page.0 as usize, point, value);
+        self.set_form_field(actor, queue, page.0 as usize, point, value);
     }
 
     pub fn take_status(&mut self) -> Option<String> {
@@ -474,5 +550,38 @@ impl ObjectEditState {
             egui::Stroke::new(1.0, Color32::from_rgb(0, 122, 255)),
             egui::StrokeKind::Outside,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancel_interaction_restores_drag_matrix_and_clears_form_state() {
+        let original = ObjectMatrix {
+            a: 1.0,
+            b: 0.0,
+            c: 0.0,
+            d: 1.0,
+            e: 10.0,
+            f: 20.0,
+        };
+        let moved = ObjectMatrix {
+            e: 50.0,
+            f: 60.0,
+            ..original
+        };
+        let mut state = ObjectEditState::default();
+        state.selected = Some((0, 3));
+        state.matrix = Some(moved);
+        state.drag = Some((0, 3, Vec2::new(10.0, 20.0), original));
+        state.form_editor = Some((PageId(0), Vec2::new(0.0, 0.0), "value".into()));
+        assert!(state.cancel_interaction());
+        assert!(state.drag.is_none());
+        let matrix = state.matrix.expect("matrix restored");
+        assert_eq!((matrix.e, matrix.f), (10.0, 20.0));
+        assert!(state.form_editor.is_none());
+        assert!(!state.cancel_interaction());
     }
 }

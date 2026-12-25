@@ -6,6 +6,7 @@ use std::sync::Once;
 mod commands;
 mod editor;
 mod error;
+mod impact;
 mod model;
 mod save;
 mod serial;
@@ -20,7 +21,8 @@ pub use commands::{current_document, with_current_document, WatermarkSnapshot};
 pub use editor::{DirtyState, DocumentEditor, PendingSession, SaveOutcome};
 pub use error::{EngineError, Result};
 
-pub use form::{FormFieldInfo, FormHandler};
+pub use form::{FormFieldInfo, FormHandler, FormWidgetInfo};
+pub use impact::{AffectedPages, EditImpact, Scope};
 pub use layer::{Layer, LayerRegistry};
 pub use model::annotation::{
     Annotation, AnnotationSubtype, AnnotationVectorSnapshot, AppearancePath, PathOp, Rgb,

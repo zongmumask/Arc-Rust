@@ -3,6 +3,8 @@ use arc_pdf_worker::{ActorError, PdfiumActor};
 use egui::{Color32, Context, FontId, Pos2, Rect as EguiRect, TextureHandle, Ui, Vec2 as EguiVec2};
 use futures::channel::oneshot;
 
+use crate::pending_edit::{EditRequest, PendingEditQueue};
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum OverlayAction {
     Lookup,
@@ -184,6 +186,7 @@ struct MarkupPanel {
     page: usize,
     quads: Vec<Rect>,
     text: String,
+    color: (f32, f32, f32),
 }
 
 #[derive(Clone)]
@@ -201,13 +204,13 @@ pub struct OverlayState {
     panel_rect: Option<EguiRect>,
     icon_textures: Option<Vec<TextureHandle>>,
     icon_dark: Option<bool>,
-    markup_created: bool,
+    markup_created: Option<usize>,
     annotation: Option<AnnotationPanel>,
     annotation_rect: Option<EguiRect>,
     annotation_rx: Option<oneshot::Receiver<Result<Option<arc_pdf_model::AnnotationState>, ActorError>>>,
     annotation_pending_subtype: Option<arc_pdf_model::MarkupSubtype>,
-    annotation_updated: bool,
-    annotation_deleted: bool,
+    annotation_updated: Option<usize>,
+    annotation_deleted: Option<usize>,
     trash_texture: Option<TextureHandle>,
     status: Option<String>,
 }
@@ -220,13 +223,13 @@ impl Default for OverlayState {
             panel_rect: None,
             icon_textures: None,
             icon_dark: None,
-            markup_created: false,
+            markup_created: None,
             annotation: None,
             annotation_rect: None,
             annotation_rx: None,
             annotation_pending_subtype: None,
-            annotation_updated: false,
-            annotation_deleted: false,
+            annotation_updated: None,
+            annotation_deleted: None,
             trash_texture: None,
             status: None,
         }
@@ -310,25 +313,49 @@ impl OverlayState {
         });
     }
 
-    fn delete_annotation(&mut self, actor: &PdfiumActor, annot: &AnnotationPanel) {
-        let _ = actor.remove_annotation(PageId(annot.page as u32), annot.index);
+    fn delete_annotation(&mut self, queue: &mut PendingEditQueue, annot: &AnnotationPanel) {
+        queue.enqueue(EditRequest::RemoveAnnotation {
+            page: PageId(annot.page as u32),
+            index: annot.index,
+        });
         self.dismiss_annotation();
-        self.annotation_deleted = true;
+        self.annotation_deleted = Some(annot.page);
     }
 
-    pub fn open_markup(&mut self, bounds: EguiRect, page: usize, quads: Vec<Rect>, text: String) {
+    pub fn open_markup(
+        &mut self,
+        bounds: EguiRect,
+        page: usize,
+        quads: Vec<Rect>,
+        text: String,
+        color: (f32, f32, f32),
+    ) {
         self.dismiss_annotation();
         self.markup = Some(MarkupPanel {
             bounds,
             page,
             quads,
             text,
+            color,
         });
     }
 
     pub fn dismiss_markup(&mut self) {
         self.markup = None;
         self.panel_rect = None;
+    }
+
+    pub fn dismiss_transient(&mut self) -> bool {
+        let had_context = self.context.take().is_some();
+        let had_markup = self.markup.is_some();
+        let had_annotation = self.annotation.is_some() || self.annotation_rect.is_some();
+        if had_markup {
+            self.dismiss_markup();
+        }
+        if had_annotation {
+            self.dismiss_annotation();
+        }
+        had_context || had_markup || had_annotation
     }
 
     pub fn markup_bounds(&self) -> Option<(usize, EguiRect)> {
@@ -362,6 +389,23 @@ impl OverlayState {
             || self.annotation_rect.is_some_and(|rect| rect.contains(pos))
     }
 
+    pub fn blocking_rects(&self) -> Vec<EguiRect> {
+        let mut rects = Vec::new();
+        if let Some((menu_pos, _, _)) = &self.context {
+            rects.push(EguiRect::from_min_size(
+                *menu_pos,
+                EguiVec2::new(240.0, 300.0),
+            ));
+        }
+        if let Some(rect) = self.panel_rect {
+            rects.push(rect);
+        }
+        if let Some(rect) = self.annotation_rect {
+            rects.push(rect);
+        }
+        rects
+    }
+
     /// Currently open annotation editor, used to suppress the hover outline on
     /// the already-selected annotation (macOS `showHoverDashedOutline` guard).
     pub fn selected_annotation(&self) -> Option<(usize, usize)> {
@@ -370,8 +414,8 @@ impl OverlayState {
             .map(|panel| (panel.page, panel.index))
     }
 
-    pub fn take_markup_created(&mut self) -> bool {
-        std::mem::take(&mut self.markup_created)
+    pub fn take_markup_created(&mut self) -> Option<usize> {
+        self.markup_created.take()
     }
 
     pub fn annotation_contents(&self) -> String {
@@ -381,12 +425,12 @@ impl OverlayState {
             .unwrap_or_default()
     }
 
-    pub fn take_annotation_updated(&mut self) -> bool {
-        std::mem::take(&mut self.annotation_updated)
+    pub fn take_annotation_updated(&mut self) -> Option<usize> {
+        self.annotation_updated.take()
     }
 
-    pub fn take_annotation_deleted(&mut self) -> bool {
-        std::mem::take(&mut self.annotation_deleted)
+    pub fn take_annotation_deleted(&mut self) -> Option<usize> {
+        self.annotation_deleted.take()
     }
 
     fn icons(&mut self, ctx: &Context, dark: bool, fg: Color32) -> Option<&Vec<TextureHandle>> {
@@ -418,7 +462,13 @@ impl OverlayState {
         self.icon_textures.as_ref()
     }
 
-    pub fn poll(&mut self, ctx: &Context, actor: &PdfiumActor) {
+    pub fn poll(
+        &mut self,
+        ctx: &Context,
+        actor: &PdfiumActor,
+        queue: &mut PendingEditQueue,
+    ) {
+        let _ = actor;
         if let Some(mut rx) = self.annotation_rx.take() {
             match rx.try_recv() {
                 Ok(Some(Ok(Some(state)))) => {
@@ -433,8 +483,12 @@ impl OverlayState {
                         if let Some(subtype) = self.annotation_pending_subtype.take() {
                             state.subtype_raw = subtype.as_raw();
                         }
-                        let _ = actor.update_annotation(state.page, state.index, state);
-                        self.annotation_updated = true;
+                        queue.enqueue(EditRequest::UpdateAnnotation {
+                            page: state.page,
+                            index: state.index,
+                            state,
+                        });
+                        self.annotation_updated = Some(panel.page);
                     }
                     ctx.request_repaint();
                 }
@@ -444,12 +498,14 @@ impl OverlayState {
                 Err(_) => {}
             }
         }
+        queue.flush(actor);
     }
 
     pub fn ui(
         &mut self,
         ui: &mut Ui,
         actor: &PdfiumActor,
+        queue: &mut PendingEditQueue,
         bounds: Option<EguiRect>,
         annotation_bounds: Option<EguiRect>,
         blur_source: impl Fn(Pos2) -> Option<(egui::TextureId, EguiRect)>,
@@ -628,13 +684,13 @@ impl OverlayState {
                                 page: PageId(panel_state.page as u32),
                                 style: MarkupStyle {
                                     subtype,
-                                    color: (0.98, 0.82, 0.25),
+                                    color: panel_state.color,
                                 },
                                 quads: panel_state.quads.clone(),
                             };
-                            let _ = actor.create_markup(edit);
+                            queue.enqueue(EditRequest::Markup(edit));
                             self.dismiss_markup();
-                            self.markup_created = true;
+                            self.markup_created = Some(panel_state.page);
                         }
                         4 => {
                             if let Some(quad) = panel_state.quads.first() {
@@ -653,9 +709,9 @@ impl OverlayState {
                                     line_width: 1.0,
                                     contents: panel_state.text.clone(),
                                 };
-                                let _ = actor.create_annotation(edit);
+                                queue.enqueue(EditRequest::Annotation(edit));
                                 self.dismiss_markup();
-                                self.markup_created = true;
+                                self.markup_created = Some(panel_state.page);
                             }
                         }
                         5 => {
@@ -983,7 +1039,7 @@ impl OverlayState {
                             )
                             .clicked()
                         {
-                            self.delete_annotation(actor, &annot);
+                            self.delete_annotation(queue, &annot);
                         }
                         if dismiss {
                             if contents != annot.contents && !contents.is_empty() {
@@ -996,6 +1052,7 @@ impl OverlayState {
                 }
             }
         }
+        queue.flush(actor);
         action
     }
 }
@@ -1066,7 +1123,14 @@ mod tests {
             .expect("document info");
         let mut overlays = OverlayState::default();
         let bounds = EguiRect::from_min_size(Pos2::new(300.0, 200.0), EguiVec2::new(100.0, 20.0));
-        overlays.open_markup(bounds, 0, vec![arc_pdf_model::Rect::new(10.0, 10.0, 100.0, 20.0)], "hello".into());
+        let color = (0.2, 0.4, 0.8);
+        overlays.open_markup(
+            bounds,
+            0,
+            vec![arc_pdf_model::Rect::new(10.0, 10.0, 100.0, 20.0)],
+            "hello".into(),
+            color,
+        );
         let ctx = Context::default();
         let screen = EguiRect::from_min_size(Pos2::ZERO, EguiVec2::new(900.0, 900.0));
         let panel = markup_panel_rect(bounds, screen);
@@ -1079,7 +1143,7 @@ mod tests {
         };
         input.events = vec![Event::PointerMoved(center)];
         let mut output = ctx.run_ui(input, |ui| {
-            overlays.ui(ui, &actor, Some(bounds), None, |_| None, crate::paint::TextureFormat::Rgba8Unorm);
+            overlays.ui(ui, &actor, &mut PendingEditQueue::new(), Some(bounds), None, |_| None, crate::paint::TextureFormat::Rgba8Unorm);
         });
         output.textures_delta.clear();
 
@@ -1094,7 +1158,7 @@ mod tests {
             modifiers: Default::default(),
         }];
         let mut output = ctx.run_ui(input, |ui| {
-            overlays.ui(ui, &actor, Some(bounds), None, |_| None, crate::paint::TextureFormat::Rgba8Unorm);
+            overlays.ui(ui, &actor, &mut PendingEditQueue::new(), Some(bounds), None, |_| None, crate::paint::TextureFormat::Rgba8Unorm);
         });
         output.textures_delta.clear();
 
@@ -1109,10 +1173,69 @@ mod tests {
             modifiers: Default::default(),
         }];
         let mut output = ctx.run_ui(input, |ui| {
-            overlays.ui(ui, &actor, Some(bounds), None, |_| None, crate::paint::TextureFormat::Rgba8Unorm);
+            overlays.ui(ui, &actor, &mut PendingEditQueue::new(), Some(bounds), None, |_| None, crate::paint::TextureFormat::Rgba8Unorm);
         });
         output.textures_delta.clear();
 
-        assert!(overlays.take_markup_created(), "highlight click should dismiss the panel");
+        assert!(
+            overlays.take_markup_created().is_some(),
+            "highlight click should dismiss the panel"
+        );
+        let annotations = futures::executor::block_on(actor.annotations())
+            .expect("annotations")
+            .expect("ok");
+        let highlight = annotations
+            .iter()
+            .find(|annot| annot.subtype == arc_pdfium::AnnotationSubtype::Highlight)
+            .expect("highlight created");
+        let actual = [highlight.color.0, highlight.color.1, highlight.color.2];
+        let expected = [color.0, color.1, color.2];
+        for (actual, expected) in actual.into_iter().zip(expected) {
+            assert!(
+                (actual - expected).abs() < 1.0 / 255.0 + 1e-3,
+                "created highlight must use the toolbar color: {:?} != {:?}",
+                highlight.color,
+                color
+            );
+        }
+    }
+
+    #[test]
+    fn dismiss_transient_clears_context_markup_and_annotation() {
+        let mut overlays = OverlayState::default();
+        assert!(!overlays.dismiss_transient());
+        overlays.open_context(
+            Pos2::new(10.0, 10.0),
+            "text".into(),
+            std::path::PathBuf::from("sample.pdf"),
+        );
+        assert!(overlays.covers(Pos2::new(20.0, 20.0)));
+        assert!(overlays.dismiss_transient());
+        assert!(!overlays.covers(Pos2::new(20.0, 20.0)));
+        assert!(!overlays.dismiss_transient());
+
+        let bounds = EguiRect::from_min_size(Pos2::new(300.0, 200.0), EguiVec2::new(100.0, 20.0));
+        overlays.open_markup(
+            bounds,
+            0,
+            vec![arc_pdf_model::Rect::new(10.0, 10.0, 100.0, 20.0)],
+            "hello".into(),
+            crate::workmode_toolbar::DEFAULT_MARKUP_COLOR,
+        );
+        assert!(overlays.markup_bounds().is_some());
+        assert!(overlays.dismiss_transient());
+        assert!(overlays.markup_bounds().is_none());
+
+        overlays.open_annotation(
+            0,
+            0,
+            AnnotationPanelStyle::Markup,
+            String::new(),
+            Color32::WHITE,
+        );
+        assert!(overlays.selected_annotation().is_some());
+        assert!(overlays.dismiss_transient());
+        assert!(overlays.selected_annotation().is_none());
+        assert!(!overlays.dismiss_transient());
     }
 }

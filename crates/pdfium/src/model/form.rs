@@ -12,6 +12,15 @@ pub struct FormFieldInfo {
     pub rect: Rect,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct FormWidgetInfo {
+    pub name: String,
+    pub field_type: i32,
+    pub flags: i32,
+    pub value: String,
+    pub rect: Rect,
+}
+
 pub struct FormHandler<'doc> {
     pub(crate) handle: NonNull<sys::fpdf_form_handle_t__>,
     _doc: PhantomData<&'doc ()>,
@@ -162,6 +171,91 @@ impl<'doc> FormHandler<'doc> {
                 raw.top - raw.bottom,
             ),
         })
+    }
+
+    pub fn widgets_on_page(&self, page: &Page<'_>) -> Vec<FormWidgetInfo> {
+        let count = serial::with_pdfium(|| unsafe {
+            sys::FPDFPage_GetAnnotCount(page.handle.as_ptr())
+        });
+        let height = match page.size() {
+            Ok(size) => size.height,
+            Err(_) => return Vec::new(),
+        };
+        let mut widgets = Vec::new();
+        for index in 0..count.max(0) {
+            let annot = serial::with_pdfium(|| unsafe {
+                sys::FPDFPage_GetAnnot(page.handle.as_ptr(), index)
+            });
+            let Some(annot) = NonNull::new(annot) else {
+                continue;
+            };
+            let subtype = serial::with_pdfium(|| unsafe {
+                sys::FPDFAnnot_GetSubtype(annot.as_ptr())
+            });
+            if subtype != 20 {
+                serial::with_pdfium(|| unsafe { sys::FPDFPage_CloseAnnot(annot.as_ptr()) });
+                continue;
+            }
+            let mut raw = sys::FS_RECTF {
+                left: 0.0,
+                bottom: 0.0,
+                right: 0.0,
+                top: 0.0,
+            };
+            let rect_ok = serial::with_pdfium(|| unsafe {
+                sys::FPDFAnnot_GetRect(annot.as_ptr(), &mut raw)
+            }) != 0;
+            if !rect_ok {
+                serial::with_pdfium(|| unsafe { sys::FPDFPage_CloseAnnot(annot.as_ptr()) });
+                continue;
+            }
+            let field_type = serial::with_pdfium(|| unsafe {
+                sys::FPDFAnnot_GetFormFieldType(self.handle.as_ptr(), annot.as_ptr())
+            });
+            let flags = serial::with_pdfium(|| unsafe {
+                sys::FPDFAnnot_GetFormFieldFlags(self.handle.as_ptr(), annot.as_ptr())
+            });
+            let name = self.name_of(annot);
+            let value = self.value_of(annot);
+            serial::with_pdfium(|| unsafe { sys::FPDFPage_CloseAnnot(annot.as_ptr()) });
+            widgets.push(FormWidgetInfo {
+                name,
+                field_type,
+                flags,
+                value,
+                rect: Rect::new(
+                    raw.left,
+                    height - raw.top,
+                    raw.right - raw.left,
+                    raw.top - raw.bottom,
+                ),
+            });
+        }
+        widgets
+    }
+
+    fn name_of(&self, annot: NonNull<sys::fpdf_annotation_t__>) -> String {
+        let len = serial::with_pdfium(|| unsafe {
+            sys::FPDFAnnot_GetFormFieldName(
+                self.handle.as_ptr(),
+                annot.as_ptr(),
+                std::ptr::null_mut(),
+                0,
+            )
+        });
+        let mut units = vec![0u16; len as usize / 2 + 1];
+        serial::with_pdfium(|| unsafe {
+            sys::FPDFAnnot_GetFormFieldName(
+                self.handle.as_ptr(),
+                annot.as_ptr(),
+                units.as_mut_ptr(),
+                len,
+            );
+        });
+        while units.last() == Some(&0) {
+            units.pop();
+        }
+        String::from_utf16_lossy(&units)
     }
 
     pub fn set_text_field_value(&self, point: (f64, f64), value: &str, page: &Page<'_>) -> bool {

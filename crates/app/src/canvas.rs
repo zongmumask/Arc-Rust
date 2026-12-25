@@ -1,6 +1,11 @@
+mod input;
+
 use arc_pdf_model::{ContentGeneration, PageId, TextSelection};
 use arc_pdf_search::TextSearchHit;
-use arc_pdf_worker::{ActorError, DocumentInfo, PdfiumActor, RenderGuard};
+use arc_pdf_worker::{
+    ActorError, AffectedPages, DocumentInfo, EditImpact, PdfiumActor, PendingEditOutcome,
+    RenderGuard, Scope,
+};
 use arc_pdfium::{
     AnnotationSnapshot, AnnotationSubtype, AnnotationVectorSnapshot, LinkSnapshot, Raster, Rgb,
     VectorGeometry,
@@ -15,6 +20,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::paint::{paint_batch, PaintBatch, PaintBlendMode, TextureFormat};
+use crate::pending_edit::{
+    CompletedEdit, EditFailure, EditId, EditKind, EditRequest, EditValue, PendingEditQueue,
+    PreviewToken,
+};
 
 const MAX_PAGE_TEXTURES: usize = 6;
 const MAX_TILE_TEXTURES: usize = 128;
@@ -80,6 +89,21 @@ pub struct ReaderState {
     /// Per-page `cropBoxOffset` (macOS `Page.cropBoxOffset`), loaded on demand.
     crop_offsets: HashMap<usize, (f32, f32)>,
     crop_offset_pending: HashMap<usize, oneshot::Receiver<Result<(f32, f32), ActorError>>>,
+    document_id: u64,
+    annotations_revision: u64,
+    hit_index: input::PageHitIndex,
+    form_index: input::FormHitIndex,
+    text_index_pending: HashMap<usize, oneshot::Receiver<Result<arc_pdf_model::TextModel, ActorError>>>,
+    form_index_pending: HashMap<usize, oneshot::Receiver<Result<Vec<arc_pdfium::FormWidgetInfo>, ActorError>>>,
+    loaded_text_pages: HashSet<usize>,
+    loaded_form_pages: HashSet<usize>,
+    pending_hit: Option<input::PendingHit>,
+    pointer_press: Option<PointerPress>,
+    pending_form_probe: Option<PendingFormProbe>,
+    last_click: Option<(Pos2, f64, u32)>,
+    frame_cursor: Option<(input::PageCursor, bool)>,
+    floating_rects: Vec<Rect>,
+    page_ids: HashSet<Id>,
     /// Single hover hit-test cache, mirroring macOS `ReadToolController.cachedElement`.
     cached_element: HoverElement,
     cached_element_point: Option<(usize, arc_pdf_model::Vec2)>,
@@ -99,7 +123,9 @@ pub struct ReaderState {
     selection_pending: Option<SelectionRequest>,
     hover_token: u64,
     last_hover_point: Option<(usize, i32, i32)>,
-    hover_pending: Option<(u64, oneshot::Receiver<Result<Option<usize>, ActorError>>)>,
+    hover_pending: Option<(u64, input::HitRevision, oneshot::Receiver<Result<Option<usize>, ActorError>>)>,
+    hover_text_hint: Option<bool>,
+    pending_link_click: Option<(Pos2, arc_pdfium::LinkTarget)>,
     current_page: usize,
     last_visible_log: String,
     scroll_offset: f32,
@@ -135,6 +161,11 @@ pub struct ReaderState {
     pub last_status: Option<String>,
     pub overlays: crate::overlays::OverlayState,
     pub pending_overlay_action: Option<crate::overlays::OverlayAction>,
+    pub pending_edits: PendingEditQueue,
+    pub pending_page_edit_completions: Vec<CompletedEdit>,
+    pub pending_edit_applied: Vec<EditId>,
+    pub pending_edit_messages: Vec<String>,
+    pending_create_text: Option<(usize, arc_pdf_model::Vec2)>,
 }
 
 struct PageIndicatorState {
@@ -358,24 +389,80 @@ impl ReadHover {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 struct SelectionState {
     anchor: Option<PagePoint>,
     head: Option<PagePoint>,
     selection: Option<TextSelection>,
     request_id: u64,
+    gesture_id: u64,
+    gesture_page: Option<usize>,
+    revision: input::HitRevision,
+    word: bool,
     releasing: bool,
     committed: bool,
 }
 
+impl Default for SelectionState {
+    fn default() -> Self {
+        Self {
+            anchor: None,
+            head: None,
+            selection: None,
+            request_id: 0,
+            gesture_id: 0,
+            gesture_page: None,
+            revision: input::HitRevision::default(),
+            word: false,
+            releasing: false,
+            committed: false,
+        }
+    }
+}
+
+impl SelectionState {
+    fn has_activity(&self) -> bool {
+        self.anchor.is_some()
+            || self.head.is_some()
+            || self.selection.is_some()
+            || self.releasing
+            || self.committed
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PointerPress {
+    pos: Pos2,
+    page: usize,
+    time: f64,
+    button: egui::PointerButton,
+    form_hit: bool,
+    form_probe: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FormProbeFallback {
+    Text,
+    PointAnnotation,
+    FillSign,
+    Eraser,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PendingFormProbe {
+    page: usize,
+    press: Pos2,
+    release: Pos2,
+    rect: Rect,
+    scale: f32,
+    press_point: arc_pdf_model::Vec2,
+    release_point: arc_pdf_model::Vec2,
+    probe_point: arc_pdf_model::Vec2,
+    fallback: FormProbeFallback,
+}
+
 #[derive(Debug)]
 enum SelectionRequest {
-    HitPoint {
-        token: u64,
-        page: PageId,
-        word: bool,
-        rx: oneshot::Receiver<Result<Option<usize>, ActorError>>,
-    },
     HitDrag {
         token: u64,
         page: PageId,
@@ -384,10 +471,47 @@ enum SelectionRequest {
         start_rx: oneshot::Receiver<Result<Option<usize>, ActorError>>,
         end_rx: oneshot::Receiver<Result<Option<usize>, ActorError>>,
     },
+    ReplayDrag {
+        token: u64,
+        page: PageId,
+        anchor: usize,
+        rx: oneshot::Receiver<Result<Option<usize>, ActorError>>,
+    },
     Range {
         token: u64,
         rx: oneshot::Receiver<Result<Option<TextSelection>, ActorError>>,
     },
+}
+
+fn edit_kind_refreshes_at_submit(kind: EditKind) -> bool {
+    matches!(
+        kind,
+        EditKind::Markup
+            | EditKind::Annotation
+            | EditKind::FillSign
+            | EditKind::UpdateAnnotation
+            | EditKind::RemoveAnnotation
+            | EditKind::MoveInk
+    )
+}
+
+fn edit_kind_touches_annotations(kind: EditKind) -> bool {
+    matches!(
+        kind,
+        EditKind::Markup
+            | EditKind::Annotation
+            | EditKind::FillSign
+            | EditKind::FormField
+            | EditKind::UpdateAnnotation
+            | EditKind::RemoveAnnotation
+            | EditKind::MoveInk
+            | EditKind::RotatePage
+            | EditKind::DeletePage
+            | EditKind::MovePage
+            | EditKind::InsertBlankPage
+            | EditKind::AppendPages
+            | EditKind::InsertPages
+    )
 }
 
 impl ReaderState {
@@ -424,6 +548,21 @@ impl ReaderState {
             linked_pages: HashSet::new(),
             crop_offsets: HashMap::new(),
             crop_offset_pending: HashMap::new(),
+            document_id: 1,
+            annotations_revision: 0,
+            hit_index: input::PageHitIndex::default(),
+            form_index: input::FormHitIndex::default(),
+            text_index_pending: HashMap::new(),
+            form_index_pending: HashMap::new(),
+            loaded_text_pages: HashSet::new(),
+            loaded_form_pages: HashSet::new(),
+            pending_hit: None,
+            pointer_press: None,
+            pending_form_probe: None,
+            last_click: None,
+            frame_cursor: None,
+            floating_rects: Vec::new(),
+            page_ids: HashSet::new(),
             cached_element: HoverElement::None,
             cached_element_point: None,
             vector_geometry: HashMap::new(),
@@ -438,6 +577,8 @@ impl ReaderState {
             hover_token: 0,
             last_hover_point: None,
             hover_pending: None,
+            hover_text_hint: None,
+            pending_link_click: None,
             current_page: 0,
             last_visible_log: String::new(),
             scroll_offset: 0.0,
@@ -457,7 +598,7 @@ impl ReaderState {
             pending_markup_click: None,
             ink_drag: None,
             markup_tool: crate::workmode_toolbar::MarkupTool::Select,
-            markup_color: (0.98, 0.82, 0.25),
+            markup_color: crate::workmode_toolbar::DEFAULT_MARKUP_COLOR,
             markup_width: 2.0,
             markup_draft: None,
             fillsign_tool: None,
@@ -467,6 +608,117 @@ impl ReaderState {
             last_status: None,
             overlays: crate::overlays::OverlayState::default(),
             pending_overlay_action: None,
+            pending_edits: PendingEditQueue::new(),
+            pending_page_edit_completions: Vec::new(),
+            pending_edit_applied: Vec::new(),
+            pending_edit_messages: Vec::new(),
+            pending_create_text: None,
+        }
+    }
+
+    pub fn begin_edit_preview(&mut self) -> PreviewToken {
+        self.pending_edits.begin_preview()
+    }
+
+    pub fn enqueue_edit(&mut self, request: EditRequest) -> EditId {
+        self.pending_edits.enqueue(request)
+    }
+
+    pub fn poll_pending_edits(&mut self, actor: &PdfiumActor) {
+        self.pending_edits.flush(actor);
+        let completed = self.pending_edits.poll();
+        self.apply_completed_edits(actor, completed);
+    }
+
+    pub fn apply_completed_edits(&mut self, actor: &PdfiumActor, completed: Vec<CompletedEdit>) {
+        for completion in completed {
+            self.apply_edit_completion(actor, &completion);
+            if completion.kind.is_page_structure() {
+                self.pending_page_edit_completions.push(completion);
+            }
+        }
+    }
+
+    fn apply_edit_completion(&mut self, actor: &PdfiumActor, completion: &CompletedEdit) {
+        match &completion.outcome {
+            PendingEditOutcome::Changed { impact, generation } => {
+                self.pending_edit_applied.push(completion.edit_id);
+                self.apply_edit_generation(*generation);
+                if impact.affects_annotations() {
+                    self.apply_impact_refresh(actor, impact);
+                    if !edit_kind_refreshes_at_submit(completion.kind) {
+                        self.annotations_changed = true;
+                    }
+                }
+                if matches!(
+                    completion.kind,
+                    EditKind::CreateImage
+                        | EditKind::CreateText
+                        | EditKind::SetObjectMatrix
+                        | EditKind::RemoveObject
+                        | EditKind::ReorderObject
+                ) {
+                    self.objects.invalidate_loaded();
+                    self.pending_edit_messages
+                        .push("Object updated".to_owned());
+                }
+                if let EditValue::Text(_, _) = &completion.value {
+                    if let Some((page, point)) = self.pending_create_text.take() {
+                        self.pending_text_click = Some((page, point));
+                    }
+                }
+            }
+            PendingEditOutcome::Unchanged { generation } => {
+                self.apply_edit_generation(*generation);
+                if matches!(completion.kind, EditKind::CreateText) {
+                    self.pending_create_text = None;
+                }
+            }
+            PendingEditOutcome::Failed { error } => {
+                let failure = EditFailure {
+                    edit_id: completion.edit_id,
+                    kind: completion.kind,
+                    error: error.clone(),
+                };
+                self.pending_edit_messages.push(failure.label());
+                if completion.preview_matched {
+                    self.rollback_preview(completion.kind);
+                }
+                if edit_kind_touches_annotations(completion.kind) {
+                    self.refresh_hit_data(actor);
+                    self.annotations_changed = true;
+                }
+                if matches!(
+                    completion.kind,
+                    EditKind::CreateImage
+                        | EditKind::CreateText
+                        | EditKind::SetObjectMatrix
+                        | EditKind::RemoveObject
+                        | EditKind::ReorderObject
+                ) {
+                    self.objects.invalidate_loaded();
+                }
+                if matches!(completion.kind, EditKind::CreateText) {
+                    self.pending_create_text = None;
+                }
+            }
+        }
+    }
+
+    fn rollback_preview(&mut self, kind: EditKind) {
+        match kind {
+            EditKind::Markup | EditKind::Annotation => {
+                self.clear_selection();
+                self.overlays.dismiss_markup();
+                self.overlays.dismiss_annotation();
+            }
+            EditKind::FillSign => {
+                self.fillsign_prompt = None;
+            }
+            EditKind::MoveInk => {
+                self.ink_drag = None;
+            }
+            _ => {}
         }
     }
 
@@ -488,20 +740,21 @@ impl ReaderState {
             font_size: 14.0,
             image_bytes: Some(bytes),
         };
-        let _ = actor.create_fill_sign(edit);
-        self.refresh_hit_data(actor);
+        self.pending_edits.begin_preview();
+        self.pending_edits.enqueue(EditRequest::FillSign(edit));
+        self.pending_edits.flush(actor);
     }
 
     pub fn set_work_mode(&mut self, mode: crate::pdf_toolbar::WorkMode) {
         if self.work_mode != mode {
             self.work_mode = mode;
-            self.clear_hover_state();
+            self.on_tool_switch();
         }
     }
 
     pub fn set_fill_sign_tool(&mut self, tool: crate::workmode_toolbar::FillSignTool) {
         use crate::workmode_toolbar::FillSignTool as UiTool;
-        self.fillsign_tool = match tool {
+        let next = match tool {
             UiTool::Selection | UiTool::Hand => None,
             UiTool::Text => Some(arc_pdf_model::FillSignTool::Text),
             UiTool::Date => Some(arc_pdf_model::FillSignTool::Date),
@@ -511,6 +764,10 @@ impl ReaderState {
             UiTool::Stamp => Some(arc_pdf_model::FillSignTool::Stamp),
             UiTool::Image => Some(arc_pdf_model::FillSignTool::Image),
         };
+        if self.fillsign_tool != next {
+            self.on_tool_switch();
+        }
+        self.fillsign_tool = next;
         self.fillsign_prompt = None;
     }
 
@@ -519,10 +776,60 @@ impl ReaderState {
     /// `load_links`): `FPDFLink_LoadWebLinks` loads a page's whole text layer,
     /// so scanning all pages on open caused a multi-GB memory spike.
     fn refresh_hit_data(&mut self, actor: &PdfiumActor) {
+        self.annotations_revision = self.annotations_revision.wrapping_add(1);
+        self.form_index.clear();
+        self.form_index_pending.clear();
+        self.loaded_form_pages.clear();
         self.annotations_pending = Some(actor.annotations());
         self.links.clear();
         self.links_pending.clear();
         self.linked_pages.clear();
+    }
+
+    pub fn apply_impact_refresh(&mut self, actor: &PdfiumActor, impact: &EditImpact) {
+        let pages = match impact.affected_pages() {
+            AffectedPages::All => {
+                self.refresh_hit_data(actor);
+                return;
+            }
+            AffectedPages::Pages(pages) => pages,
+        };
+        let page_count = self.page_count();
+        if pages.iter().any(|page| page.0 as usize >= page_count) {
+            self.refresh_hit_data(actor);
+            return;
+        }
+        match impact.scope() {
+            Scope::Comments => self.reload_annotations(actor),
+            Scope::Form => {
+                self.reload_annotations(actor);
+                for page in pages {
+                    let page = page.0 as usize;
+                    self.form_index.remove_page(page);
+                    self.form_index_pending.remove(&page);
+                    self.loaded_form_pages.remove(&page);
+                }
+            }
+            Scope::Links => {
+                self.reload_annotations(actor);
+                for page in pages {
+                    let page = page.0 as usize;
+                    self.links.retain(|link| link.page.0 as usize != page);
+                    self.links_pending.remove(&page);
+                    self.linked_pages.remove(&page);
+                }
+            }
+            Scope::Full | Scope::Content | Scope::Metadata => self.refresh_hit_data(actor),
+        }
+    }
+
+    fn reload_annotations(&mut self, actor: &PdfiumActor) {
+        self.annotations_revision = self.annotations_revision.wrapping_add(1);
+        self.annotations_pending = Some(actor.annotations());
+    }
+
+    fn refresh_annotation_page(&mut self, actor: &PdfiumActor, page: PageId) {
+        self.apply_impact_refresh(actor, &EditImpact::page(Scope::Comments, page));
     }
 
     pub fn refresh_annotations(&mut self, actor: &PdfiumActor) {
@@ -575,7 +882,7 @@ impl ReaderState {
     ) {
         if self.markup_tool != tool {
             self.markup_draft = None;
-            self.clear_selection();
+            self.on_tool_switch();
         }
         self.markup_tool = tool;
         self.markup_color = color;
@@ -668,6 +975,9 @@ impl ReaderState {
         active: bool,
         hint: Option<crate::inspector::InspectorPanel>,
     ) {
+        if self.edit_mode_active != active {
+            self.on_tool_switch();
+        }
         self.edit_mode_active = active;
         self.inspector_hint = hint;
         if active {
@@ -754,11 +1064,77 @@ impl ReaderState {
         if generation != self.content_generation {
             self.content_generation = generation;
             self.invalidate_generation();
+            self.invalidate_hit_caches();
+            self.cancel_pending_pointer_gesture();
+            if self.selection.has_activity() {
+                self.clear_selection();
+            }
         }
+    }
+
+    fn hit_revision(&self) -> input::HitRevision {
+        input::HitRevision {
+            document: self.document_id,
+            content: self.content_generation,
+            annotations: self.annotations_revision,
+        }
+    }
+
+    fn invalidate_hit_caches(&mut self) {
+        self.hit_index.clear();
+        self.form_index.clear();
+        self.text_index_pending.clear();
+        self.form_index_pending.clear();
+        self.loaded_text_pages.clear();
+        self.loaded_form_pages.clear();
+        self.last_hover_point = None;
+        self.hover_text_hint = None;
+        self.hover_token = self.hover_token.wrapping_add(1);
+        self.hover_pending = None;
+        self.pending_form_probe = None;
+    }
+
+    fn cancel_pending_pointer_gesture(&mut self) {
+        if let Some(mut pending) = self.pending_hit.take() {
+            pending.pending.gesture.cancel();
+        }
+        self.selection_pending = None;
+        self.pending_link_click = None;
+        self.pending_form_probe = None;
+    }
+
+    fn on_tool_switch(&mut self) {
+        if let Some(pending) = self.pending_hit.as_mut() {
+            pending.pending.gesture.on_tool_switch();
+        }
+        self.pending_hit = None;
+        self.selection_pending = None;
+        if self.selection.has_activity() {
+            self.clear_selection();
+        }
+        self.pointer_press = None;
+        self.pending_link_click = None;
+        self.pending_form_probe = None;
+        self.clear_hover_state();
+    }
+
+    pub fn on_document_switched(&mut self) {
+        self.document_id = self.document_id.wrapping_add(1);
+        self.invalidate_hit_caches();
+        self.cancel_pending_pointer_gesture();
+        self.pointer_press = None;
+        self.last_click = None;
+        self.pending_link_click = None;
+        if self.selection.has_activity() {
+            self.clear_selection();
+        }
+        self.clear_hover_state();
     }
 
     pub fn reload_document(&mut self, info: DocumentInfo, actor: &PdfiumActor) {
         self.wheel_zoom.stop();
+        self.document_id = self.document_id.wrapping_add(1);
+        self.annotations_revision = self.annotations_revision.wrapping_add(1);
         self.content_generation = info.generation.0;
         self.generation = info.generation.0;
         self.cache.invalidate_generation(self.generation);
@@ -771,6 +1147,11 @@ impl ReaderState {
         self.links_pending.clear();
         self.crop_offsets.clear();
         self.crop_offset_pending.clear();
+        self.invalidate_hit_caches();
+        self.cancel_pending_pointer_gesture();
+        self.pointer_press = None;
+        self.last_click = None;
+        self.pending_link_click = None;
         self.refresh_hit_data(actor);
         self.invalidate_annotation_layers();
         self.search_hits.clear();
@@ -866,17 +1247,55 @@ impl ReaderState {
     fn next_selection_token(&mut self) -> u64 {
         self.selection.request_id = self.selection.request_id.wrapping_add(1);
         self.selection_pending = None;
+        self.pending_hit = None;
         self.selection.request_id
     }
 
     pub fn clear_selection(&mut self) {
         let request_id = self.next_selection_token();
+        let gesture_id = self.selection.gesture_id.wrapping_add(1);
         self.selection = SelectionState {
             request_id,
+            gesture_id,
+            revision: self.hit_revision(),
             ..Default::default()
         };
         self.overlays.dismiss_markup();
         crate::logger::selection_log(format_args!("clear token={request_id}"));
+    }
+
+    pub fn cancel_gesture(&mut self) -> bool {
+        let mut cancelled = false;
+        if self.ink_drag.take().is_some() {
+            cancelled = true;
+        }
+        if self.pending_markup_click.take().is_some() {
+            cancelled = true;
+        }
+        if self.markup_draft.take().is_some() {
+            cancelled = true;
+        }
+        if self.fillsign_prompt.take().is_some() {
+            cancelled = true;
+        }
+        if self.objects.cancel_interaction() {
+            cancelled = true;
+        }
+        if let Some(mut pending) = self.pending_hit.take() {
+            pending.pending.gesture.cancel();
+            cancelled = true;
+        }
+        if self.selection.has_activity()
+            || self.selection_pending.is_some()
+        {
+            self.clear_selection();
+            cancelled = true;
+        }
+        self.pointer_press = None;
+        if self.overlays.dismiss_transient() {
+            cancelled = true;
+        }
+        cancelled
     }
 
     fn begin_selection(
@@ -884,39 +1303,44 @@ impl ReaderState {
         actor: &PdfiumActor,
         at: PagePoint,
         word: bool,
-        page_origin: Pos2,
-        scale: f32,
+        press_screen: Pos2,
+        page_rect: Rect,
     ) {
+        self.pending_edits.begin_preview();
         let token = self.next_selection_token();
+        let gesture_id = self.selection.gesture_id.wrapping_add(1);
+        let revision = self.hit_revision();
         crate::logger::selection_log(format_args!(
-            "begin anchor=({:.2},{:.2})@page{} page_origin=({:.2},{:.2}) scale={:.4} word={} token={}",
-            at.x, at.y, at.page, page_origin.x, page_origin.y, scale, word, token
+            "begin anchor=({:.2},{:.2})@page{} press=({:.2},{:.2}) word={} token={} gesture={}",
+            at.x, at.y, at.page, press_screen.x, press_screen.y, word, token, gesture_id
         ));
         self.selection = SelectionState {
             anchor: Some(at),
             head: Some(at),
             request_id: token,
+            gesture_id,
+            gesture_page: Some(at.page),
+            revision,
+            word,
             ..Default::default()
         };
         self.overlays.dismiss_markup();
         self.overlays.dismiss_annotation();
-        self.request_selection_hit(actor, at, word, token);
-    }
-
-    fn request_selection_hit(
-        &mut self,
-        actor: &PdfiumActor,
-        at: PagePoint,
-        word: bool,
-        token: u64,
-    ) {
         let page = PageId(at.page as u32);
         let rx = actor.hit_test_text(page, arc_pdf_model::Vec2::new(at.x, at.y));
+        let gesture = input::DeferredReplay::new(
+            at.page,
+            press_screen,
+            arc_pdf_model::Vec2::new(at.x, at.y),
+            page_rect,
+            word,
+        );
+        let hit_token = input::HitToken::new(gesture_id, token, at.page, revision);
+        self.pending_hit = Some(input::PendingHit::new(hit_token, gesture, rx));
         crate::logger::selection_log(format_args!(
             "hit_point page={} point=({:.2},{:.2}) word={} token={}",
             at.page, at.x, at.y, word, token
         ));
-        self.selection_pending = Some(SelectionRequest::HitPoint { token, page, word, rx });
     }
 
     fn request_drag_selection(&mut self, actor: &PdfiumActor, anchor: PagePoint, head: PagePoint) {
@@ -942,12 +1366,23 @@ impl ReaderState {
     fn finish_selection(&mut self, actor: &PdfiumActor, ctx: &Context) {
         self.selection.anchor = None;
         self.selection.head = None;
+        if let Some(pending) = self.pending_hit.as_mut() {
+            if !pending.pending.gesture.released_before_hit() {
+                let press = pending.pending.gesture.press;
+                let press_page = pending.pending.gesture.press_page;
+                pending
+                    .pending
+                    .gesture
+                    .on_release(press, Some(press_page), true);
+            }
+        }
         crate::logger::selection_log(format_args!(
-            "finish pending={} releasing_will_wait={}",
+            "finish pending_hit={} pending_request={} releasing_will_wait={}",
+            self.pending_hit.is_some(),
             self.selection_pending.is_some(),
             self.selection.releasing
         ));
-        if self.selection_pending.is_some() {
+        if self.pending_hit.is_some() || self.selection_pending.is_some() {
             self.selection.releasing = true;
             ctx.request_repaint_after(Duration::from_millis(16));
         } else {
@@ -982,20 +1417,20 @@ impl ReaderState {
             ctx.request_repaint();
             return;
         };
-        // Swift `showSelectionPanelIfNeeded` / GPUI `SelectionCommitted`:
-        // a markup tool creates the annotation directly; otherwise show the
-        // anchored markup panel only after mouse-up commits the gesture.
         if let Some(subtype) = self.markup_subtype() {
+            let page = selection.page;
             let edit = arc_pdf_worker::MarkupEdit {
-                page: selection.page,
+                page,
                 style: arc_pdf_model::MarkupStyle {
                     subtype,
                     color: self.markup_color,
                 },
                 quads: selection.rects,
             };
-            let _ = actor.create_markup(edit);
-            self.refresh_hit_data(actor);
+            self.pending_edits.enqueue(EditRequest::Markup(edit));
+            self.pending_edits.flush(actor);
+            self.annotations_changed = true;
+            self.refresh_annotation_page(actor, page);
             self.clear_selection();
             self.overlays.dismiss_annotation();
         } else if !selection.rects.is_empty() {
@@ -1029,13 +1464,17 @@ impl ReaderState {
                 selection.page.0 as usize,
                 selection.rects.clone(),
                 selection.text.clone(),
+                self.markup_color,
             );
         }
         ctx.request_repaint();
     }
 
     fn apply_selection(&mut self, actor: &PdfiumActor, ctx: &Context, selection: TextSelection, token: u64) {
-        if token != self.selection.request_id || self.selection.committed {
+        if token != self.selection.request_id
+            || self.selection.committed
+            || !self.selection.revision.matches(&self.hit_revision())
+        {
             crate::logger::selection_log(format_args!(
                 "apply_dropped token={} request_id={} committed={} page={} start={} count={}",
                 token,
@@ -1064,34 +1503,135 @@ impl ReaderState {
         }
     }
 
+    fn apply_replay_plan(
+        &mut self,
+        actor: &PdfiumActor,
+        ctx: &Context,
+        plan: input::ReplayPlan,
+    ) {
+        match plan {
+            input::ReplayPlan::Discard => {}
+            input::ReplayPlan::Finish => {
+                self.selection_pending = None;
+                self.commit_selection(actor, ctx);
+            }
+            input::ReplayPlan::ApplyAnchor { page, char_index } => {
+                let token = self.selection.request_id;
+                let word = self.selection.word;
+                crate::logger::selection_log(format_args!(
+                    "replay anchor page={page} index={char_index} token={token}"
+                ));
+                let range_rx = actor.select_text(
+                    PageId(page as u32),
+                    char_index,
+                    char_index,
+                    token,
+                    word,
+                );
+                self.selection_pending = Some(SelectionRequest::Range { token, rx: range_rx });
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
+            input::ReplayPlan::Click {
+                page,
+                char_index,
+                word,
+            } => {
+                let token = self.selection.request_id;
+                crate::logger::selection_log(format_args!(
+                    "replay click page={page} index={char_index} word={word} token={token}"
+                ));
+                let range_rx = actor.select_text(
+                    PageId(page as u32),
+                    char_index,
+                    char_index,
+                    token,
+                    word,
+                );
+                self.selection_pending = Some(SelectionRequest::Range { token, rx: range_rx });
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
+            input::ReplayPlan::Drag {
+                page,
+                anchor_index,
+                head,
+            } => {
+                let token = self.next_selection_token();
+                crate::logger::selection_log(format_args!(
+                    "replay drag page={page} anchor={anchor_index} head=({:.2},{:.2}) token={token}",
+                    head.x, head.y
+                ));
+                let head_rx = actor.hit_test_text(PageId(page as u32), head);
+                self.selection_pending = Some(SelectionRequest::ReplayDrag {
+                    token,
+                    page: PageId(page as u32),
+                    anchor: anchor_index,
+                    rx: head_rx,
+                });
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
+        }
+    }
+
     fn poll_selection(&mut self, actor: &PdfiumActor, ctx: &Context) {
+        if (self.selection.has_activity() || self.pending_hit.is_some() || self.selection_pending.is_some())
+            && !self.selection.revision.matches(&self.hit_revision())
+        {
+            crate::logger::selection_log(format_args!("discard stale selection revision"));
+            self.pending_hit = None;
+            self.selection_pending = None;
+            self.clear_selection();
+            return;
+        }
+        if let Some(mut pending) = self.pending_hit.take() {
+            let current = input::HitToken::new(
+                self.selection.gesture_id,
+                self.selection.request_id,
+                self.selection
+                    .gesture_page
+                    .unwrap_or(pending.pending.token.page),
+                self.selection.revision,
+            );
+            match pending.rx.try_recv() {
+                Ok(Some(Ok(hit))) => {
+                    if !pending.pending.is_current(&current)
+                        || !pending
+                            .pending
+                            .token
+                            .revision
+                            .matches(&self.hit_revision())
+                    {
+                        crate::logger::selection_log(format_args!(
+                            "hit_point_stale token={:?} current={:?}",
+                            pending.pending.token, current
+                        ));
+                    } else {
+                        crate::logger::selection_log(format_args!(
+                            "hit_point_result hit={hit:?} gesture={} token={}",
+                            pending.pending.token.gesture_id,
+                            pending.pending.token.request_id
+                        ));
+                        let plan = pending.pending.replay_plan(hit);
+                        self.apply_replay_plan(actor, ctx, plan);
+                    }
+                }
+                Ok(None) => {
+                    self.pending_hit = Some(pending);
+                    ctx.request_repaint_after(Duration::from_millis(16));
+                }
+                Ok(Some(Err(error))) => {
+                    log::debug!("selection hit test failed: {error}");
+                    if self.selection.releasing {
+                        self.selection_pending = None;
+                        self.commit_selection(actor, ctx);
+                    }
+                }
+                Err(_) => {}
+            }
+        }
         let Some(request) = self.selection_pending.take() else {
             return;
         };
         match request {
-            SelectionRequest::HitPoint {
-                token,
-                page,
-                word,
-                mut rx,
-            } => match rx.try_recv() {
-                Ok(Some(Ok(Some(index)))) if token == self.selection.request_id => {
-                    crate::logger::selection_log(format_args!(
-                        "hit_point_result index={} word={} token={}",
-                        index, word, token
-                    ));
-                    let range_rx = actor.select_text(page, index, index, token, word);
-                    self.selection_pending = Some(SelectionRequest::Range { token, rx: range_rx });
-                    ctx.request_repaint_after(Duration::from_millis(16));
-                }
-                Ok(None) => {
-                    self.selection_pending =
-                        Some(SelectionRequest::HitPoint { token, page, word, rx });
-                    ctx.request_repaint_after(Duration::from_millis(16));
-                }
-                Ok(Some(Err(error))) => log::debug!("selection hit test failed: {error}"),
-                _ => {}
-            },
             SelectionRequest::HitDrag {
                 token,
                 page,
@@ -1100,6 +1640,9 @@ impl ReaderState {
                 mut start_rx,
                 mut end_rx,
             } => {
+                if token != self.selection.request_id {
+                    return;
+                }
                 if start.is_none() {
                     match start_rx.try_recv() {
                         Ok(Some(Ok(index))) => start = index,
@@ -1123,11 +1666,7 @@ impl ReaderState {
                     }
                 }
                 if let (Some(start), Some(end)) = (start, end) {
-                    if token == self.selection.request_id
-                        && start != usize::MAX
-                        && end != usize::MAX
-                        && start != end
-                    {
+                    if start != usize::MAX && end != usize::MAX && start != end {
                         crate::logger::selection_log(format_args!(
                             "hit_drag_result start={} end={} token={}",
                             start, end, token
@@ -1147,6 +1686,48 @@ impl ReaderState {
                         end_rx,
                     });
                     ctx.request_repaint_after(Duration::from_millis(16));
+                }
+            }
+            SelectionRequest::ReplayDrag {
+                token,
+                page,
+                anchor,
+                mut rx,
+            } => {
+                if token != self.selection.request_id {
+                    return;
+                }
+                match rx.try_recv() {
+                    Ok(Some(Ok(index))) => {
+                        let (start, end) = match index {
+                            Some(index) => (anchor.min(index), anchor.max(index)),
+                            None => (anchor, anchor),
+                        };
+                        crate::logger::selection_log(format_args!(
+                            "replay_drag_result anchor={} end={:?} token={}",
+                            anchor, index, token
+                        ));
+                        let range_rx = actor.select_text(page, start, end, token, false);
+                        self.selection_pending = Some(SelectionRequest::Range { token, rx: range_rx });
+                        ctx.request_repaint_after(Duration::from_millis(16));
+                    }
+                    Ok(None) => {
+                        self.selection_pending = Some(SelectionRequest::ReplayDrag {
+                            token,
+                            page,
+                            anchor,
+                            rx,
+                        });
+                        ctx.request_repaint_after(Duration::from_millis(16));
+                    }
+                    Ok(Some(Err(error))) => {
+                        log::debug!("selection replay drag hit failed: {error}");
+                        if self.selection.releasing {
+                            self.selection_pending = None;
+                            self.commit_selection(actor, ctx);
+                        }
+                    }
+                    Err(_) => {}
                 }
             }
             SelectionRequest::Range { token, mut rx } => match rx.try_recv() {
@@ -1176,7 +1757,296 @@ impl ReaderState {
                 self.crop_offset_pending
                     .insert(page, actor.crop_box_offset(PageId(page as u32)));
             }
+            if !self.loaded_text_pages.contains(&page)
+                && !self.text_index_pending.contains_key(&page)
+            {
+                self.text_index_pending
+                    .insert(page, actor.extract_text(PageId(page as u32)));
+            }
+            if !self.loaded_form_pages.contains(&page)
+                && !self.form_index_pending.contains_key(&page)
+            {
+                self.form_index_pending
+                    .insert(page, actor.form_widgets(PageId(page as u32)));
+            }
         }
+    }
+
+    fn poll_hit_indexes(&mut self, ctx: &Context) {
+        let mut text_pending = std::mem::take(&mut self.text_index_pending);
+        let mut remaining_text = HashMap::new();
+        for (page, mut receiver) in text_pending.drain() {
+            match receiver.try_recv() {
+                Ok(Some(Ok(model))) => {
+                    let height = self.page_unrotated_size(page).y;
+                    let rotation = self
+                        .info
+                        .page_rotations
+                        .get(page)
+                        .copied()
+                        .unwrap_or(0) as i32;
+                    self.hit_index.set_page(page, &model, height, rotation);
+                    self.loaded_text_pages.insert(page);
+                    ctx.request_repaint();
+                }
+                Ok(Some(Err(error))) => {
+                    log::debug!("text index unavailable for page {page}: {error}");
+                }
+                Ok(None) => {
+                    remaining_text.insert(page, receiver);
+                }
+                Err(_) => {}
+            }
+        }
+        self.text_index_pending = remaining_text;
+        let mut form_pending = std::mem::take(&mut self.form_index_pending);
+        let mut remaining_forms = HashMap::new();
+        for (page, mut receiver) in form_pending.drain() {
+            match receiver.try_recv() {
+                Ok(Some(Ok(widgets))) => {
+                    let candidates = widgets
+                        .into_iter()
+                        .map(|widget| input::FormWidgetCandidate {
+                            page,
+                            rect: widget.rect,
+                            name: widget.name,
+                            field_type: widget.field_type,
+                            flags: widget.flags,
+                            value: widget.value,
+                        })
+                        .collect();
+                    self.form_index.set_page(page, candidates);
+                    self.loaded_form_pages.insert(page);
+                    ctx.request_repaint();
+                }
+                Ok(Some(Err(error))) => {
+                    log::debug!("form index unavailable for page {page}: {error}");
+                    self.form_index.mark_unavailable(page);
+                    self.loaded_form_pages.insert(page);
+                    ctx.request_repaint();
+                }
+                Ok(None) => {
+                    remaining_forms.insert(page, receiver);
+                }
+                Err(_) => {
+                    self.form_index.mark_unavailable(page);
+                    self.loaded_form_pages.insert(page);
+                }
+            }
+        }
+        self.form_index_pending = remaining_forms;
+    }
+
+    fn page_rotation(&self, page: usize) -> input::PageRotation {
+        input::PageRotation::from_pdfium(
+            self.info.page_rotations.get(page).copied().unwrap_or(0) as i32,
+        )
+    }
+
+    fn page_transform(
+        &self,
+        page: usize,
+        page_rect: Rect,
+        scale: f32,
+    ) -> input::PageTransform {
+        let size = self
+            .info
+            .page_sizes
+            .get(page)
+            .copied()
+            .unwrap_or(arc_pdf_model::Size::new(612.0, 792.0));
+        input::PageTransform::new(
+            page_rect,
+            Vec2::new(size.width, size.height),
+            scale,
+            self.crop_offset(page),
+            self.page_rotation(page),
+        )
+    }
+
+    fn page_unrotated_size(&self, page: usize) -> Vec2 {
+        let size = self
+            .info
+            .page_sizes
+            .get(page)
+            .copied()
+            .unwrap_or(arc_pdf_model::Size::new(612.0, 792.0));
+        if self.page_rotation(page).swaps_axes() {
+            Vec2::new(size.height, size.width)
+        } else {
+            Vec2::new(size.width, size.height)
+        }
+    }
+
+    fn page_tool(&self) -> input::PageTool {
+        use crate::pdf_toolbar::WorkMode;
+        use crate::workmode_toolbar::MarkupTool as Tool;
+        if self.edit_mode_active {
+            return input::PageTool::Edit;
+        }
+        match self.work_mode {
+            WorkMode::Read => input::PageTool::Read,
+            WorkMode::Markup => match self.markup_tool {
+                Tool::Select => input::PageTool::MarkupSelect,
+                Tool::Hand => input::PageTool::Hand,
+                Tool::Highlight | Tool::Strikeout | Tool::Underline | Tool::Squiggly => {
+                    input::PageTool::MarkupText
+                }
+                Tool::Pen
+                | Tool::Highlighter
+                | Tool::Note
+                | Tool::Rectangle
+                | Tool::Circle
+                | Tool::Line
+                | Tool::Arrow
+                | Tool::Emoji => {
+                    if matches!(self.markup_tool, Tool::Note | Tool::Emoji) {
+                        input::PageTool::MarkupPoint
+                    } else {
+                        input::PageTool::MarkupDraw
+                    }
+                }
+                Tool::Eraser => input::PageTool::Eraser,
+            },
+            WorkMode::FillSign => {
+                if self.fillsign_tool.is_some() {
+                    input::PageTool::FillSign
+                } else {
+                    input::PageTool::MarkupSelect
+                }
+            }
+            _ => input::PageTool::MarkupSelect,
+        }
+    }
+
+    fn page_router(
+        &self,
+        page: usize,
+        page_rect: Rect,
+        scale: f32,
+    ) -> input::PageRouter {
+        let transform = self.page_transform(page, page_rect, scale);
+        let unrotated = transform.unrotated_size();
+        let mut router = input::PageRouter::new();
+        let page_links: Vec<&LinkSnapshot> = self
+            .links
+            .iter()
+            .filter(|link| link.page.0 as usize == page)
+            .collect();
+        for (i, link) in page_links.iter().enumerate() {
+            let top_left = pdf_rect_to_top_left(link.rect, unrotated.y);
+            let screen = transform.unrotated_rect_to_screen(model_rect_to_egui(top_left));
+            let order = page_links.len().saturating_sub(1 + i) as u32;
+            router.add(
+                input::Hit::rect(
+                    page,
+                    input::Layer::Link,
+                    order,
+                    input::Owner::Link {
+                        page,
+                        target: link.target.clone(),
+                    },
+                    screen,
+                )
+                .with_cursor(CursorIcon::PointingHand),
+            );
+        }
+        let page_annotations: Vec<&AnnotationSnapshot> = self
+            .annotations
+            .iter()
+            .filter(|annot| annot.page.0 as usize == page)
+            .collect();
+        for (i, annot) in page_annotations.iter().enumerate() {
+            let owner = input::Owner::Annotation {
+                page,
+                index: annot.index,
+                subtype: annot.subtype,
+            };
+            let cursor = match annot.subtype {
+                AnnotationSubtype::Text | AnnotationSubtype::Ink | AnnotationSubtype::Stamp => {
+                    CursorIcon::Grab
+                }
+                AnnotationSubtype::Link => CursorIcon::PointingHand,
+                _ => CursorIcon::Default,
+            };
+            let hit = if annot.quads.is_empty() {
+                input::Hit::rect(
+                    page,
+                    input::Layer::Annotation,
+                    i as u32,
+                    owner,
+                    transform.unrotated_rect_to_screen(model_rect_to_egui(annot.rect)),
+                )
+            } else {
+                let rects: Vec<Rect> = annot
+                    .quads
+                    .iter()
+                    .map(|quad| {
+                        let xs = [quad[0], quad[2], quad[4], quad[6]];
+                        let ys = [quad[1], quad[3], quad[5], quad[7]];
+                        let min_x = xs.iter().copied().fold(f32::INFINITY, f32::min);
+                        let max_x = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                        let min_y = ys.iter().copied().fold(f32::INFINITY, f32::min);
+                        let max_y = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                        let top_left = pdf_rect_to_top_left(
+                            arc_pdf_model::Rect::new(
+                                min_x,
+                                min_y,
+                                max_x - min_x,
+                                max_y - min_y,
+                            ),
+                            unrotated.y,
+                        );
+                        transform.unrotated_rect_to_screen(model_rect_to_egui(top_left))
+                    })
+                    .collect();
+                input::Hit::rect(page, input::Layer::Annotation, i as u32, owner, Rect::NOTHING)
+                    .with_rects(rects)
+            };
+            router.add(
+                hit.with_cursor(cursor)
+                    .with_draggable(annot.subtype == AnnotationSubtype::Ink),
+            );
+        }
+        for (i, candidate) in self.form_index.candidates(page).iter().enumerate() {
+            let screen = transform.unrotated_rect_to_screen(model_rect_to_egui(candidate.rect));
+            router.add(input::Hit::rect(
+                page,
+                input::Layer::Form,
+                i as u32,
+                input::Owner::Form {
+                    page,
+                    field_name: candidate.name.clone(),
+                    field_type: candidate.field_type,
+                    read_only: candidate.read_only(),
+                },
+                screen,
+            ));
+        }
+        if let Some(index) = self.hit_index.page(page) {
+            if index.usable {
+                for character in &index.characters {
+                    if character.is_break {
+                        continue;
+                    }
+                    let screen = transform.unrotated_rect_to_screen(model_rect_to_egui(character.rect));
+                    router.add(
+                        input::Hit::rect(
+                            page,
+                            input::Layer::Text,
+                            character.index as u32,
+                            input::Owner::Text {
+                                page,
+                                char_index: Some(character.index),
+                            },
+                            screen,
+                        )
+                        .with_cursor(CursorIcon::Text),
+                    );
+                }
+            }
+        }
+        router
     }
 
     fn poll_visible_metadata(&mut self, ctx: &Context) {
@@ -1236,10 +2106,21 @@ impl ReaderState {
     }
 
     fn poll_hover_cursor(&mut self, ctx: &Context) {
-        if let Some((token, mut rx)) = self.hover_pending.take() {
+        if let Some((token, revision, mut rx)) = self.hover_pending.take() {
             match rx.try_recv() {
                 Ok(Some(Ok(hit))) => {
-                    if token == self.hover_token {
+                    if token == self.hover_token && revision.matches(&self.hit_revision()) {
+                        self.hover_text_hint = Some(hit.is_some());
+                        if let Some((page, point)) = self.cached_element_point {
+                            if self.hit_index.page(page).is_some_and(|index| index.usable) {
+                                let _ = self.hit_index.compare_with_actor(
+                                    page,
+                                    point,
+                                    input::TEXT_HIT_TOLERANCE,
+                                    hit,
+                                );
+                            }
+                        }
                         let element = self.resolve_cached_element(hit.is_some());
                         if element != self.cached_element {
                             self.cached_element = element;
@@ -1248,7 +2129,7 @@ impl ReaderState {
                     }
                 }
                 Ok(None) => {
-                    self.hover_pending = Some((token, rx));
+                    self.hover_pending = Some((token, revision, rx));
                     ctx.request_repaint_after(Duration::from_millis(16));
                 }
                 Ok(Some(Err(error))) => log::debug!("hover text hit test failed: {error}"),
@@ -1261,6 +2142,7 @@ impl ReaderState {
         self.last_hover_point = None;
         self.cached_element = HoverElement::None;
         self.cached_element_point = None;
+        self.hover_text_hint = None;
         self.hover_token = self.hover_token.wrapping_add(1);
         self.hover_pending = None;
     }
@@ -1322,6 +2204,7 @@ impl ReaderState {
     }
 
     fn select_annotation(&mut self, page: usize, index: usize) {
+        self.pending_edits.begin_preview();
         let Some(annot) = self
             .annotations
             .iter()
@@ -1391,10 +2274,20 @@ impl ReaderState {
         } else if !matches!(self.cached_element, HoverElement::Text) {
             self.cached_element = HoverElement::None;
         }
+        if let input::TextIndexOutcome::Candidate(_) =
+            self.hit_index
+                .candidate_at(page, point, input::TEXT_HIT_TOLERANCE)
+        {
+            self.hover_text_hint = Some(true);
+        }
 
         let token = self.hover_token.wrapping_add(1);
         self.hover_token = token;
-        self.hover_pending = Some((token, actor.hit_test_text(PageId(page as u32), point)));
+        self.hover_pending = Some((
+            token,
+            self.hit_revision(),
+            actor.hit_test_text(PageId(page as u32), point),
+        ));
     }
 
     /// Mirrors macOS `ReadToolController.cursorForElement`.
@@ -1605,8 +2498,11 @@ impl ReaderState {
     }
 
     fn commit_annotation(&mut self, actor: &PdfiumActor, edit: arc_pdf_model::AnnotationEdit) {
-        let _ = actor.create_annotation(edit);
-        self.refresh_hit_data(actor);
+        let page = edit.page;
+        self.pending_edits.enqueue(EditRequest::Annotation(edit));
+        self.pending_edits.flush(actor);
+        self.annotations_changed = true;
+        self.refresh_annotation_page(actor, page);
     }
 
     fn finish_markup_draft(&mut self, actor: &PdfiumActor, page: usize) {
@@ -1651,6 +2547,7 @@ impl ReaderState {
     }
 
     fn commit_point_annotation(&mut self, actor: &PdfiumActor, page: usize, point: arc_pdf_model::Vec2) {
+        self.pending_edits.begin_preview();
         use crate::workmode_toolbar::MarkupTool;
         let (kind, color, contents) = match self.markup_tool {
             MarkupTool::Note => (
@@ -1693,8 +2590,15 @@ impl ReaderState {
         let Some(target) = target.cloned() else {
             return;
         };
-        let _ = actor.remove_annotation(PageId(page as u32), target.index);
-        self.refresh_hit_data(actor);
+        let page_id = PageId(page as u32);
+        self.pending_edits
+            .enqueue(EditRequest::RemoveAnnotation {
+                page: page_id,
+                index: target.index,
+            });
+        self.pending_edits.flush(actor);
+        self.annotations_changed = true;
+        self.refresh_annotation_page(actor, page_id);
     }
 
     fn paint_markup_draft(
@@ -1742,6 +2646,7 @@ impl ReaderState {
         let Some(tool) = self.fillsign_tool else {
             return;
         };
+        self.pending_edits.begin_preview();
         match tool {
             FillSignTool::Text | FillSignTool::Date => {
                 self.fillsign_prompt = Some((page, point, tool, String::new()));
@@ -1791,8 +2696,9 @@ impl ReaderState {
             | arc_pdf_model::FillSignTool::Stamp => (32.0, 32.0),
             arc_pdf_model::FillSignTool::Image => (140.0, 140.0),
         };
+        let page_id = PageId(page as u32);
         let edit = arc_pdf_model::FillSignEdit {
-            page: PageId(page as u32),
+            page: page_id,
             tool,
             rect: arc_pdf_model::Rect::new(point.x, point.y, size.0, size.1),
             text,
@@ -1801,8 +2707,10 @@ impl ReaderState {
             font_size: 14.0,
             image_bytes,
         };
-        let _ = actor.create_fill_sign(edit);
-        self.refresh_hit_data(actor);
+        self.pending_edits.enqueue(EditRequest::FillSign(edit));
+        self.pending_edits.flush(actor);
+        self.annotations_changed = true;
+        self.refresh_annotation_page(actor, page_id);
     }
 
     fn draw_fillsign_prompt(&mut self, ctx: &Context, actor: &PdfiumActor) {
@@ -1872,29 +2780,355 @@ impl ReaderState {
             });
         if done {
             self.objects.update_form_editor(value);
-            self.objects.commit_form_editor(actor);
+            self.objects.commit_form_editor(actor, &mut self.pending_edits);
             self.objects.request_snapshot(actor);
         } else if cancelled {
             self.objects.cancel_form_editor();
         }
     }
 
+    fn pointer_env(&self, ctx: &Context, viewport: Rect) -> input::PointerEnv {
+        let modal_open = ctx.any_popup_open()
+            || ctx.memory(|memory| {
+                memory.areas().visible_layer_ids().into_iter().any(|layer| {
+                    if layer.id == egui::Id::unique("selection_overlays") {
+                        return false;
+                    }
+                    matches!(layer.order, egui::Order::Foreground | egui::Order::Middle)
+                })
+            });
+        let mut overlay_rects = self.overlays.blocking_rects();
+        overlay_rects.extend(self.floating_rects.iter().copied());
+        let other_widget_drag = ctx
+            .dragged_id()
+            .is_some_and(|id| !self.page_ids.contains(&id));
+        input::PointerEnv {
+            viewport,
+            modal_open,
+            other_widget_drag,
+            overlay_rects,
+            other_area_rects: Vec::new(),
+        }
+    }
+
+    fn replay_deferred_form_miss(
+        &mut self,
+        actor: &PdfiumActor,
+        ctx: &Context,
+        pending: PendingFormProbe,
+    ) {
+        match pending.fallback {
+            FormProbeFallback::Text => {
+                let anchor = PagePoint {
+                    page: pending.page,
+                    x: pending.press_point.x,
+                    y: pending.press_point.y,
+                };
+                self.begin_selection(actor, anchor, false, pending.press, pending.rect);
+                if !input::click_within_threshold(
+                    pending.press,
+                    pending.release,
+                    input::CLICK_DISTANCE_THRESHOLD,
+                ) {
+                    let head = PagePoint {
+                        page: pending.page,
+                        x: pending.release_point.x,
+                        y: pending.release_point.y,
+                    };
+                    self.selection.head = Some(head);
+                    self.request_drag_selection(actor, anchor, head);
+                }
+                self.finish_selection(actor, ctx);
+            }
+            FormProbeFallback::PointAnnotation => {
+                self.commit_point_annotation(actor, pending.page, pending.release_point);
+            }
+            FormProbeFallback::FillSign => {
+                self.begin_fillsign(actor, pending.page, pending.release_point);
+            }
+            FormProbeFallback::Eraser => {
+                self.erase_annotation_at(
+                    actor,
+                    pending.page,
+                    pending.rect,
+                    pending.scale,
+                    pending.release,
+                );
+            }
+        }
+    }
+
+    fn handle_page_press(
+        &mut self,
+        actor: &PdfiumActor,
+        page: usize,
+        rect: Rect,
+        transform: &input::PageTransform,
+        router: &input::PageRouter,
+        pos: Pos2,
+        tool: input::PageTool,
+        time: f64,
+    ) {
+        let point = transform.screen_to_unrotated(pos);
+        let hit = router.top(pos, tool).map(|hit| hit.owner.clone());
+        let form_hit = matches!(hit, Some(input::Owner::Form { .. }));
+        let form_probe = !form_hit
+            && !matches!(
+                hit,
+                Some(input::Owner::Link { .. }) | Some(input::Owner::Annotation { .. })
+            )
+            && self.form_index.state(page) != input::FormPageState::Loaded;
+        self.pointer_press = Some(PointerPress {
+            pos,
+            page,
+            time,
+            button: egui::PointerButton::Primary,
+            form_hit,
+            form_probe,
+        });
+        self.pending_markup_click = None;
+        self.ink_drag = None;
+        self.pending_link_click = None;
+        match hit {
+            Some(input::Owner::Link { target, .. }) => {
+                self.clear_selection();
+                self.overlays.dismiss_annotation();
+                self.pending_link_click = Some((pos, target));
+            }
+            Some(input::Owner::Annotation {
+                page: hit_page,
+                index,
+                subtype,
+            }) if hit_page == page => {
+                self.clear_selection();
+                match annotation_panel_style(subtype) {
+                    crate::overlays::AnnotationPanelStyle::Markup => {
+                        self.pending_markup_click = Some((page, index, pos));
+                    }
+                    _ => {
+                        self.select_annotation(page, index);
+                        if subtype == AnnotationSubtype::Ink {
+                            self.pending_edits.begin_preview();
+                            self.ink_drag = Some((page, index, pos, Vec2::ZERO));
+                        }
+                    }
+                }
+            }
+            Some(input::Owner::Form { .. }) => {
+                self.clear_selection();
+                self.overlays.dismiss_annotation();
+            }
+            _ if form_probe => {
+                self.clear_selection();
+                self.overlays.dismiss_annotation();
+            }
+            _ => {
+                self.begin_selection(
+                    actor,
+                    PagePoint {
+                        page,
+                        x: point.x,
+                        y: point.y,
+                    },
+                    false,
+                    pos,
+                    rect,
+                );
+            }
+        }
+    }
+
+    fn handle_page_release(
+        &mut self,
+        actor: &PdfiumActor,
+        ctx: &Context,
+        page: usize,
+        rect: Rect,
+        transform: &input::PageTransform,
+        pos: Pos2,
+    ) {
+        if let Some((press, target)) = self.pending_link_click.take() {
+            if input::click_within_threshold(press, pos, input::CLICK_DISTANCE_THRESHOLD) {
+                self.pending_overlay_action = Some(match target {
+                    arc_pdfium::LinkTarget::Uri(url) => {
+                        crate::overlays::OverlayAction::OpenUri(url)
+                    }
+                    arc_pdfium::LinkTarget::Destination { page, y } => {
+                        crate::overlays::OverlayAction::GoToDestination { page, y }
+                    }
+                });
+                self.clear_selection();
+            }
+        }
+        if let Some((pending_page, index, _)) = self.pending_markup_click.take() {
+            if pending_page == page {
+                self.select_annotation(pending_page, index);
+            }
+        }
+        if let Some((ink_page, index, _, delta)) = self.ink_drag.take() {
+            if delta.x.abs() > 0.01 || delta.y.abs() > 0.01 {
+                self.commit_ink_visual_delta(ink_page, index, delta);
+                let page_id = PageId(ink_page as u32);
+                self.pending_edits.enqueue(EditRequest::MoveInk {
+                    page: page_id,
+                    index,
+                    dx: delta.x,
+                    dy: -delta.y,
+                });
+                self.pending_edits.flush(actor);
+                self.annotations_changed = true;
+                self.refresh_annotation_page(actor, page_id);
+            }
+        }
+        if let Some(pending) = self.pending_hit.as_mut() {
+            let gesture_page = pending.pending.token.page;
+            let inside = gesture_page == page && rect.contains(pos);
+            let point = inside.then(|| transform.screen_to_unrotated(pos));
+            pending.pending.gesture.on_release(pos, point, inside);
+        }
+        if self.selection.anchor.is_some()
+            || self.selection_pending.is_some()
+            || self.pending_hit.is_some()
+        {
+            self.finish_selection(actor, ctx);
+        }
+        if let Some(press) = self.pointer_press.filter(|press| press.page == page) {
+            let click = input::click_within_threshold(
+                press.pos,
+                pos,
+                input::CLICK_DISTANCE_THRESHOLD,
+            );
+            let point = transform.screen_to_unrotated(pos);
+            if press.form_hit {
+                if click {
+                    self.objects.form_field_at(actor, page, point);
+                }
+            } else if press.form_probe {
+                let press_point = transform.screen_to_unrotated(press.pos);
+                let probe_point = if click { point } else { press_point };
+                let fallback = if !click {
+                    FormProbeFallback::Text
+                } else if self.fillsign_tool.is_some() {
+                    FormProbeFallback::FillSign
+                } else {
+                    match self.markup_tool {
+                        crate::workmode_toolbar::MarkupTool::Note
+                        | crate::workmode_toolbar::MarkupTool::Emoji => {
+                            FormProbeFallback::PointAnnotation
+                        }
+                        crate::workmode_toolbar::MarkupTool::Eraser => FormProbeFallback::Eraser,
+                        _ => FormProbeFallback::Text,
+                    }
+                };
+                self.objects.form_field_at(actor, page, probe_point);
+                self.pending_form_probe = Some(PendingFormProbe {
+                    page,
+                    press: press.pos,
+                    release: pos,
+                    rect,
+                    scale: transform.scale,
+                    press_point,
+                    release_point: point,
+                    probe_point,
+                    fallback,
+                });
+            } else if click {
+                if self.fillsign_tool.is_some() {
+                    self.begin_fillsign(actor, page, point);
+                } else {
+                    match self.markup_tool {
+                        crate::workmode_toolbar::MarkupTool::Note
+                        | crate::workmode_toolbar::MarkupTool::Emoji => {
+                            self.commit_point_annotation(actor, page, point);
+                        }
+                        crate::workmode_toolbar::MarkupTool::Eraser => {
+                            self.erase_annotation_at(actor, page, rect, transform.scale, pos);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        self.pointer_press = None;
+    }
+
+    fn finalize_pointer_release(&mut self, actor: &PdfiumActor, ctx: &Context, pos: Pos2) {
+        if let Some((press, target)) = self.pending_link_click.take() {
+            if input::click_within_threshold(press, pos, input::CLICK_DISTANCE_THRESHOLD) {
+                self.pending_overlay_action = Some(match target {
+                    arc_pdfium::LinkTarget::Uri(url) => {
+                        crate::overlays::OverlayAction::OpenUri(url)
+                    }
+                    arc_pdfium::LinkTarget::Destination { page, y } => {
+                        crate::overlays::OverlayAction::GoToDestination { page, y }
+                    }
+                });
+                self.clear_selection();
+            }
+        }
+        if let Some((page, index, _)) = self.pending_markup_click.take() {
+            self.select_annotation(page, index);
+        }
+        if let Some((page, index, _, delta)) = self.ink_drag.take() {
+            if delta.x.abs() > 0.01 || delta.y.abs() > 0.01 {
+                self.commit_ink_visual_delta(page, index, delta);
+                let page_id = PageId(page as u32);
+                self.pending_edits.enqueue(EditRequest::MoveInk {
+                    page: page_id,
+                    index,
+                    dx: delta.x,
+                    dy: -delta.y,
+                });
+                self.pending_edits.flush(actor);
+                self.annotations_changed = true;
+                self.refresh_annotation_page(actor, page_id);
+            }
+        }
+        if self.selection.anchor.is_some()
+            || self.selection_pending.is_some()
+            || self.pending_hit.is_some()
+        {
+            self.finish_selection(actor, ctx);
+        }
+        self.pointer_press = None;
+    }
+
     pub fn draw(&mut self, ui: &mut Ui, actor: &PdfiumActor, document_path: &std::path::Path) {
         let ctx = ui.ctx().clone();
+        self.poll_pending_edits(actor);
+        if !self.pending_edits.is_idle() {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
         self.poll_annotations(actor, &ctx);
         self.poll_annotation_appearances(&ctx);
         self.poll_visible_metadata(&ctx);
+        self.poll_hit_indexes(&ctx);
         self.poll_selection(actor, &ctx);
         self.poll_hover_cursor(&ctx);
-        self.overlays.poll(&ctx, actor);
+        self.overlays.poll(&ctx, actor, &mut self.pending_edits);
         if let Some(crate::edit_objects::ObjectStatus::Image(raster)) =
-            self.objects.poll(&ctx, actor)
+            self.objects.poll(&ctx, actor, &mut self.pending_edits)
         {
             self.cache.store_extracted_image(&ctx, &raster);
         }
         if let Some(status) = self.objects.take_status() {
             // surfaced through the status bar by the host app
             self.last_status = Some(status);
+        }
+        if self.objects.form_field().is_some() {
+            self.pending_form_probe = None;
+        }
+        if let Some((miss_page, miss_point)) = self.objects.take_form_probe_miss() {
+            let matches_pending = self.pending_form_probe.is_some_and(|pending| {
+                pending.page == miss_page
+                    && pending.probe_point.x == miss_point.x
+                    && pending.probe_point.y == miss_point.y
+            });
+            if matches_pending {
+                if let Some(pending) = self.pending_form_probe.take() {
+                    self.replay_deferred_form_miss(actor, &ctx, pending);
+                }
+            }
         }
         if let Some(panel) = self.objects.pending_inspector.take() {
             self.pending_inspector_panel = Some(panel);
@@ -1913,7 +3147,9 @@ impl ReaderState {
             }
         }
         let viewport = ui.available_rect_before_wrap();
-        let hover_pos = ui.input(|input| input.pointer.hover_pos());
+        let pointer_env = self.pointer_env(&ctx, viewport);
+        let pointer = ui.input(|input| input::PagePointer::from_egui(input, &pointer_env));
+        let hover_pos = pointer.hover_pos();
         let mut scroll_override = None;
         let mut horizontal_scroll_override = None;
         // pdfcraft's Command/Control+wheel zoom: take the raw factor of the
@@ -1935,7 +3171,7 @@ impl ReaderState {
                 match event {
                     egui::Event::Zoom(z) if z.is_finite() && *z > 0.0 => {
                         factor *= *z as f64;
-                        at = input.pointer.hover_pos();
+                        at = pointer.pos;
                     }
                     egui::Event::MouseWheel {
                         unit,
@@ -1951,7 +3187,7 @@ impl ReaderState {
                         let log_factor = (zoom_speed * points * (delta.x + delta.y)) as f64;
                         if log_factor.is_finite() {
                             factor *= log_factor.exp();
-                            at = input.pointer.hover_pos();
+                            at = pointer.pos;
                         }
                     }
                     egui::Event::MouseWheel { modifiers, .. }
@@ -2083,32 +3319,37 @@ impl ReaderState {
         let raster_scale = scale * pixels_per_point;
         self.update_scale(scale);
 
-        let press_frame = ui.input(|input| input.pointer.primary_pressed());
-        let release_frame = ui.input(|input| input.pointer.primary_released());
-        let pointer_down = ui.input(|input| input.pointer.primary_down());
+        let press_frame = pointer.primary_presses().next().is_some();
+        let pointer_down = pointer.is_down();
         let selection_gesture = !self.edit_mode_active
             && !self.is_draw_markup()
             && self.markup_tool != crate::workmode_toolbar::MarkupTool::Hand;
-        let press_origin = ui.input(|input| input.pointer.press_origin());
-        let press_on_page = press_origin
-            .is_some_and(|pos| self.visible_page_rects.iter().any(|(_, rect)| rect.contains(pos)));
+        let press_on_page = pointer.primary_presses().any(|edge| {
+            !edge.is_blocked()
+                && self
+                    .visible_page_rects
+                    .iter()
+                    .any(|(_, rect)| rect.contains(edge.pos))
+        });
         if press_frame
             && !press_on_page
-            && !press_origin.is_some_and(|pos| self.overlays.covers(pos))
+            && !pointer
+                .primary_presses()
+                .any(|edge| self.overlays.covers(edge.pos))
         {
             self.clear_selection();
             self.overlays.dismiss_annotation();
         }
         // Resolve hover against last frame's page rects so the hover card and
         // cursor react on the same frame the pointer moves.
-        let hovered_page_point = if self.read_hover_active() && !pointer_down {
+        let hovered_page_point = if self.read_hover_active() && !pointer_down && !pointer.blocked.is_blocked() {
             hover_pos.and_then(|pos| {
                 self.visible_page_rects
                     .iter()
                     .find(|(_, rect)| rect.contains(pos))
                     .map(|(page, rect)| {
-                        let view_rect = self.view_page_rect(*rect, *page, scale);
-                        (*page, screen_to_page_point(pos, view_rect, scale))
+                        let transform = self.page_transform(*page, *rect, scale);
+                        (*page, transform.screen_to_unrotated(pos))
                     })
             })
         } else {
@@ -2154,6 +3395,8 @@ impl ReaderState {
         if let Some(offset) = horizontal_scroll_override {
             area = area.horizontal_scroll_offset(offset);
         }
+        let mut frame_router = input::PageRouter::new();
+        let tool = self.page_tool();
         let scroll_output = area.show_output(ui, |ui| {
             let content_origin = ui.cursor().min;
             let row_width = ui.available_width();
@@ -2188,7 +3431,18 @@ impl ReaderState {
                 // the viewport and every scroll-offset calculation drifts.
                 ui.add_space(PAGE_GAP_PT);
                 if response.secondary_clicked() {
-                    if let Some(pos) = response.interact_pointer_pos() {
+                    let pos = pointer
+                        .edges
+                        .iter()
+                        .rev()
+                        .find(|edge| {
+                            edge.kind == input::PointerEdgeKind::Release
+                                && edge.button == Some(egui::PointerButton::Secondary)
+                                && !edge.is_blocked()
+                        })
+                        .map(|edge| edge.pos)
+                        .or(pointer.pos);
+                    if let Some(pos) = pos {
                         self.overlays.open_context(
                             pos,
                             self.selected_text().unwrap_or_default(),
@@ -2196,68 +3450,67 @@ impl ReaderState {
                         );
                     }
                 }
-                if selection_gesture {
-                    // egui clears `press_origin` on release, so the anchor must
-                    // be captured while the button is still down.
-                    if press_frame && response.is_pointer_button_down_on() {
-                        if let Some(press) = press_origin.filter(|pos| rect.contains(*pos)) {
-                            let point = screen_to_page_point(press, view_rect, scale);
-                            self.pending_markup_click = None;
-                            self.ink_drag = None;
-                            // Links take priority over text selection (macOS
-                            // `ElementDetector.element(at:)`).
-                            if self.link_target_at(page, point).is_some() {
-                                self.clear_selection();
-                                self.overlays.dismiss_annotation();
+                self.page_ids.insert(response.id);
+                let pointer_in_page = pointer.pos.is_some_and(|pos| rect.contains(pos))
+                    || pointer
+                        .edges
+                        .iter()
+                        .any(|edge| !edge.is_blocked() && rect.contains(edge.pos));
+                let router = if pointer_in_page {
+                    self.page_router(page, rect, scale)
+                } else {
+                    input::PageRouter::new()
+                };
+                if pointer_in_page {
+                    frame_router.extend(router.hits().iter().cloned());
+                }
+                if !self.edit_mode_active {
+                    let page_transform = self.page_transform(page, rect, scale);
+                    for edge in &pointer.edges {
+                        if edge.is_blocked() || !rect.contains(edge.pos) {
+                            continue;
+                        }
+                        if edge.is_primary_press() {
+                            if selection_gesture {
+                                let now = ui.input(|input| input.time);
+                                self.handle_page_press(
+                                    actor,
+                                    page,
+                                    rect,
+                                    &page_transform,
+                                    &router,
+                                    edge.pos,
+                                    tool,
+                                    now,
+                                );
                             } else {
-                                let hit = if self.read_hover_active() {
-                                    self.annotation_at(page, press, rect, scale)
-                                        .map(|(_, annot)| (annot.index, annot.subtype))
-                                } else {
-                                    None
-                                };
-                                match hit {
-                                    Some((index, subtype)) => {
-                                        self.clear_selection();
-                                        match annotation_panel_style(subtype) {
-                                            crate::overlays::AnnotationPanelStyle::Markup => {
-                                                self.pending_markup_click =
-                                                    Some((page, index, press));
-                                            }
-                                            _ => {
-                                                self.select_annotation(page, index);
-                                                if subtype == AnnotationSubtype::Ink {
-                                                    self.ink_drag =
-                                                        Some((page, index, press, Vec2::ZERO));
-                                                }
-                                            }
-                                        }
-                                    }
-                                    None => {
-                                        self.begin_selection(
-                                            actor,
-                                            PagePoint {
-                                                page,
-                                                x: point.x,
-                                                y: point.y,
-                                            },
-                                            false,
-                                            rect.min,
-                                            scale,
-                                        );
-                                    }
-                                }
+                                self.pointer_press = Some(PointerPress {
+                                    pos: edge.pos,
+                                    page,
+                                    time: ui.input(|input| input.time),
+                                    button: egui::PointerButton::Primary,
+                                    form_hit: false,
+                                    form_probe: false,
+                                });
                             }
+                        } else if edge.is_primary_release() {
+                            self.handle_page_release(
+                                actor,
+                                &ctx,
+                                page,
+                                rect,
+                                &page_transform,
+                                edge.pos,
+                            );
                         }
                     }
-                    if pointer_down && response.is_pointer_button_down_on() {
-                        if let Some((pending_page, _, press)) = self.pending_markup_click {
-                            if let Some(pos) = ui
-                                .input(|input| input.pointer.hover_pos().or(input.pointer.latest_pos()))
-                            {
-                                if (pos - press).length() > 3.0 {
+                    if selection_gesture {
+                        if let Some(pos) = pointer.pos {
+                            if let Some((pending_page, _, press)) = self.pending_markup_click {
+                                if pending_page == page && input::markup_drag_exceeded(press, pos)
+                                {
                                     self.pending_markup_click = None;
-                                    let start = screen_to_page_point(press, view_rect, scale);
+                                    let start = page_transform.screen_to_unrotated(press);
                                     self.begin_selection(
                                         actor,
                                         PagePoint {
@@ -2266,71 +3519,81 @@ impl ReaderState {
                                             y: start.y,
                                         },
                                         false,
-                                        rect.min,
-                                        scale,
+                                        press,
+                                        rect,
                                     );
                                 }
                             }
+                            if let Some((ink_page, ink_index, last_pos, delta)) = self.ink_drag {
+                                if ink_page == page {
+                                    let previous = page_transform.screen_to_unrotated(last_pos);
+                                    let current = page_transform.screen_to_unrotated(pos);
+                                    let dx = current.x - previous.x;
+                                    let dy = current.y - previous.y;
+                                    if dx.abs() > 0.01 || dy.abs() > 0.01 {
+                                        self.ink_drag = Some((
+                                            ink_page,
+                                            ink_index,
+                                            pos,
+                                            delta + Vec2::new(dx, dy),
+                                        ));
+                                    }
+                                }
+                            }
+                            if pointer_down && rect.contains(pos) {
+                                if let Some(anchor) = self.selection.anchor {
+                                    if anchor.page == page {
+                                        let point = page_transform.screen_to_unrotated(pos);
+                                        let head = PagePoint {
+                                            page,
+                                            x: point.x,
+                                            y: point.y,
+                                        };
+                                        if self.selection.head.is_none_or(|last| {
+                                            last.distance(head)
+                                                >= input::SELECTION_SAMPLE_DISTANCE
+                                        }) {
+                                            self.selection.head = Some(head);
+                                            self.request_drag_selection(actor, anchor, head);
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        if let Some((ink_page, ink_index, last_pos, delta)) = self.ink_drag {
-                            if let Some(pos) = ui
-                                .input(|input| input.pointer.hover_pos().or(input.pointer.latest_pos()))
-                            {
-                                let dx = (pos.x - last_pos.x) / scale;
-                                let dy = (pos.y - last_pos.y) / scale;
-                                if dx.abs() > 0.01 || dy.abs() > 0.01 {
-                                    self.ink_drag = Some((
-                                        ink_page,
-                                        ink_index,
+                        if let Some(pending) = self.pending_hit.as_mut() {
+                            if pending.pending.token.page == page {
+                                if let Some(pos) = pointer.pos {
+                                    let inside = rect.contains(pos);
+                                    let point = inside.then(|| page_transform.screen_to_unrotated(pos));
+                                    pending.pending.gesture.on_move(pos, point, inside);
+                                }
+                            }
+                        }
+                        if response.double_clicked() {
+                            if let Some(pos) = pointer.pos.filter(|pos| rect.contains(*pos)) {
+                                let text_hit = self.form_index.state(page)
+                                    == input::FormPageState::Loaded
+                                    && matches!(
+                                        router.top(pos, tool).map(|hit| &hit.owner),
+                                        None | Some(input::Owner::Text { .. })
+                                    );
+                                if text_hit {
+                                    let point = page_transform.screen_to_unrotated(pos);
+                                    self.begin_selection(
+                                        actor,
+                                        PagePoint {
+                                            page,
+                                            x: point.x,
+                                            y: point.y,
+                                        },
+                                        true,
                                         pos,
-                                        delta + Vec2::new(dx, dy),
-                                    ));
+                                        rect,
+                                    );
+                                    self.finish_selection(actor, &ctx);
                                 }
                             }
                         }
-                    }
-                    if pointer_down && response.is_pointer_button_down_on() {
-                        if let Some(anchor) = self.selection.anchor {
-                            if let Some(pos) = ui
-                                .input(|input| input.pointer.hover_pos().or(input.pointer.latest_pos()))
-                                .filter(|pos| rect.contains(*pos))
-                            {
-                                let point = screen_to_page_point(pos, view_rect, scale);
-                                let head = PagePoint {
-                                    page,
-                                    x: point.x,
-                                    y: point.y,
-                                };
-                                if self
-                                    .selection
-                                    .head
-                                    .is_none_or(|last| last.distance(head) >= 5.0)
-                                {
-                                    self.selection.head = Some(head);
-                                    self.request_drag_selection(actor, anchor, head);
-                                }
-                            }
-                        }
-                    }
-                    if response.double_clicked() {
-                        if let Some(pos) = response.interact_pointer_pos() {
-                            let point = screen_to_page_point(pos, view_rect, scale);
-                            self.begin_selection(
-                                actor,
-                                PagePoint {
-                                    page,
-                                    x: point.x,
-                                    y: point.y,
-                                },
-                                true,
-                                rect.min,
-                                scale,
-                            );
-                            self.finish_selection(actor, &ctx);
-                        }
-                    }
-                    if release_frame && self.selection.anchor.is_some() {
-                        self.finish_selection(actor, &ctx);
                     }
                 }
                 if self.edit_mode_active {
@@ -2338,15 +3601,16 @@ impl ReaderState {
                 }
                 if !self.edit_mode_active {
                     if response.drag_started() && self.markup_draft.is_none() && self.is_draw_markup() {
-                        let press = ui.input(|input| input.pointer.press_origin());
+                        let press = pointer.origin;
                         if let Some(press) = press.filter(|pos| rect.contains(*pos)) {
                             let point = screen_to_page_point(press, view_rect, scale);
+                            self.pending_edits.begin_preview();
                             self.markup_draft = Some((page, vec![point]));
                         }
                     }
                     if let Some((draft_page, points)) = self.markup_draft.as_mut() {
                         if *draft_page == page && response.dragged() {
-                            if let Some(pos) = response.interact_pointer_pos() {
+                            if let Some(pos) = pointer.pos.filter(|pos| rect.contains(*pos)) {
                                 let point = screen_to_page_point(pos, view_rect, scale);
                                 if points.last().is_none_or(|last| {
                                     (last.x - point.x).hypot(last.y - point.y) > 1.0
@@ -2360,57 +3624,16 @@ impl ReaderState {
                         self.finish_markup_draft(actor, page);
                     }
                 }
-                if response.clicked() && !self.edit_mode_active {
-                    if let Some(pos) = response.interact_pointer_pos() {
-                        let point = screen_to_page_point(pos, view_rect, scale);
-                        // Single click on a link navigates (macOS
-                        // `ReadToolController.handleLinkIfNeeded`).
-                        let link_target = if selection_gesture && self.fillsign_tool.is_none() {
-                            self.link_target_at(page, point)
-                        } else {
-                            None
-                        };
-                        if let Some(target) = link_target {
-                            self.pending_overlay_action = Some(match target {
-                                arc_pdfium::LinkTarget::Uri(url) => {
-                                    crate::overlays::OverlayAction::OpenUri(url)
-                                }
-                                arc_pdfium::LinkTarget::Destination { page, y } => {
-                                    crate::overlays::OverlayAction::GoToDestination { page, y }
-                                }
-                            });
-                            self.clear_selection();
-                        } else {
-                            self.objects.form_field_at(actor, page, point);
-                            if self.fillsign_tool.is_some() {
-                                self.begin_fillsign(actor, page, point);
-                            } else {
-                                match self.markup_tool {
-                                    crate::workmode_toolbar::MarkupTool::Note
-                                    | crate::workmode_toolbar::MarkupTool::Emoji => {
-                                        self.commit_point_annotation(actor, page, point);
-                                    }
-                                    crate::workmode_toolbar::MarkupTool::Eraser => {
-                                        self.erase_annotation_at(actor, page, rect, scale, pos);
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        }
-                    }
-                }
                 if response.clicked() && self.edit_mode_active {
-                    if let Some(pos) = response.interact_pointer_pos() {
+                    if let Some(pos) = pointer.pos.filter(|pos| rect.contains(*pos)) {
                         let point = screen_to_page_point(pos, view_rect, scale);
                         if self.objects.select(actor, page, point) {
                             // Inspector panel is queued by the object state.
                         } else if self.inspector_hint
                             == Some(crate::inspector::InspectorPanel::Text)
                         {
-                            if let Some((index, model)) = self.objects.create_text(actor, page, point) {
-                                self.pending_text_click = Some((page, point));
-                                let _ = (index, model);
-                            }
+                            self.pending_create_text = Some((page, point));
+                            self.objects.create_text(&mut self.pending_edits, page, point);
                         } else {
                             match self.inspector_hint {
                                 Some(crate::inspector::InspectorPanel::Text) => {
@@ -2430,17 +3653,17 @@ impl ReaderState {
                 }
                 if self.edit_mode_active {
                     if response.drag_started() {
-                        if let Some(pos) = response.interact_pointer_pos() {
+                        if let Some(pos) = pointer.pos.filter(|pos| rect.contains(*pos)) {
                             self.objects.begin_drag(page, screen_to_page_point(pos, view_rect, scale));
                         }
                     }
                     if response.dragged() {
-                        if let Some(pos) = response.interact_pointer_pos() {
+                        if let Some(pos) = pointer.pos.filter(|pos| rect.contains(*pos)) {
                             self.objects.update_drag(screen_to_page_point(pos, view_rect, scale));
                         }
                     }
                     if response.drag_stopped() {
-                        self.objects.commit_drag(actor);
+                        self.objects.commit_drag(&mut self.pending_edits);
                     }
                 }
                 if go_to_page == Some(page) {
@@ -2501,22 +3724,31 @@ impl ReaderState {
                 self.paint_markup_draft(ui, page, rect, Vec2::new(size.width, size.height), scale);
             }
         });
-        if release_frame {
-            if let Some((page, index, _)) = self.pending_markup_click.take() {
-                self.select_annotation(page, index);
-            }
-            if let Some((page, index, _, delta)) = self.ink_drag.take() {
-                if delta.x.abs() > 0.01 || delta.y.abs() > 0.01 {
-                    self.commit_ink_visual_delta(page, index, delta);
-                    let _ = actor.move_ink_annotation(
-                        PageId(page as u32),
-                        index,
-                        delta.x,
-                        -delta.y,
-                    );
-                    self.refresh_hit_data(actor);
+        if let Some(pos) = pointer.released {
+            if let Some(gesture_page) = self
+                .pending_hit
+                .as_ref()
+                .map(|pending| pending.pending.token.page)
+            {
+                let rect = self
+                    .visible_page_rects
+                    .iter()
+                    .find(|(p, _)| *p == gesture_page)
+                    .map(|(_, rect)| *rect);
+                let inside = rect.is_some_and(|rect| rect.contains(pos));
+                let point = if inside {
+                    rect.map(|rect| {
+                        self.page_transform(gesture_page, rect, self.current_scale())
+                            .screen_to_unrotated(pos)
+                    })
+                } else {
+                    None
+                };
+                if let Some(pending) = self.pending_hit.as_mut() {
+                    pending.pending.gesture.on_release(pos, point, inside);
                 }
             }
+            self.finalize_pointer_release(actor, &ctx, pos);
         }
         let scroll_offset = scroll_output.state.clamped_offset().y;
         crate::logger::layout_log_throttled(
@@ -2558,18 +3790,27 @@ impl ReaderState {
         }
         self.request_visible_metadata(actor, &visible);
         let selection_drag = pointer_down && selection_gesture && self.selection.anchor.is_some();
-        let icon = if selection_drag {
+        let capture = if selection_drag {
             Some(CursorIcon::Text)
         } else {
             self.tool_cursor_icon()
-                .or_else(|| hovered_page_point.map(|_| self.hover_cursor_icon()))
         };
-        if let Some(icon) = icon {
-            // Only claim the cursor inside the reader area so widgets painted
-            // earlier in the frame (tabs/sidebar) keep their own hover cursors.
-            if hover_pos.is_some_and(|pos| viewport.contains(pos)) {
-                ui.ctx().set_cursor_icon(icon);
-            }
+        let cursor = input::PageCursor::resolve(
+            &frame_router,
+            &pointer,
+            tool,
+            capture,
+            self.hover_text_hint,
+            None,
+        );
+        self.frame_cursor = Some((
+            cursor.clone(),
+            pointer.pos.is_some_and(|pos| viewport.contains(pos)),
+        ));
+        if pointer.blocked == input::PointerBlock::None
+            && pointer.pos.is_some_and(|pos| viewport.contains(pos))
+        {
+            ui.ctx().set_cursor_icon(cursor.icon);
         }
         self.draw_fillsign_prompt(&ctx, actor);
         self.draw_form_editor(&ctx, actor);
@@ -2625,6 +3866,7 @@ impl ReaderState {
         let overlay_action = self.overlays.ui(
             ui,
             actor,
+            &mut self.pending_edits,
             markup_screen_bounds,
             annotation_screen_bounds,
             |point| {
@@ -2636,16 +3878,38 @@ impl ReaderState {
             },
             self.target_format,
         );
-        if self.overlays.take_markup_created() {
-            self.clear_selection();
-            self.refresh_hit_data(actor);
-        }
-        if self.overlays.take_annotation_updated() || self.overlays.take_annotation_deleted() {
-            self.refresh_hit_data(actor);
+        let markup_created = self.overlays.take_markup_created();
+        let annotation_updated = self.overlays.take_annotation_updated();
+        let annotation_deleted = self.overlays.take_annotation_deleted();
+        let mut changed_pages = Vec::new();
+        if let Some(page) = markup_created {
             self.annotations_changed = true;
+            self.clear_selection();
+            changed_pages.push(page);
+        }
+        if let Some(page) = annotation_updated {
+            self.annotations_changed = true;
+            changed_pages.push(page);
+        }
+        if let Some(page) = annotation_deleted {
+            self.annotations_changed = true;
+            changed_pages.push(page);
+        }
+        if !changed_pages.is_empty() {
+            let impact = EditImpact::pages(
+                Scope::Comments,
+                changed_pages
+                    .into_iter()
+                    .map(|page| PageId(page as u32)),
+            );
+            self.apply_impact_refresh(actor, &impact);
         }
         if let Some(action) = overlay_action {
             self.pending_overlay_action = Some(action);
+        }
+        self.pending_edits.flush(actor);
+        if !self.pending_edits.is_idle() {
+            ctx.request_repaint_after(Duration::from_millis(16));
         }
         self.draw_page_indicator(ui, viewport);
     }
@@ -3701,6 +4965,13 @@ fn anchored_scroll_offset(
 }
 
 /// Convert a PDF bottom-left rect into top-left page coordinates (PDF points).
+fn model_rect_to_egui(rect: arc_pdf_model::Rect) -> Rect {
+    Rect::from_min_size(
+        Pos2::new(rect.origin.x, rect.origin.y),
+        Vec2::new(rect.size.width, rect.size.height),
+    )
+}
+
 fn pdf_rect_to_top_left(rect: arc_pdf_model::Rect, page_height: f32) -> arc_pdf_model::Rect {
     arc_pdf_model::Rect::new(
         rect.origin.x,
@@ -4420,6 +5691,7 @@ mod tests {
             vec![press_event(icon, false)],
         );
         let mut created = false;
+        let mut changed = false;
         for _ in 0..40 {
             let rx = actor.annotations();
             if let Ok(Ok(annotations)) = futures::executor::block_on(rx) {
@@ -4428,12 +5700,182 @@ mod tests {
                     .any(|annot| annot.subtype == AnnotationSubtype::Highlight)
                 {
                     created = true;
-                    break;
                 }
             }
+            if created && reader.annotations_changed {
+                changed = true;
+                break;
+            }
             std::thread::sleep(Duration::from_millis(5));
+            frame(&mut reader, &actor, &ctx, path, screen, Vec::new());
         }
         assert!(created, "clicking highlight should create a highlight annotation");
+        assert!(
+            changed,
+            "highlight creation must mark the annotation list for refresh"
+        );
+    }
+
+    #[test]
+    fn markup_tool_highlight_sets_annotations_changed_and_uses_markup_color() {
+        use egui::{Event, PointerButton, RawInput};
+
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/smoke.pdf");
+        let actor = PdfiumActor::spawn_thread();
+        let info = futures::executor::block_on(actor.open(&fixture))
+            .expect("actor open")
+            .expect("document info");
+        let mut reader = ReaderState::new(info, &actor, TextureFormat::Rgba8Unorm);
+        let ctx = Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 900.0));
+        let path = fixture.as_path();
+
+        fn frame(
+            reader: &mut ReaderState,
+            actor: &PdfiumActor,
+            ctx: &Context,
+            path: &std::path::Path,
+            screen: Rect,
+            events: Vec<Event>,
+        ) {
+            let mut input = RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            input.events = events;
+            let mut output = ctx.run_ui(input, |ui| {
+                reader.draw(ui, actor, path);
+            });
+            output.textures_delta.clear();
+        }
+
+        frame(&mut reader, &actor, &ctx, path, screen, Vec::new());
+        let color = (0.2, 0.4, 0.8);
+        reader.set_markup_style(crate::workmode_toolbar::MarkupTool::Highlight, color, 2.0);
+        let initial = futures::executor::block_on(actor.select_text(PageId(0), 0, 5, 1, false))
+            .expect("select_text")
+            .expect("selection snapshot")
+            .expect("non-empty selection");
+        let quad = *initial.rects.first().expect("first line box");
+        let (_, page_rect) = *reader
+            .visible_page_rects
+            .iter()
+            .find(|(page, _)| *page == 0)
+            .expect("page 0 visible");
+        let scale = page_rect.width() / reader.info.page_sizes[0].width.max(1.0);
+        let to_screen = |x: f32, y: f32| {
+            Pos2::new(
+                page_rect.min.x + x * scale,
+                page_rect.min.y + y * scale,
+            )
+        };
+        let press_at = to_screen(
+            quad.origin.x + 2.0,
+            quad.origin.y + quad.size.height * 0.5,
+        );
+        let release_at = to_screen(
+            quad.origin.x + quad.size.width - 2.0,
+            quad.origin.y + quad.size.height * 0.5,
+        );
+        let press = |pos: Pos2, pressed: bool| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(
+            &mut reader,
+            &actor,
+            &ctx,
+            path,
+            screen,
+            vec![Event::PointerMoved(press_at), press(press_at, true)],
+        );
+        frame(
+            &mut reader,
+            &actor,
+            &ctx,
+            path,
+            screen,
+            vec![Event::PointerMoved(release_at)],
+        );
+        frame(
+            &mut reader,
+            &actor,
+            &ctx,
+            path,
+            screen,
+            vec![press(release_at, false)],
+        );
+        for _ in 0..240 {
+            if reader.annotations_changed {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            frame(&mut reader, &actor, &ctx, path, screen, Vec::new());
+        }
+        assert!(
+            reader.annotations_changed,
+            "markup tool highlight creation must refresh the annotation list"
+        );
+        let annotations = futures::executor::block_on(actor.annotations())
+            .expect("annotations")
+            .expect("ok");
+        let highlight = annotations
+            .iter()
+            .find(|annot| annot.subtype == AnnotationSubtype::Highlight)
+            .expect("highlight created");
+        let actual = [highlight.color.0, highlight.color.1, highlight.color.2];
+        let expected = [color.0, color.1, color.2];
+        for (actual, expected) in actual.into_iter().zip(expected) {
+            assert!(
+                (actual - expected).abs() < 1.0 / 255.0 + 1e-3,
+                "highlight must use markup_color: {:?} != {:?}",
+                highlight.color,
+                color
+            );
+        }
+    }
+
+    #[test]
+    fn cancel_gesture_clears_transient_state_and_is_idempotent() {
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/smoke.pdf");
+        let actor = PdfiumActor::spawn_thread();
+        let info = futures::executor::block_on(actor.open(&fixture))
+            .expect("actor open")
+            .expect("document info");
+        let mut reader = ReaderState::new(info, &actor, TextureFormat::Rgba8Unorm);
+        reader.markup_draft = Some((0, vec![arc_pdf_model::Vec2::new(1.0, 1.0)]));
+        reader.pending_markup_click = Some((0, 0, Pos2::new(10.0, 10.0)));
+        reader.fillsign_prompt = Some((
+            0,
+            arc_pdf_model::Vec2::new(0.0, 0.0),
+            arc_pdf_model::FillSignTool::Text,
+            "x".into(),
+        ));
+        reader.selection.anchor = Some(PagePoint {
+            page: 0,
+            x: 1.0,
+            y: 2.0,
+        });
+        reader.selection.committed = true;
+        reader
+            .overlays
+            .open_context(Pos2::new(20.0, 20.0), "text".into(), fixture.clone());
+        reader
+            .objects
+            .begin_form_editor(PageId(0), arc_pdf_model::Vec2::new(0.0, 0.0), "v".into());
+        assert!(reader.cancel_gesture());
+        assert!(reader.markup_draft.is_none());
+        assert!(reader.pending_markup_click.is_none());
+        assert!(reader.fillsign_prompt.is_none());
+        assert!(reader.selection.anchor.is_none());
+        assert!(!reader.selection.committed);
+        assert!(reader.objects.form_field().is_none());
+        assert!(!reader.overlays.covers(Pos2::new(30.0, 30.0)));
+        assert!(!reader.cancel_gesture());
     }
 
     #[test]
@@ -4917,6 +6359,56 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(committed.is_some(), "release commits ink move once");
+        let committed_rect = committed.expect("committed rect");
+        assert!(
+            reader.annotations_changed,
+            "ink move release must refresh the annotation list"
+        );
+
+        reader.annotations_changed = false;
+        let moved_center = Pos2::new(
+            page_rect.min.x + (committed_rect.origin.x + committed_rect.size.width * 0.5) * scale,
+            page_rect.min.y + (committed_rect.origin.y + committed_rect.size.height * 0.5) * scale,
+        );
+        let cancel_to = moved_center + Vec2::new(20.0, 10.0);
+        frame(
+            &mut reader,
+            &actor,
+            &ctx,
+            path,
+            screen,
+            vec![Event::PointerMoved(moved_center), press(moved_center, true)],
+        );
+        frame(
+            &mut reader,
+            &actor,
+            &ctx,
+            path,
+            screen,
+            vec![Event::PointerMoved(cancel_to)],
+        );
+        assert!(reader.ink_drag.is_some());
+        assert!(reader.cancel_gesture());
+        assert!(reader.ink_drag.is_none());
+        frame(
+            &mut reader,
+            &actor,
+            &ctx,
+            path,
+            screen,
+            vec![press(cancel_to, false)],
+        );
+        let after_cancel = futures::executor::block_on(actor.annotations())
+            .expect("annotations")
+            .expect("ok")
+            .into_iter()
+            .find(|a| a.subtype == AnnotationSubtype::Ink)
+            .expect("ink");
+        assert_eq!(
+            after_cancel.rect, committed_rect,
+            "cancelled ink drag must not commit a second move"
+        );
+        assert!(!reader.annotations_changed);
     }
 
     #[test]
@@ -5153,4 +6645,1356 @@ mod tests {
         assert!((absolute.width() - 60.0 * scale).abs() < 1e-4);
         assert!((absolute.height() - 200.0 * scale).abs() < 1e-4);
     }
+
+    struct P1Harness {
+        reader: ReaderState,
+        actor: PdfiumActor,
+        ctx: Context,
+        screen: Rect,
+        path: std::path::PathBuf,
+    }
+
+    impl P1Harness {
+        fn new() -> Self {
+            Self::open("smoke.pdf")
+        }
+
+        fn open(fixture: &str) -> Self {
+            let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/fixtures")
+                .join(fixture);
+            let actor = PdfiumActor::spawn_thread();
+            let info = futures::executor::block_on(actor.open(&fixture))
+                .expect("actor open")
+                .expect("document info");
+            let reader = ReaderState::new(info, &actor, TextureFormat::Rgba8Unorm);
+            let ctx = Context::default();
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 900.0));
+            let mut harness = Self {
+                reader,
+                actor,
+                ctx,
+                screen,
+                path: fixture,
+            };
+            harness.frame(Vec::new());
+            for _ in 0..120 {
+                let ready = harness.reader.annotations_pending.is_none()
+                    && harness.reader.links_pending.is_empty()
+                    && harness.reader.crop_offset_pending.is_empty()
+                    && harness.reader.text_index_pending.is_empty()
+                    && harness.reader.form_index_pending.is_empty();
+                if ready {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                harness.frame(Vec::new());
+            }
+            harness.frame(Vec::new());
+            harness
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> CursorIcon {
+            self.frame_with_time(events, None)
+        }
+
+        fn frame_with_time(
+            &mut self,
+            events: Vec<egui::Event>,
+            time: Option<f64>,
+        ) -> CursorIcon {
+            let mut input = egui::RawInput {
+                screen_rect: Some(self.screen),
+                time,
+                ..Default::default()
+            };
+            input.events = events;
+            let actor = &self.actor;
+            let path = self.path.as_path();
+            let reader = &mut self.reader;
+            let mut output = self.ctx.run_ui(input, |ui| {
+                reader.draw(ui, actor, path);
+            });
+            let icon = output.platform_output.cursor_icon;
+            output.textures_delta.clear();
+            icon
+        }
+
+        fn page_rect(&self, page: usize) -> Rect {
+            *self
+                .reader
+                .visible_page_rects
+                .iter()
+                .find(|(p, _)| *p == page)
+                .map(|(_, rect)| rect)
+                .expect("page visible")
+        }
+
+        fn scale(&self) -> f32 {
+            self.reader.current_scale()
+        }
+
+        fn screen_point(&self, page: usize, x: f32, y: f32) -> Pos2 {
+            let rect = self.page_rect(page);
+            let scale = self.scale();
+            Pos2::new(rect.min.x + x * scale, rect.min.y + y * scale)
+        }
+
+        fn clear_form_cache(&mut self) {
+            self.reader.form_index.clear();
+            self.reader.form_index_pending.clear();
+            self.reader.loaded_form_pages.clear();
+            self.reader.loaded_form_pages.insert(0);
+        }
+
+        fn settle_form_editor(&mut self) -> bool {
+            for _ in 0..120 {
+                if self.reader.objects.form_editor_open() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                self.frame(Vec::new());
+            }
+            self.reader.objects.form_editor_open()
+        }
+    }
+
+    fn p1_press(pos: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        }
+    }
+
+    fn p1_annotation(index: usize, rect: arc_pdf_model::Rect) -> AnnotationSnapshot {
+        let mut annot = hover_test_annotation(AnnotationSubtype::Text, rect);
+        annot.index = index;
+        annot
+    }
+
+    #[test]
+    fn frame_cursor_and_press_share_top_hit_across_layers() {
+        let mut harness = P1Harness::new();
+        let height = harness.reader.info.page_sizes[0].height;
+        let link_rect = arc_pdf_model::Rect::new(10.0, height - 60.0, 40.0, 20.0);
+        harness.reader.links = vec![LinkSnapshot {
+            page: PageId(0),
+            rect: link_rect,
+            target: arc_pdfium::LinkTarget::Destination { page: 0, y: 600.0 },
+        }];
+        harness.reader.annotations = vec![p1_annotation(
+            0,
+            arc_pdf_model::Rect::new(15.0, 45.0, 30.0, 20.0),
+        )];
+        let point = harness.screen_point(0, 25.0, 55.0);
+        let cursor = harness.frame(vec![egui::Event::PointerMoved(point)]);
+        assert_eq!(cursor, CursorIcon::PointingHand);
+        let (resolved, _) = harness.reader.frame_cursor.as_ref().expect("frame cursor");
+        assert!(matches!(resolved.owner, Some(input::Owner::Link { .. })));
+
+        let icon = harness.frame(vec![p1_press(point, true)]);
+        assert_eq!(icon, CursorIcon::PointingHand);
+        assert!(harness.reader.pending_link_click.is_some());
+        assert!(harness.reader.selection.anchor.is_none());
+        harness.frame(vec![p1_press(point, false)]);
+        assert_eq!(
+            harness.reader.pending_overlay_action,
+            Some(crate::overlays::OverlayAction::GoToDestination { page: 0, y: 600.0 })
+        );
+        assert!(harness.reader.selection.selection.is_none());
+
+        harness.reader.links.clear();
+        let cursor = harness.frame(vec![egui::Event::PointerMoved(point)]);
+        assert_eq!(cursor, CursorIcon::Grab);
+        let (resolved, _) = harness.reader.frame_cursor.as_ref().expect("frame cursor");
+        assert!(matches!(
+            resolved.owner,
+            Some(input::Owner::Annotation { .. })
+        ));
+    }
+
+    #[test]
+    fn frame_multiple_clicks_in_one_frame_are_processed_in_order() {
+        let mut harness = P1Harness::new();
+        let height = harness.reader.info.page_sizes[0].height;
+        harness.reader.links = vec![LinkSnapshot {
+            page: PageId(0),
+            rect: arc_pdf_model::Rect::new(90.0, height - 60.0, 40.0, 20.0),
+            target: arc_pdfium::LinkTarget::Uri("https://example.com".into()),
+        }];
+        harness.reader.annotations = vec![
+            p1_annotation(0, arc_pdf_model::Rect::new(10.0, 10.0, 20.0, 20.0)),
+            p1_annotation(2, arc_pdf_model::Rect::new(10.0, 10.0, 20.0, 20.0)),
+            p1_annotation(1, arc_pdf_model::Rect::new(200.0, 200.0, 30.0, 20.0)),
+        ];
+        let link_point = harness.screen_point(0, 110.0, 50.0);
+        let annot_point = harness.screen_point(0, 210.0, 210.0);
+        harness.frame(vec![
+            p1_press(link_point, true),
+            p1_press(link_point, false),
+            p1_press(annot_point, true),
+            p1_press(annot_point, false),
+        ]);
+        assert_eq!(
+            harness.reader.pending_overlay_action,
+            Some(crate::overlays::OverlayAction::OpenUri(
+                "https://example.com".into()
+            ))
+        );
+        assert_eq!(harness.reader.overlays.selected_annotation(), Some((0, 1)));
+
+        harness.reader.pending_overlay_action = None;
+        harness.reader.overlays.dismiss_annotation();
+        let overlap = harness.screen_point(0, 20.0, 20.0);
+        harness.frame(vec![p1_press(overlap, true), p1_press(overlap, false)]);
+        assert_eq!(
+            harness.reader.overlays.selected_annotation(),
+            Some((0, 2)),
+            "later annotation in the same layer wins regardless of insertion order"
+        );
+    }
+
+    #[test]
+    fn frame_overlay_and_popup_hold_pointer_ownership() {
+        let mut harness = P1Harness::new();
+        harness.reader.annotations = vec![p1_annotation(
+            0,
+            arc_pdf_model::Rect::new(10.0, 10.0, 30.0, 30.0),
+        )];
+        let point = harness.screen_point(0, 20.0, 20.0);
+        harness.reader.overlays.open_context(
+            point,
+            "text".into(),
+            harness.path.clone(),
+        );
+        harness.frame(vec![egui::Event::PointerMoved(point + Vec2::new(8.0, 8.0))]);
+        harness.frame(vec![
+            p1_press(point + Vec2::new(8.0, 8.0), true),
+            p1_press(point + Vec2::new(8.0, 8.0), false),
+        ]);
+        assert!(harness.reader.pending_hit.is_none());
+        assert!(harness.reader.selection.anchor.is_none());
+        assert!(harness.reader.selection.selection.is_none());
+
+        let mut popup = P1Harness::new();
+        popup.reader.annotations = vec![p1_annotation(
+            0,
+            arc_pdf_model::Rect::new(10.0, 10.0, 30.0, 30.0),
+        )];
+        popup.reader.fillsign_prompt = Some((
+            0,
+            arc_pdf_model::Vec2::new(10.0, 10.0),
+            arc_pdf_model::FillSignTool::Text,
+            String::new(),
+        ));
+        popup.frame(Vec::new());
+        let point = popup.screen_point(0, 20.0, 20.0);
+        popup.frame(vec![p1_press(point, true), p1_press(point, false)]);
+        assert!(popup.reader.pending_hit.is_none());
+        assert!(popup.reader.selection.anchor.is_none());
+        assert_eq!(popup.reader.overlays.selected_annotation(), None);
+    }
+
+    #[test]
+    fn frame_other_widget_drag_blocks_page_gesture() {
+        let mut harness = P1Harness::new();
+        harness.reader.annotations = vec![p1_annotation(
+            0,
+            arc_pdf_model::Rect::new(10.0, 10.0, 30.0, 30.0),
+        )];
+        let point = harness.screen_point(0, 20.0, 20.0);
+        let mut input = egui::RawInput {
+            screen_rect: Some(harness.screen),
+            ..Default::default()
+        };
+        input.events = vec![p1_press(point, true), p1_press(point, false)];
+        let actor = &harness.actor;
+        let path = harness.path.as_path();
+        let reader = &mut harness.reader;
+        let mut output = harness.ctx.run_ui(input, |ui| {
+            ui.ctx().set_dragged_id(Id::unique("p1-other-widget"));
+            assert_eq!(
+                ui.ctx().dragged_id(),
+                Some(Id::unique("p1-other-widget"))
+            );
+            reader.draw(ui, actor, path);
+        });
+        output.textures_delta.clear();
+        assert!(harness.reader.pending_hit.is_none());
+        assert!(harness.reader.selection.anchor.is_none());
+        assert_eq!(harness.reader.overlays.selected_annotation(), None);
+    }
+
+    #[test]
+    fn frame_release_outside_page_finalizes_active_selection() {
+        let mut harness = P1Harness::new();
+        let selection = futures::executor::block_on(harness.actor.select_text(
+            PageId(0),
+            0,
+            12,
+            1,
+            false,
+        ))
+        .expect("select_text")
+        .expect("selection snapshot")
+        .expect("non-empty selection");
+        let first = *selection.rects.first().expect("first rect");
+        let last = *selection.rects.last().expect("last rect");
+        let press = harness.screen_point(
+            0,
+            first.origin.x + 2.0,
+            first.origin.y + first.size.height * 0.5,
+        );
+        let drag = harness.screen_point(
+            0,
+            last.origin.x + last.size.width - 2.0,
+            last.origin.y + last.size.height * 0.5,
+        );
+        harness.frame(vec![
+            egui::Event::PointerMoved(press),
+            p1_press(press, true),
+        ]);
+        assert!(harness.reader.selection.anchor.is_some());
+        harness.frame(vec![egui::Event::PointerMoved(drag)]);
+        let outside = Pos2::new(950.0, 450.0);
+        harness.frame(vec![
+            egui::Event::PointerMoved(outside),
+            p1_press(outside, false),
+        ]);
+        for _ in 0..80 {
+            if !harness.reader.selection.releasing && harness.reader.selection.committed {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            harness.frame(Vec::new());
+        }
+        assert!(harness.reader.selection.anchor.is_none());
+        assert!(harness.reader.pending_hit.is_none());
+        assert!(harness.reader.selection.committed);
+        assert!(
+            harness
+                .reader
+                .selected_text()
+                .is_some_and(|text| !text.is_empty()),
+            "drag released outside the page must still produce a selection"
+        );
+    }
+
+    #[test]
+    fn frame_late_hit_replays_once_after_release() {
+        let mut harness = P1Harness::new();
+        let selection = futures::executor::block_on(harness.actor.select_text(
+            PageId(0),
+            0,
+            12,
+            1,
+            false,
+        ))
+        .expect("select_text")
+        .expect("selection snapshot")
+        .expect("non-empty selection");
+        let first = *selection.rects.first().expect("first rect");
+        let last = *selection.rects.last().expect("last rect");
+        let press = harness.screen_point(
+            0,
+            first.origin.x + 2.0,
+            first.origin.y + first.size.height * 0.5,
+        );
+        let drag = harness.screen_point(
+            0,
+            last.origin.x + last.size.width - 2.0,
+            last.origin.y + last.size.height * 0.5,
+        );
+        harness.frame(vec![
+            egui::Event::PointerMoved(press),
+            p1_press(press, true),
+        ]);
+        assert!(
+            harness.reader.pending_hit.is_some(),
+            "press must leave the hit pending for the actor"
+        );
+        harness.frame(vec![egui::Event::PointerMoved(drag)]);
+        harness.frame(vec![p1_press(drag, false)]);
+        for _ in 0..80 {
+            if harness.reader.selection.committed && harness.reader.pending_hit.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            harness.frame(Vec::new());
+        }
+        assert!(harness.reader.pending_hit.is_none());
+        assert!(harness.reader.selection.committed);
+        assert!(harness
+            .reader
+            .selected_text()
+            .is_some_and(|text| !text.is_empty()));
+    }
+
+    #[test]
+    fn frame_double_click_rejects_stale_gesture() {
+        let mut harness = P1Harness::new();
+        let selection = futures::executor::block_on(harness.actor.select_text(
+            PageId(0),
+            0,
+            8,
+            1,
+            false,
+        ))
+        .expect("select_text")
+        .expect("selection snapshot")
+        .expect("non-empty selection");
+        let rect = *selection.rects.first().expect("first rect");
+        let point = harness.screen_point(
+            0,
+            rect.origin.x + 2.0,
+            rect.origin.y + rect.size.height * 0.5,
+        );
+        harness.frame_with_time(
+            vec![egui::Event::PointerMoved(point), p1_press(point, true)],
+            Some(1.0),
+        );
+        let first_gesture = harness.reader.selection.gesture_id;
+        harness.frame_with_time(vec![p1_press(point, false)], Some(1.05));
+        harness.frame_with_time(vec![p1_press(point, true)], Some(1.10));
+        harness.frame_with_time(vec![p1_press(point, false)], Some(1.15));
+        for _ in 0..80 {
+            if harness.reader.selection.committed && harness.reader.pending_hit.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            harness.frame(Vec::new());
+        }
+        assert!(harness.reader.selection.committed);
+        assert!(harness.reader.selection.gesture_id > first_gesture);
+        if let Some(pending) = harness.reader.pending_hit.as_ref() {
+            assert_eq!(
+                pending.pending.token.gesture_id,
+                harness.reader.selection.gesture_id
+            );
+        }
+        assert!(harness
+            .reader
+            .selected_text()
+            .is_some_and(|text| !text.is_empty()));
+    }
+
+    #[test]
+    fn stale_hits_discarded_after_document_switch_and_content_change() {
+        let mut harness = P1Harness::new();
+        let point = harness.screen_point(0, 40.0, 40.0);
+        harness.frame(vec![
+            egui::Event::PointerMoved(point),
+            p1_press(point, true),
+        ]);
+        assert!(harness.reader.pending_hit.is_some());
+        harness.reader.on_document_switched();
+        assert!(harness.reader.pending_hit.is_none());
+        assert!(harness.reader.selection.anchor.is_none());
+        assert!(harness.reader.hit_index.page(0).is_none());
+        harness.frame(vec![p1_press(point, false)]);
+        assert!(harness.reader.selection.selection.is_none());
+        assert!(!harness.reader.selection.committed);
+
+        harness.reader.on_tool_switch();
+        harness.reader.form_index.set_page(0, Vec::new());
+        harness.frame(vec![
+            egui::Event::PointerMoved(point),
+            p1_press(point, true),
+        ]);
+        assert!(harness.reader.pending_hit.is_some());
+        let next_generation = harness.reader.content_generation + 1;
+        harness.reader.apply_edit_generation(next_generation);
+        assert!(harness.reader.pending_hit.is_none());
+        assert!(harness.reader.selection.anchor.is_none());
+        assert!(harness.reader.hit_index.page(0).is_none());
+        assert!(harness.reader.form_index.candidates(0).is_empty());
+        harness.frame(vec![p1_press(point, false)]);
+        assert!(harness.reader.selection.selection.is_none());
+    }
+
+    #[test]
+    fn hit_index_parity_with_actor_and_zoom_round_trip() {
+        let mut harness = P1Harness::new();
+        let model = futures::executor::block_on(
+            harness.actor.extract_text(PageId(0)),
+        )
+        .expect("extract_text")
+        .expect("text model");
+        let height = harness.reader.info.page_sizes[0].height;
+        let usable = harness.reader.hit_index.set_page(0, &model, height, 0);
+        let reason = harness
+            .reader
+            .hit_index
+            .page(0)
+            .and_then(|page| page.fallback_reason);
+        assert!(
+            !usable,
+            "smoke.pdf text model is expected to be cache-ineligible"
+        );
+        assert!(
+            matches!(
+                reason,
+                Some(input::TextIndexFallbackReason::Ligature)
+                    | Some(input::TextIndexFallbackReason::Overlap)
+                    | Some(input::TextIndexFallbackReason::NonIsomorphic)
+            ),
+            "unexpected fallback reason: {reason:?}"
+        );
+        let character = model
+            .characters
+            .iter()
+            .find(|character| {
+                !character.is_hard_line_break
+                    && !character.is_soft_line_break
+                    && character.rect.size.width > 0.0
+                    && character.rect.size.height > 0.0
+            })
+            .expect("character");
+        let center = arc_pdf_model::Vec2::new(
+            character.rect.origin.x + character.rect.size.width * 0.5,
+            height - character.rect.origin.y - character.rect.size.height * 0.5,
+        );
+        let actor_hit = futures::executor::block_on(
+            harness.actor.hit_test_text(PageId(0), center),
+        )
+        .expect("hit_test_text")
+        .expect("hit result");
+        assert_eq!(
+            harness
+                .reader
+                .hit_index
+                .compare_with_actor(0, center, input::TEXT_HIT_TOLERANCE, actor_hit),
+            input::ParityResult::Unavailable
+        );
+        let mut checked = 0usize;
+        for character in &model.characters {
+            if character.is_hard_line_break || character.is_soft_line_break {
+                continue;
+            }
+            if character.rect.size.width <= 0.0 || character.rect.size.height <= 0.0 {
+                continue;
+            }
+            let center = arc_pdf_model::Vec2::new(
+                character.rect.origin.x + character.rect.size.width * 0.5,
+                height - character.rect.origin.y - character.rect.size.height * 0.5,
+            );
+            let actor_hit = futures::executor::block_on(
+                harness.actor.hit_test_text(PageId(0), center),
+            )
+            .expect("hit_test_text")
+            .expect("hit result")
+            .expect("actor hit at character center");
+            assert!(actor_hit < model.characters.len());
+            let selection = futures::executor::block_on(
+                harness
+                    .actor
+                    .select_text(PageId(0), actor_hit, actor_hit + 1, 0, false),
+            )
+            .expect("select_text")
+            .expect("selection snapshot")
+            .expect("selection");
+            assert_eq!(selection.start, actor_hit);
+            assert_eq!(selection.count, 1);
+            let bounds = selection.bounds().expect("selection bounds");
+            assert!(
+                center.x >= bounds.origin.x - input::TEXT_HIT_TOLERANCE
+                    && center.x
+                        <= bounds.origin.x + bounds.size.width + input::TEXT_HIT_TOLERANCE
+                    && center.y >= bounds.origin.y - input::TEXT_HIT_TOLERANCE
+                    && center.y
+                        <= bounds.origin.y + bounds.size.height + input::TEXT_HIT_TOLERANCE,
+                "actor hit {actor_hit} selection {bounds:?} must cover {center:?}"
+            );
+            checked += 1;
+            if checked >= 8 {
+                break;
+            }
+        }
+        assert!(checked > 0, "smoke.pdf must expose text characters");
+        let far = arc_pdf_model::Vec2::new(
+            harness.reader.info.page_sizes[0].width - 4.0,
+            height - 4.0,
+        );
+        let actor_miss = futures::executor::block_on(
+            harness.actor.hit_test_text(PageId(0), far),
+        )
+        .expect("hit_test_text")
+        .expect("hit result");
+        assert_eq!(actor_miss, None);
+        for scale in [0.5, 1.0, 2.0] {
+            let size = harness.reader.info.page_sizes[0];
+            let page_rect = Rect::from_min_size(
+                Pos2::new(12.0, 34.0),
+                Vec2::new(size.width * scale, size.height * scale),
+            );
+            let transform = input::PageTransform::new(
+                page_rect,
+                Vec2::new(size.width, size.height),
+                scale,
+                (0.0, 0.0),
+                input::PageRotation::None,
+            );
+            let char_rect = arc_pdf_model::Rect::new(40.0, 60.0, 6.0, 12.0);
+            let screen = transform.unrotated_rect_to_screen(model_rect_to_egui(char_rect));
+            let back = transform.screen_to_unrotated(screen.center());
+            assert!((back.x - 43.0).abs() < 1e-3);
+            assert!((back.y - 66.0).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn form_candidate_wins_router_and_falls_back_to_text_and_actor() {
+        let mut harness = P1Harness::new();
+        let model = futures::executor::block_on(
+            harness.actor.extract_text(PageId(0)),
+        )
+        .expect("extract_text")
+        .expect("text model");
+        let height = harness.reader.info.page_sizes[0].height;
+        harness.reader.hit_index.set_page(0, &model, height, 0);
+        let character = model
+            .characters
+            .iter()
+            .find(|character| {
+                !character.is_hard_line_break
+                    && !character.is_soft_line_break
+                    && character.rect.size.width > 0.0
+            })
+            .expect("character");
+        let char_center = arc_pdf_model::Vec2::new(
+            character.rect.origin.x + character.rect.size.width * 0.5,
+            height - character.rect.origin.y - character.rect.size.height * 0.5,
+        );
+        let candidate = input::FormWidgetCandidate {
+            page: 0,
+            rect: arc_pdf_model::Rect::new(
+                character.rect.origin.x - 2.0,
+                height - character.rect.origin.y - character.rect.size.height - 2.0,
+                40.0,
+                16.0,
+            ),
+            name: "customer".into(),
+            field_type: 1,
+            flags: 1,
+            value: "Alice".into(),
+        };
+        assert!(candidate.requires_actor_confirmation());
+        harness.reader.form_index.set_page(0, vec![candidate]);
+        let page_rect = harness.page_rect(0);
+        let scale = harness.scale();
+        let router = harness.reader.page_router(0, page_rect, scale);
+        let transform = harness.reader.page_transform(0, page_rect, scale);
+        let screen_center = transform.unrotated_to_screen(char_center);
+        let top = router
+            .top(screen_center, input::PageTool::Read)
+            .expect("form top hit");
+        match &top.owner {
+            input::Owner::Form {
+                field_name,
+                read_only,
+                ..
+            } => {
+                assert_eq!(field_name, "customer");
+                assert!(*read_only);
+            }
+            other => panic!("expected form owner, got {other:?}"),
+        }
+        let cursor = harness.frame(vec![egui::Event::PointerMoved(screen_center)]);
+        assert_eq!(cursor, CursorIcon::Default);
+        harness.reader.form_index.clear();
+        let mut cursor = harness.frame(vec![egui::Event::PointerMoved(screen_center)]);
+        for _ in 0..120 {
+            if cursor == CursorIcon::Text {
+                break;
+            }
+            cursor = harness.frame(Vec::new());
+        }
+        assert_eq!(cursor, CursorIcon::Text);
+    }
+
+    #[test]
+    fn rotated_and_cropped_page_router_maps_coordinates_consistently() {
+        let mut harness = P1Harness::new();
+        harness.reader.info.page_rotations[0] = 1;
+        let annot_rect = arc_pdf_model::Rect::new(100.0, 100.0, 10.0, 10.0);
+        harness.reader.annotations = vec![p1_annotation(0, annot_rect)];
+        let page_rect = harness.page_rect(0);
+        let scale = harness.scale();
+        let transform = harness.reader.page_transform(0, page_rect, scale);
+        let expected = transform.unrotated_rect_to_screen(model_rect_to_egui(annot_rect));
+        let router = harness.reader.page_router(0, page_rect, scale);
+        assert!(matches!(
+            router
+                .top(expected.center(), input::PageTool::Read)
+                .map(|hit| &hit.owner),
+            Some(input::Owner::Annotation { .. })
+        ));
+        let unrotated_center = Pos2::new(
+            page_rect.min.x + (annot_rect.origin.x + 5.0) * scale,
+            page_rect.min.y + (annot_rect.origin.y + 5.0) * scale,
+        );
+        assert!(router
+            .top(unrotated_center, input::PageTool::Read)
+            .is_none());
+
+        harness.reader.info.page_rotations[0] = 0;
+        harness.reader.crop_offsets.insert(0, (15.0, 25.0));
+        let transform = harness.reader.page_transform(0, page_rect, scale);
+        let expected = transform.unrotated_rect_to_screen(model_rect_to_egui(annot_rect));
+        let router = harness.reader.page_router(0, page_rect, scale);
+        assert!(matches!(
+            router
+                .top(expected.center(), input::PageTool::Read)
+                .map(|hit| &hit.owner),
+            Some(input::Owner::Annotation { .. })
+        ));
+        let uncropped = Pos2::new(
+            page_rect.min.x + (annot_rect.origin.x + 5.0) * scale,
+            page_rect.min.y + (annot_rect.origin.y + 5.0) * scale,
+        );
+        assert!(router
+            .top(uncropped, input::PageTool::Read)
+            .is_none());
+    }
+
+    fn p1_text_model(
+        height: f32,
+        x: f32,
+        top_y: f32,
+        width: f32,
+        glyph_height: f32,
+    ) -> arc_pdf_model::TextModel {
+        let pdf_y = height - top_y - glyph_height;
+        let glyph = arc_pdf_model::GlyphInfo::simple(
+            'A' as u32,
+            'A',
+            arc_pdf_model::Vec2::new(x, pdf_y),
+            arc_pdf_model::Rect::new(x, pdf_y, width, glyph_height),
+        );
+        arc_pdf_model::TextModel::from_runs(
+            PageId(0),
+            vec![arc_pdf_model::TextRun {
+                font_name: "Helvetica".into(),
+                font_size: 12.0,
+                matrix_e: 0.0,
+                matrix_f: 0.0,
+                char_spacing: 0.0,
+                word_spacing: 0.0,
+                glyphs: vec![glyph],
+            }],
+        )
+    }
+
+    fn p1_form_candidate(rect: arc_pdf_model::Rect, name: &str) -> input::FormWidgetCandidate {
+        input::FormWidgetCandidate {
+            page: 0,
+            rect,
+            name: name.into(),
+            field_type: 1,
+            flags: 1,
+            value: "Alice".into(),
+        }
+    }
+
+    #[test]
+    fn frame_form_over_text_wins_without_text_selection_and_falls_back() {
+        let mut harness = P1Harness::new();
+        harness.reader.annotations.clear();
+        harness.reader.links.clear();
+        let height = harness.reader.info.page_sizes[0].height;
+        let model = p1_text_model(height, 100.0, 94.0, 20.0, 12.0);
+        assert!(harness.reader.hit_index.set_page(0, &model, height, 0));
+        harness.reader.form_index.set_page(
+            0,
+            vec![p1_form_candidate(
+                arc_pdf_model::Rect::new(95.0, 90.0, 30.0, 20.0),
+                "customer",
+            )],
+        );
+        let point = harness.screen_point(0, 110.0, 100.0);
+        let router = harness
+            .reader
+            .page_router(0, harness.page_rect(0), harness.scale());
+        let top = router
+            .top(point, input::PageTool::Read)
+            .expect("top hit");
+        assert!(matches!(top.owner, input::Owner::Form { .. }));
+
+        harness.frame(vec![p1_press(point, true)]);
+        assert!(harness.reader.selection.anchor.is_none());
+        assert!(harness.reader.pending_hit.is_none());
+        assert!(harness.reader.selection_pending.is_none());
+        harness.frame(vec![p1_press(point, false)]);
+        assert_eq!(harness.reader.objects.form_query_count(), 1);
+        assert!(harness.reader.selection.selection.is_none());
+        assert!(harness.reader.pending_hit.is_none());
+
+        harness.reader.form_index.set_page(0, Vec::new());
+        assert_eq!(
+            harness.reader.form_index.state(0),
+            input::FormPageState::Loaded
+        );
+        harness.frame(vec![p1_press(point, true)]);
+        assert!(harness.reader.selection.anchor.is_some());
+        assert!(harness.reader.pending_hit.is_some());
+        assert_eq!(harness.reader.objects.form_query_count(), 1);
+        harness.frame(vec![p1_press(point, false)]);
+        assert_eq!(harness.reader.objects.form_query_count(), 1);
+    }
+
+    #[test]
+    fn frame_link_and_annotation_over_form_do_not_query_form() {
+        let mut harness = P1Harness::new();
+        let height = harness.reader.info.page_sizes[0].height;
+        let model = p1_text_model(height, 100.0, 94.0, 20.0, 12.0);
+        assert!(harness.reader.hit_index.set_page(0, &model, height, 0));
+        harness.reader.links = vec![LinkSnapshot {
+            page: PageId(0),
+            rect: arc_pdf_model::Rect::new(95.0, height - 110.0, 30.0, 20.0),
+            target: arc_pdfium::LinkTarget::Uri("https://example.com".into()),
+        }];
+        harness.reader.form_index.set_page(
+            0,
+            vec![p1_form_candidate(
+                arc_pdf_model::Rect::new(95.0, 90.0, 30.0, 20.0),
+                "customer",
+            )],
+        );
+        let link_point = harness.screen_point(0, 110.0, 100.0);
+        harness.frame(vec![
+            p1_press(link_point, true),
+            p1_press(link_point, false),
+        ]);
+        assert_eq!(
+            harness.reader.pending_overlay_action,
+            Some(crate::overlays::OverlayAction::OpenUri(
+                "https://example.com".into()
+            ))
+        );
+        assert_eq!(harness.reader.objects.form_query_count(), 0);
+        assert!(harness.reader.selection.selection.is_none());
+        assert!(harness.reader.pending_hit.is_none());
+
+        harness.reader.pending_overlay_action = None;
+        harness.reader.links.clear();
+        harness.reader.annotations = vec![p1_annotation(
+            0,
+            arc_pdf_model::Rect::new(100.0, 94.0, 20.0, 12.0),
+        )];
+        harness.reader.overlays.dismiss_annotation();
+        let annot_point = harness.screen_point(0, 110.0, 100.0);
+        harness.frame(vec![
+            p1_press(annot_point, true),
+            p1_press(annot_point, false),
+        ]);
+        assert_eq!(harness.reader.overlays.selected_annotation(), Some((0, 0)));
+        assert_eq!(harness.reader.objects.form_query_count(), 0);
+        assert!(harness.reader.selection.selection.is_none());
+        assert!(harness.reader.pending_hit.is_none());
+    }
+
+    #[test]
+    fn frame_cold_form_cache_confirms_form_and_respects_priority() {
+        let mut harness = P1Harness::open("form.pdf");
+        let widgets = futures::executor::block_on(
+            harness.actor.form_widgets(PageId(0)),
+        )
+        .expect("form_widgets")
+        .expect("widgets");
+        let field = widgets
+            .iter()
+            .find(|widget| widget.name == "Text Box")
+            .expect("Text Box widget");
+        let cx = field.rect.origin.x + field.rect.size.width * 0.5;
+        let cy = field.rect.origin.y + field.rect.size.height * 0.5;
+        let point = harness.screen_point(0, cx, cy);
+        let height = harness.reader.info.page_sizes[0].height;
+        let model = p1_text_model(height, cx - 10.0, cy - 6.0, 20.0, 12.0);
+        assert!(harness.reader.hit_index.set_page(0, &model, height, 0));
+
+        harness.clear_form_cache();
+        assert_eq!(
+            harness.reader.form_index.state(0),
+            input::FormPageState::NotLoaded
+        );
+        harness.frame(vec![p1_press(point, true)]);
+        assert!(harness.reader.selection.anchor.is_none());
+        assert!(harness.reader.pending_hit.is_none());
+        harness.frame(vec![p1_press(point, false)]);
+        assert_eq!(harness.reader.objects.form_query_count(), 1);
+        assert!(harness.reader.selection.selection.is_none());
+        assert!(harness.reader.pending_hit.is_none());
+        assert!(harness.settle_form_editor(), "cold form field must open editor");
+        let (page, _, value) = harness.reader.objects.form_field().expect("form editor");
+        assert_eq!(*page, PageId(0));
+        assert_eq!(value, "");
+        harness.reader.objects.cancel_form_editor();
+        harness.reader.objects.cancel_interaction();
+        harness.frame(Vec::new());
+
+        harness.clear_form_cache();
+        harness.reader.form_index.mark_unavailable(0);
+        assert_eq!(
+            harness.reader.form_index.state(0),
+            input::FormPageState::Unavailable
+        );
+        let queries = harness.reader.objects.form_query_count();
+        harness.reader.links = vec![LinkSnapshot {
+            page: PageId(0),
+            rect: arc_pdf_model::Rect::new(
+                field.rect.origin.x,
+                height - field.rect.origin.y - field.rect.size.height,
+                field.rect.size.width,
+                field.rect.size.height,
+            ),
+            target: arc_pdfium::LinkTarget::Uri("https://example.com".into()),
+        }];
+        harness.frame(vec![p1_press(point, true), p1_press(point, false)]);
+        assert_eq!(
+            harness.reader.pending_overlay_action,
+            Some(crate::overlays::OverlayAction::OpenUri(
+                "https://example.com".into()
+            ))
+        );
+        assert_eq!(harness.reader.objects.form_query_count(), queries);
+        assert!(!harness.reader.objects.form_editor_open());
+        assert!(harness.reader.selection.selection.is_none());
+
+        harness.reader.pending_overlay_action = None;
+        harness.reader.links.clear();
+        harness.reader.annotations = vec![p1_annotation(0, field.rect)];
+        harness.reader.overlays.dismiss_annotation();
+        harness.frame(vec![p1_press(point, true), p1_press(point, false)]);
+        assert_eq!(harness.reader.overlays.selected_annotation(), Some((0, 0)));
+        assert_eq!(harness.reader.objects.form_query_count(), queries);
+        assert!(!harness.reader.objects.form_editor_open());
+        assert!(harness.reader.selection.selection.is_none());
+
+        harness.reader.annotations.clear();
+        harness.reader.overlays.dismiss_annotation();
+        harness.frame(vec![p1_press(point, true)]);
+        assert!(harness.reader.selection.anchor.is_none());
+        assert!(harness.reader.pending_hit.is_none());
+        harness.frame(vec![p1_press(point, false)]);
+        assert_eq!(harness.reader.objects.form_query_count(), queries + 1);
+        assert!(harness.settle_form_editor(), "unavailable index must confirm via actor");
+        harness.reader.objects.cancel_form_editor();
+        harness.reader.objects.cancel_interaction();
+        harness.frame(Vec::new());
+
+        harness.reader.form_index.set_page(0, Vec::new());
+        assert_eq!(
+            harness.reader.form_index.state(0),
+            input::FormPageState::Loaded
+        );
+        let queries = harness.reader.objects.form_query_count();
+        harness.frame(vec![p1_press(point, true)]);
+        assert!(harness.reader.selection.anchor.is_some());
+        assert!(harness.reader.pending_hit.is_some());
+        harness.frame(vec![p1_press(point, false)]);
+        assert_eq!(harness.reader.objects.form_query_count(), queries);
+        assert!(!harness.reader.objects.form_editor_open());
+
+        harness.reader.form_index.mark_unavailable(0);
+        let text_model = futures::executor::block_on(
+            harness.actor.extract_text(PageId(0)),
+        )
+        .expect("extract_text")
+        .expect("text model");
+        let character = text_model
+            .characters
+            .iter()
+            .find(|character| {
+                !character.is_hard_line_break
+                    && !character.is_soft_line_break
+                    && character.rect.size.width > 0.0
+                    && character.rect.size.height > 0.0
+            })
+            .expect("form.pdf text character");
+        let text_center = arc_pdf_model::Vec2::new(
+            character.rect.origin.x + character.rect.size.width * 0.5,
+            height - character.rect.origin.y - character.rect.size.height * 0.5,
+        );
+        assert!(
+            text_center.x < field.rect.origin.x
+                || text_center.x > field.rect.origin.x + field.rect.size.width
+                || text_center.y < field.rect.origin.y
+                || text_center.y > field.rect.origin.y + field.rect.size.height
+        );
+        let text_point = harness.screen_point(0, text_center.x, text_center.y);
+        let queries = harness.reader.objects.form_query_count();
+        harness.frame(vec![p1_press(text_point, true)]);
+        assert!(harness.reader.selection.anchor.is_none());
+        harness.frame(vec![p1_press(text_point, false)]);
+        assert_eq!(harness.reader.objects.form_query_count(), queries + 1);
+        assert!(!harness.reader.objects.form_editor_open());
+        for _ in 0..120 {
+            if harness.reader.selection.committed {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            harness.frame(Vec::new());
+        }
+        assert!(harness.reader.selection.committed);
+        assert!(harness.reader.pending_hit.is_none());
+    }
+
+    #[test]
+    fn frame_cold_form_cache_drag_and_point_tools_recover_on_miss() {
+        let mut harness = P1Harness::open("form.pdf");
+        harness.clear_form_cache();
+        assert_eq!(
+            harness.reader.form_index.state(0),
+            input::FormPageState::NotLoaded
+        );
+        let initial = futures::executor::block_on(
+            harness.actor.select_text(PageId(0), 0, 5, 1, false),
+        )
+        .expect("select_text")
+        .expect("selection snapshot")
+        .expect("non-empty selection");
+        let quad = *initial.rects.first().expect("first line box");
+        let press = harness.screen_point(
+            0,
+            quad.origin.x + 2.0,
+            quad.origin.y + quad.size.height * 0.5,
+        );
+        let release = harness.screen_point(
+            0,
+            quad.origin.x + quad.size.width - 2.0,
+            quad.origin.y + quad.size.height * 0.5,
+        );
+        harness.frame(vec![
+            egui::Event::PointerMoved(press),
+            p1_press(press, true),
+        ]);
+        assert!(harness.reader.selection.anchor.is_none());
+        assert!(harness.reader.pending_hit.is_none());
+        harness.frame(vec![egui::Event::PointerMoved(release)]);
+        harness.frame(vec![p1_press(release, false)]);
+        assert_eq!(harness.reader.objects.form_query_count(), 1);
+        assert!(harness.reader.pending_form_probe.is_some());
+        assert!(!harness.reader.objects.form_editor_open());
+        for _ in 0..120 {
+            if harness
+                .reader
+                .selected_text()
+                .is_some_and(|text| !text.is_empty())
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            harness.frame(Vec::new());
+        }
+        assert!(
+            harness
+                .reader
+                .selected_text()
+                .is_some_and(|text| !text.is_empty()),
+            "cold drag must replay text selection after form miss"
+        );
+        assert!(harness.reader.selection.committed);
+        assert_eq!(harness.reader.objects.form_query_count(), 1);
+        assert!(!harness.reader.objects.form_editor_open());
+        assert_eq!(
+            harness.reader.form_index.state(0),
+            input::FormPageState::NotLoaded
+        );
+
+        harness.reader.clear_selection();
+        harness.reader.set_markup_style(
+            crate::workmode_toolbar::MarkupTool::Note,
+            (1.0, 0.84, 0.0),
+            2.0,
+        );
+        harness.clear_form_cache();
+        let note_point = harness.screen_point(0, 60.0, 60.0);
+        let queries = harness.reader.objects.form_query_count();
+        harness.frame(vec![p1_press(note_point, true)]);
+        assert!(harness.reader.selection.anchor.is_none());
+        harness.frame(vec![p1_press(note_point, false)]);
+        assert_eq!(harness.reader.objects.form_query_count(), queries + 1);
+        assert!(!harness.reader.objects.form_editor_open());
+        assert!(harness.reader.selection.selection.is_none());
+        for _ in 0..120 {
+            if harness
+                .reader
+                .annotations
+                .iter()
+                .any(|annotation| annotation.contents == "Note")
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            harness.frame(Vec::new());
+        }
+        assert!(
+            harness
+                .reader
+                .annotations
+                .iter()
+                .any(|annotation| annotation.contents == "Note"),
+            "Note tool must place annotation after form miss"
+        );
+
+        harness.reader.clear_selection();
+        harness.reader.set_markup_style(
+            crate::workmode_toolbar::MarkupTool::Emoji,
+            (1.0, 0.84, 0.0),
+            2.0,
+        );
+        harness.clear_form_cache();
+        let emoji_point = harness.screen_point(0, 60.0, 100.0);
+        let queries = harness.reader.objects.form_query_count();
+        harness.frame(vec![p1_press(emoji_point, true)]);
+        assert!(harness.reader.selection.anchor.is_none());
+        harness.frame(vec![p1_press(emoji_point, false)]);
+        assert_eq!(harness.reader.objects.form_query_count(), queries + 1);
+        assert!(!harness.reader.objects.form_editor_open());
+        assert!(harness.reader.selection.selection.is_none());
+        for _ in 0..120 {
+            if harness
+                .reader
+                .annotations
+                .iter()
+                .any(|annotation| annotation.contents == "⭐")
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            harness.frame(Vec::new());
+        }
+        assert!(
+            harness
+                .reader
+                .annotations
+                .iter()
+                .any(|annotation| annotation.contents == "⭐"),
+            "Emoji tool must place annotation after form miss"
+        );
+    }
+
+    #[test]
+    fn page_pointer_bypass_reads_are_absent_from_canvas() {
+        let source = include_str!("canvas.rs");
+        let production = source
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .unwrap_or(source);
+        for needle in [
+            "input.pointer.",
+            "interact_pointer_pos",
+            "press_origin",
+            "response.interact",
+        ] {
+            assert!(
+                !production.contains(needle),
+                "canvas must read page pointers through PagePointer: found {needle}"
+            );
+        }
+    }
+
+    #[test]
+    fn edit_reply_only_rolls_back_preview_when_token_matches() {
+        use crate::pending_edit::EditRequest;
+        use arc_pdf_model::{FillSignEdit, FillSignTool, PageId};
+        use futures::executor::block_on;
+
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/smoke.pdf");
+        let actor = PdfiumActor::spawn_thread();
+        let info = block_on(actor.open(&fixture))
+            .expect("open reply")
+            .expect("document info");
+        let mut reader = ReaderState::new(info, &actor, TextureFormat::Rgba8Unorm);
+        let fill_sign = |page: u32| {
+            EditRequest::FillSign(FillSignEdit {
+                page: PageId(page),
+                tool: FillSignTool::Text,
+                rect: arc_pdf_model::Rect::new(10.0, 10.0, 40.0, 20.0),
+                text: "x".to_owned(),
+                points: Vec::new(),
+                color: (0.0, 0.0, 0.0),
+                font_size: 14.0,
+                image_bytes: None,
+            })
+        };
+        let settle = |reader: &mut ReaderState, actor: &PdfiumActor| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                reader.poll_pending_edits(actor);
+                if reader.pending_edits.is_idle() {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "pending edits did not settle");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+
+        let first_preview = reader.begin_edit_preview();
+        reader.fillsign_prompt = Some((
+            0,
+            arc_pdf_model::Vec2::new(10.0, 10.0),
+            FillSignTool::Text,
+            "x".to_owned(),
+        ));
+        let first_id = reader.enqueue_edit(fill_sign(999));
+        reader.pending_edits.flush(&actor);
+        let newer_preview = reader.begin_edit_preview();
+        assert_ne!(first_preview, newer_preview);
+        settle(&mut reader, &actor);
+        assert_eq!(
+            reader.pending_edits.current_preview(),
+            Some(newer_preview),
+            "late reply must not clear a newer preview"
+        );
+        assert!(
+            reader.fillsign_prompt.is_some(),
+            "late failure must not roll back a newer preview"
+        );
+        assert!(reader.pending_edits.has_failures());
+        assert!(reader
+            .pending_edit_messages
+            .iter()
+            .any(|message| message.contains("Fill & Sign")
+                && message.contains(&format!("#{first_id}"))));
+
+        reader.pending_edit_messages.clear();
+        let _token = reader.begin_edit_preview();
+        reader.fillsign_prompt = Some((
+            0,
+            arc_pdf_model::Vec2::new(10.0, 10.0),
+            FillSignTool::Text,
+            "y".to_owned(),
+        ));
+        let second_id = reader.enqueue_edit(fill_sign(999));
+        assert!(second_id > first_id);
+        reader.pending_edits.flush(&actor);
+        settle(&mut reader, &actor);
+        assert_eq!(reader.pending_edits.current_preview(), None);
+        assert!(
+            reader.fillsign_prompt.is_none(),
+            "matching failure must roll back the preview"
+        );
+    }
+
+    #[test]
+    fn annotation_impact_invalidates_only_affected_page_indexes() {
+        use crate::pending_edit::{CompletedEdit, EditKind, EditValue};
+        use arc_pdf_model::{PageId, Rect};
+        use arc_pdf_worker::{EditImpact, PendingEditOutcome, Scope};
+        use arc_pdfium::{LinkSnapshot, LinkTarget};
+        use futures::executor::block_on;
+
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/smoke.pdf");
+        let actor = PdfiumActor::spawn_thread();
+        block_on(actor.open(&fixture))
+            .expect("open reply")
+            .expect("document info");
+        block_on(actor.insert_blank_page(1, 612.0, 792.0))
+            .expect("insert reply")
+            .expect("insert blank page");
+        let info = block_on(actor.metadata())
+            .expect("metadata reply")
+            .expect("metadata");
+        assert_eq!(info.page_sizes.len(), 2);
+        let mut reader = ReaderState::new(info, &actor, TextureFormat::Rgba8Unorm);
+
+        let populate = |reader: &mut ReaderState| {
+            reader.form_index.clear();
+            reader.form_index_pending.clear();
+            reader.loaded_form_pages.clear();
+            reader.links.clear();
+            reader.links_pending.clear();
+            reader.linked_pages.clear();
+            for page in [0usize, 1] {
+                reader.form_index.set_page(
+                    page,
+                    vec![input::FormWidgetCandidate {
+                        page,
+                        rect: Rect::new(10.0, 10.0, 20.0, 10.0),
+                        name: format!("field-{page}"),
+                        field_type: 0,
+                        flags: 0,
+                        value: String::new(),
+                    }],
+                );
+                reader.loaded_form_pages.insert(page);
+                reader.links.push(LinkSnapshot {
+                    page: PageId(page as u32),
+                    rect: Rect::new(10.0, 10.0, 20.0, 10.0),
+                    target: LinkTarget::Uri(format!("https://example.com/{page}")),
+                });
+                reader.linked_pages.insert(page);
+            }
+        };
+        let complete = |reader: &mut ReaderState, impact: EditImpact| {
+            let completion = CompletedEdit {
+                edit_id: 1,
+                kind: EditKind::Markup,
+                preview_matched: false,
+                outcome: PendingEditOutcome::Changed {
+                    impact,
+                    generation: reader.content_generation,
+                },
+                value: EditValue::None,
+            };
+            reader.apply_completed_edits(&actor, vec![completion]);
+        };
+
+        populate(&mut reader);
+        let revision = reader.annotations_revision;
+        complete(
+            &mut reader,
+            EditImpact::page(Scope::Comments, PageId(0)),
+        );
+        assert_eq!(reader.annotations_revision, revision + 1);
+        assert!(reader.annotations_pending.is_some());
+        assert_eq!(reader.form_index.state(0), input::FormPageState::Loaded);
+        assert_eq!(reader.form_index.state(1), input::FormPageState::Loaded);
+        assert!(reader.loaded_form_pages.contains(&0));
+        assert!(reader.loaded_form_pages.contains(&1));
+        assert_eq!(reader.links.len(), 2);
+        assert!(reader.linked_pages.contains(&0));
+        assert!(reader.linked_pages.contains(&1));
+
+        populate(&mut reader);
+        complete(&mut reader, EditImpact::page(Scope::Form, PageId(0)));
+        assert_eq!(reader.form_index.state(0), input::FormPageState::NotLoaded);
+        assert_eq!(reader.form_index.state(1), input::FormPageState::Loaded);
+        assert!(!reader.loaded_form_pages.contains(&0));
+        assert!(reader.loaded_form_pages.contains(&1));
+        assert_eq!(reader.links.len(), 2);
+        assert!(reader.linked_pages.contains(&0));
+        assert!(reader.linked_pages.contains(&1));
+
+        populate(&mut reader);
+        complete(&mut reader, EditImpact::page(Scope::Links, PageId(0)));
+        assert_eq!(reader.links.len(), 1);
+        assert_eq!(reader.links[0].page, PageId(1));
+        assert!(!reader.linked_pages.contains(&0));
+        assert!(reader.linked_pages.contains(&1));
+        assert_eq!(reader.form_index.state(0), input::FormPageState::Loaded);
+        assert_eq!(reader.form_index.state(1), input::FormPageState::Loaded);
+
+        populate(&mut reader);
+        reader.apply_impact_refresh(&actor, &EditImpact::all(Scope::Comments));
+        assert_eq!(reader.form_index.state(0), input::FormPageState::NotLoaded);
+        assert_eq!(reader.form_index.state(1), input::FormPageState::NotLoaded);
+        assert!(reader.linked_pages.is_empty());
+        assert!(reader.links.is_empty());
+
+        populate(&mut reader);
+        reader.apply_impact_refresh(
+            &actor,
+            &EditImpact::page(Scope::Comments, PageId(99)),
+        );
+        assert_eq!(reader.form_index.state(0), input::FormPageState::NotLoaded);
+        assert_eq!(reader.form_index.state(1), input::FormPageState::NotLoaded);
+        assert!(reader.linked_pages.is_empty());
+    }
+
 }
